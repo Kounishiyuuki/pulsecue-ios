@@ -539,6 +539,43 @@ struct RunnerNotificationSchedulingTests {
         #expect(Self.isTrigger(center.pendingDate(id), for: fx.viewModel.restDeadline))
     }
 
+    /// −15 to zero runs the same `onRestFinished` as the countdown reaching
+    /// its deadline. Unlike Free Workout, the Runner takes its notification
+    /// back when the rest ends, naturally or not; that is checked as it is.
+    @Test
+    func runnersNaturalEndTakesItsNotificationBackOnceAndLeavesFreeWorkoutsAlone() async throws {
+        let center = ControlledNotificationCenter()
+        let manager = NotificationManager(center: center)
+        let fx = try Self.makeFixture(restSeconds: 15, notificationManager: manager)
+        let store = RestTimerStore(notifications: manager, notificationsEnabled: { true }, now: Date.init,
+                                   lifecycle: NotificationCenter(), initiallyActive: true, expiryFeedback: {},
+                                   scheduleExpiry: { _, _ in })
+        let free = UUID()
+        _ = try #require(store.start(sessionId: free, ownerAccountID: nil, grant: nil, seconds: 120))
+        await Self.settle()
+        center.complete(0)                                                 // Free Workout's, stored
+        await Self.settle()
+        try Self.complete(fx.viewModel)
+        await Self.settle()
+        #expect(fx.viewModel.phase == .rest)
+        #expect(center.held.count == 1)                                    // the Runner's, still in flight
+        let setIndex = fx.viewModel.currentSetIndex
+        fx.viewModel.shortenRest()                                         // reaches the end
+        #expect(fx.viewModel.phase == .exercise)
+        #expect(fx.viewModel.restDeadline == nil)
+        #expect(fx.viewModel.currentSetIndex == setIndex + 1)              // advanced once
+        var answers = 0
+        while !center.held.isEmpty && answers < 20 {
+            center.complete(0)                                             // the Runner's add, late
+            answers += 1
+            await Self.settle()
+        }
+        #expect(answers < 20)
+        let freeId = RestTimerStore.notificationIdentifier(for: free)
+        #expect(Set(center.pending.keys) == [freeId])
+        #expect(fx.viewModel.phase == .exercise)
+    }
+
     @Test
     func runnerAndFreeWorkoutNeverTakeEachOthersNotification() async throws {
         let center = ControlledNotificationCenter()

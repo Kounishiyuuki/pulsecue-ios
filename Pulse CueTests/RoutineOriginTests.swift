@@ -4744,6 +4744,164 @@ final class ControlledNotificationCenter: RestNotificationCenter {
         #expect(fx.center.pending.isEmpty)
     }
 
+    // MARK: several workouts' lingering notifications
+
+    /// Starts a rest for `session` and lets it end at its deadline; its add
+    /// is held, applied or answered as `add` says. Returns the deadline.
+    private enum HeldAdd { case held, applied, answered }
+    private func naturallyEndedRest(_ fx: Fixture, _ session: UUID, seconds: Int = 60, owner: UUID? = nil,
+                                    add: HeldAdd = .held) async throws -> Date {
+        _ = try #require(fx.store.start(sessionId: session, ownerAccountID: owner,
+                                        grant: owner.flatMap { fx.authority.grant(forOwner: $0) }, seconds: seconds))
+        await settle()
+        let deadline = try #require(fx.store.rest).countdown.deadline
+        let index = try #require(fx.center.heldIndex(id(session), at: deadline))
+        switch add {
+        case .held: break
+        case .applied: fx.center.apply(index)
+        case .answered:
+            fx.center.complete(index)
+            await settle()
+        }
+        fx.clock.advance(TimeInterval(seconds))
+        fx.expiry.fireAll()
+        #expect(fx.store.rest == nil)
+        return deadline
+    }
+
+    @Test func aLateAddAfterTwoWorkoutsEndedNaturallyKeepsBothNotifications() async throws {
+        let fx = fixture()
+        let a = UUID(), b = UUID()
+        let aDeadline = try await naturallyEndedRest(fx, a)
+        let bDeadline = try await naturallyEndedRest(fx, b, seconds: 90, add: .answered)
+        fx.center.complete(try #require(fx.center.heldIndex(id(a), at: aDeadline)))   // A's, after B ended too
+        let answers = await drain(fx)
+        #expect(answers < 20)
+        #expect(fx.center.pendingDate(id(a)) == aDeadline)
+        #expect(fx.center.pendingDate(id(b)) == bDeadline)
+        #expect(fx.center.addCount == 2)
+    }
+
+    /// `backAgain`: the scope goes to another account and straight back, in
+    /// one run loop turn.
+    @Test(arguments: [false, true])
+    func aScopeChangeTakesBackEveryLingeringNotificationOfTheOldScope(backAgain: Bool) async throws {
+        let fx = fixture(scope: .account(Self.firstAccount))
+        let a = UUID(), b = UUID()
+        _ = try await naturallyEndedRest(fx, a, owner: Self.firstAccount, add: .applied)
+        _ = try await naturallyEndedRest(fx, b, seconds: 90, owner: Self.firstAccount, add: .applied)
+        #expect(Set(fx.center.pending.keys) == [id(a), id(b)])
+        fx.authority.update(.account(Self.otherAccount))
+        if backAgain { fx.authority.update(.account(Self.firstAccount)) }
+        #expect(fx.center.pending.isEmpty)
+        let owner = backAgain ? Self.firstAccount : Self.otherAccount
+        let c = UUID()
+        _ = try #require(fx.store.start(sessionId: c, ownerAccountID: owner,
+                                        grant: fx.authority.grant(forOwner: owner), seconds: 120))
+        await settle()
+        let cDeadline = try #require(fx.store.rest).countdown.deadline
+        let answers = await drain(fx)                                      // A's and B's answer late, then C's
+        #expect(answers < 20)
+        #expect(fx.center.pending.keys.sorted() == [id(c)])
+        #expect(fx.center.pendingDate(id(c)) == cDeadline)
+        #expect(fx.center.addCount == 3)
+    }
+
+    @Test func endingOneWorkoutTakesBackOnlyItsLingeringNotification() async throws {
+        let fx = fixture()
+        let a = UUID(), b = UUID()
+        _ = try await naturallyEndedRest(fx, a, add: .applied)
+        let bDeadline = try await naturallyEndedRest(fx, b, seconds: 90, add: .applied)
+        fx.store.endRest(of: a)                                            // A finished or discarded
+        #expect(fx.center.pending.keys.sorted() == [id(b)])
+        let answers = await drain(fx)                                      // A's add answers late
+        #expect(answers < 20)
+        #expect(fx.center.pending.keys.sorted() == [id(b)])
+        #expect(fx.center.pendingDate(id(b)) == bDeadline)
+        fx.store.endRest(of: b)
+        #expect(fx.center.pending.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func threeWorkoutsEndingNaturallyKeepEveryNotificationWhateverTheAnswerOrder(newestFirst: Bool) async throws {
+        let fx = fixture()
+        let sessions = [UUID(), UUID(), UUID()]
+        var deadlines: [Date] = []
+        for (n, session) in sessions.enumerated() {
+            deadlines.append(try await naturallyEndedRest(fx, session, seconds: 60 + 30 * n))
+        }
+        #expect(fx.center.held.count == 3)
+        var answers = 0
+        while !fx.center.held.isEmpty && answers < 20 {
+            fx.center.complete(newestFirst ? fx.center.held.count - 1 : 0)
+            answers += 1
+            await settle()
+        }
+        #expect(answers == 3)                                              // nothing re-added or taken back
+        for (session, deadline) in zip(sessions, deadlines) {
+            #expect(fx.center.pendingDate(id(session)) == deadline)
+        }
+        #expect(fx.center.addCount == 3)
+    }
+
+    @Test func aWorkoutsNextRestDropsOnlyItsOwnLingeringEntry() async throws {
+        let fx = fixture()
+        let a = UUID(), b = UUID()
+        let aDeadline = try await naturallyEndedRest(fx, a, add: .answered)
+        _ = try await naturallyEndedRest(fx, b, add: .answered)
+        let token = try #require(fx.store.start(sessionId: b, ownerAccountID: nil, grant: nil, seconds: 30))
+        await settle()
+        let bNext = try #require(fx.store.rest).countdown.deadline
+        await drain(fx)
+        #expect(fx.center.pendingDate(id(a)) == aDeadline)                 // A's still the system's
+        #expect(fx.center.pendingDate(id(b)) == bNext)
+        #expect(fx.store.rest?.token == token)
+        fx.store.endRest(of: a)                                            // and still this store's to take back
+        #expect(fx.center.pending.keys.sorted() == [id(b)])
+    }
+
+    // MARK: notifications turned off mid-flight
+
+    private enum TurnedOff: String, CaseIterable {
+        case beforeTheAddIsApplied, beforeTheAddAnswers, duringAReconcile, withLingeringNotifications
+    }
+
+    /// As the Settings switch does it: the stores read the switch, the
+    /// manager takes every pending request back.
+    @Test(arguments: TurnedOff.allCases)
+    private func notificationsTurnedOffMidFlightLeaveNothingAndTheTimerRuns(when: TurnedOff) async throws {
+        let fx = fixture()
+        if when == .withLingeringNotifications {
+            _ = try await naturallyEndedRest(fx, UUID(), add: .answered)
+            _ = try await naturallyEndedRest(fx, UUID(), add: .held)
+        }
+        let feedback = fx.expiry.feedbackCount
+        let session = UUID()
+        let token = try #require(fx.store.start(sessionId: session, ownerAccountID: nil, grant: nil, seconds: 120))
+        await settle()
+        var deadline = try #require(fx.store.rest).countdown.deadline
+        switch when {
+        case .beforeTheAddIsApplied, .withLingeringNotifications: break
+        case .beforeTheAddAnswers: fx.center.apply(try #require(fx.center.heldIndex(id(session), at: deadline)))
+        case .duringAReconcile:
+            #expect(fx.store.adjust(by: 15, sessionId: session, token: token))
+            await settle()
+            deadline = try #require(fx.store.rest).countdown.deadline
+            fx.center.complete(0)                                          // stale: the manager re-adds
+            await settle()
+            #expect(fx.center.held.count == 2)
+        }
+        fx.notifications.on = false
+        fx.manager.removeAllPending()
+        #expect(fx.center.pending.isEmpty)
+        let answers = await drain(fx)
+        #expect(answers < 20)
+        #expect(fx.center.pending.isEmpty)
+        #expect(fx.store.rest?.token == token)
+        #expect(fx.store.rest?.countdown.deadline == deadline)
+        #expect(fx.expiry.feedbackCount == feedback)
+    }
+
     // MARK: slow authorization
 
     @Test(arguments: [false, true])
