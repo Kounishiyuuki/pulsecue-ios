@@ -59,11 +59,20 @@ private final class RunnerNotificationManagerSpy: RunnerNotificationManaging {
         at index: Int = 0,
         with status: UNAuthorizationStatus = .authorized
     ) {
+        // A check the test expected that never happened is a failure, not a crash.
+        guard authorizationCompletions.indices.contains(index) else {
+            Issue.record("No authorization check at \(index): \(authorizationCompletions.count) held")
+            return
+        }
         let completion = authorizationCompletions.remove(at: index)
         completion(status)
     }
 
     func resolveScheduleCompletion(at index: Int = 0) {
+        guard scheduleCompletions.indices.contains(index) else {
+            Issue.record("No schedule completion at \(index): \(scheduleCompletions.count) held")
+            return
+        }
         let completion = scheduleCompletions.remove(at: index)
         completion()
     }
@@ -605,5 +614,124 @@ struct RunnerNotificationSchedulingTests {
         #expect(Set(center.pending.keys) == [freeId])
         manager.removeAllPending()                                         // Settings off: all, by design
         #expect(center.pending.isEmpty)
+    }
+
+    // MARK: - The notification setting (PR-C)
+
+    private static func runnerRest(_ fx: Fixture) async throws -> (id: String, deadline: Date) {
+        try Self.complete(fx.viewModel)
+        fx.spy.resolveAuthorization()
+        await Self.flushMainActorTasks()
+        let id = "rest.\(try #require(fx.viewModel.sessionId).uuidString)"
+        return (id, try #require(fx.viewModel.restDeadline))
+    }
+
+    @Test
+    func offTakesTheRunnersRequestBackAndLeavesTheRestRunning() async throws {
+        let fx = try Self.makeFixture()
+        let rest = try await Self.runnerRest(fx)
+        let setIndex = fx.viewModel.currentSetIndex
+        #expect(fx.spy.activeRequests[rest.id] != nil)
+        fx.viewModel.settings.notificationsEnabled = false
+        #expect(fx.spy.activeRequests[rest.id] == nil)
+        #expect(fx.viewModel.phase == .rest)
+        #expect(fx.viewModel.restDeadline == rest.deadline)
+        #expect(fx.viewModel.currentSetIndex == setIndex)
+    }
+
+    @Test
+    func onPutsTheRunnersRequestBackAtTheSameDeadline() async throws {
+        let fx = try Self.makeFixture()
+        let rest = try await Self.runnerRest(fx)
+        fx.viewModel.settings.notificationsEnabled = false
+        fx.spy.clearEvents()
+        fx.viewModel.settings.notificationsEnabled = true
+        #expect(fx.spy.pendingAuthorizationCount == 1)
+        fx.spy.resolveAuthorization()
+        await Self.flushMainActorTasks()
+        let scheduled = Self.scheduledEvents(in: fx.spy.events)
+        #expect(scheduled.count == 1)
+        #expect(scheduled.first?.0 == rest.id)
+        #expect(scheduled.first?.1 == rest.deadline)
+        #expect(fx.viewModel.restDeadline == rest.deadline)
+        #expect(fx.viewModel.phase == .rest)
+    }
+
+    @Test(arguments: [false, true])
+    func anAuthorizationAnswerFromBeforeTheChangeSchedulesNothing(endsOn: Bool) async throws {
+        let fx = try Self.makeFixture()
+        try Self.complete(fx.viewModel)                                     // answer #0 held
+        fx.viewModel.settings.notificationsEnabled = false
+        if endsOn { fx.viewModel.settings.notificationsEnabled = true }    // answer #1: the current one
+        fx.spy.clearEvents()
+        fx.spy.resolveAuthorization(at: 0)                                  // the old one, setting on or not
+        await Self.flushMainActorTasks()
+        #expect(Self.scheduledEvents(in: fx.spy.events).isEmpty)
+        while fx.spy.pendingAuthorizationCount > 0 {
+            fx.spy.resolveAuthorization()
+            await Self.flushMainActorTasks()
+        }
+        #expect(Self.scheduledEvents(in: fx.spy.events).count == (endsOn ? 1 : 0))
+        #expect(fx.spy.activeRequests.isEmpty == !endsOn)
+    }
+
+    @Test(arguments: [false, true])
+    func anAddOnItsWayWhenTheSettingChangesLeavesTheCurrentAnswer(endsOn: Bool) async throws {
+        let center = ControlledNotificationCenter()
+        let manager = NotificationManager(center: center)
+        let fx = try Self.makeFixture(notificationManager: manager)
+        try Self.complete(fx.viewModel)
+        await Self.settle()
+        #expect(center.held.count == 1)                                     // added, not answered
+        let deadline = try #require(fx.viewModel.restDeadline)
+        let id = try Self.runnerIdentifier(fx)
+        fx.viewModel.settings.notificationsEnabled = false
+        if endsOn { fx.viewModel.settings.notificationsEnabled = true }
+        await Self.settle()
+        center.complete(0)                                                  // the old add lands late
+        await Self.settle()
+        while !center.held.isEmpty { center.complete(0); await Self.settle() }
+        #expect((center.pending[id] != nil) == endsOn)
+        if endsOn { #expect(RestTimerStore.trigger(of: try #require(center.pending[id]), matches: deadline)) }
+        #expect(fx.viewModel.restDeadline == deadline)
+        #expect(fx.viewModel.phase == .rest)
+    }
+
+    @Test
+    func theRunnersSettingChangeLeavesFreeWorkoutsRequestAlone() async throws {
+        let center = ControlledNotificationCenter()
+        let manager = NotificationManager(center: center)
+        let fx = try Self.makeFixture(notificationManager: manager)
+        let store = RestTimerStore(notifications: manager, notificationsEnabled: { true }, now: Date.init,
+                                   lifecycle: NotificationCenter(), initiallyActive: true, expiryFeedback: {},
+                                   scheduleExpiry: { _, _ in })
+        let free = UUID()
+        try Self.complete(fx.viewModel)
+        _ = try #require(store.start(sessionId: free, ownerAccountID: nil, grant: nil, seconds: 120))
+        await Self.settle()
+        while !center.held.isEmpty { center.complete(0); await Self.settle() }
+        let freeId = RestTimerStore.notificationIdentifier(for: free)
+        fx.viewModel.settings.notificationsEnabled = false                 // the Runner hears it, and only its own
+        #expect(Set(center.pending.keys) == [freeId])
+        #expect(store.rest?.sessionId == free)
+    }
+
+    @Test
+    func settingTheSameValueAgainIsNotAChange() {
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.settings.\(UUID().uuidString)")!)
+        var posts = 0
+        let observer = NotificationCenter.default.addObserver(
+            forName: .restNotificationPreferenceDidChange, object: settings, queue: nil
+        ) { _ in posts += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        settings.notificationsEnabled = false                              // already off
+        #expect(posts == 0)
+        settings.notificationsEnabled = true
+        settings.notificationsEnabled = true
+        #expect(posts == 1)
+        settings.notificationsEnabled = false
+        settings.notificationsEnabled = true
+        settings.notificationsEnabled = false
+        #expect(posts == 4)                                                 // each change, none coalesced
     }
 }

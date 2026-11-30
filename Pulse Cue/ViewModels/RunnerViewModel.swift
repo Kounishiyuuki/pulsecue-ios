@@ -90,6 +90,7 @@ final class RunnerViewModel: ObservableObject {
     private var attentionGeneration = 0
     private var completeGeneration: UInt = 0
     private let notificationManager: any RunnerNotificationManaging
+    private var preferenceObserver: AnyCancellable?
 
     let settings: SettingsStore
 
@@ -99,6 +100,24 @@ final class RunnerViewModel: ObservableObject {
     ) {
         self.settings = settings
         self.notificationManager = notificationManager ?? NotificationManager.shared
+        // This model's own settings only, whichever screen is showing.
+        preferenceObserver = NotificationCenter.default
+            .publisher(for: .restNotificationPreferenceDidChange, object: settings)
+            .sink { [weak self] _ in MainActor.assumeIsolated { self?.notificationPreferenceDidChange() } }
+    }
+
+    /// The notification setting changed. During a rest, a new generation either way, so an
+    /// authorization or add answer started under the old setting is dropped
+    /// even if the setting is back on when it arrives. Off takes the rest's
+    /// request back; on adds it at the current deadline. The phase, set
+    /// position and deadline are never touched.
+    private func notificationPreferenceDidChange() {
+        guard phase == .rest, sessionId != nil else { return }
+        if settings.notificationsEnabled, let deadline = restDeadline, deadline > Date() {
+            scheduleRestNotification()
+        } else {
+            cancelRestNotification()
+        }
     }
 
     func configure(modelContext: ModelContext, scope: WorkoutDataScope = .guest) {

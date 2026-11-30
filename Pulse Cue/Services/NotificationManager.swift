@@ -9,6 +9,15 @@ import Foundation
 import UserNotifications
 import os
 
+extension Notification.Name {
+    /// Posted, on the main actor, each time the rest-notification setting
+    /// actually changes — from any path: the Settings toggle, or an
+    /// authorization check turning it off. The object is the `SettingsStore`.
+    /// Delivered synchronously, so an OFF → ON → OFF in one run loop arrives
+    /// as three posts, none coalesced away.
+    static let restNotificationPreferenceDidChange = Notification.Name("PulseCue.restNotificationPreferenceDidChange")
+}
+
 @MainActor
 protocol RunnerNotificationManaging: AnyObject {
     func getAuthorizationStatus(completion: @escaping (UNAuthorizationStatus) -> Void)
@@ -16,6 +25,14 @@ protocol RunnerNotificationManaging: AnyObject {
         deadline: Date,
         identifier: String,
         completion: @escaping () -> Void
+    )
+    /// The same, with how the add ended: nil when the center took it, the
+    /// error when it did not. Called only for the latest request for
+    /// `identifier`; a superseded add's answer is never reported.
+    func scheduleRestNotification(
+        deadline: Date,
+        identifier: String,
+        result: @escaping (Error?) -> Void
     )
     func removeNotification(identifier: String)
     /// The center's pending requests, as of some moment after the call. Nil
@@ -27,6 +44,10 @@ protocol RunnerNotificationManaging: AnyObject {
 }
 
 extension RunnerNotificationManaging {
+    /// A manager that cannot report add errors: every answered add is a success.
+    func scheduleRestNotification(deadline: Date, identifier: String, result: @escaping (Error?) -> Void) {
+        scheduleRestNotification(deadline: deadline, identifier: identifier) { result(nil) }
+    }
     /// A manager that cannot list pending requests: callers reconcile nothing.
     func fetchPendingRequests(completion: @escaping ([UNNotificationRequest]?) -> Void) { completion(nil) }
     func hasAddInFlight(identifier: String) -> Bool { false }
@@ -117,6 +138,14 @@ final class NotificationManager {
         identifier: String,
         completion: @escaping () -> Void
     ) {
+        scheduleRestNotification(deadline: deadline, identifier: identifier, result: { _ in completion() })
+    }
+
+    func scheduleRestNotification(
+        deadline: Date,
+        identifier: String,
+        result: @escaping (Error?) -> Void
+    ) {
         let content = UNMutableNotificationContent()
         content.title = "休憩終了"
         content.body = "次のセットを開始しましょう。"
@@ -133,7 +162,7 @@ final class NotificationManager {
         let request = UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
         let generation = nextGeneration(for: identifier)
         desiredRestRequests[identifier] = request
-        submit(request, generation: generation, completion: completion)
+        submit(request, generation: generation, completion: result)
     }
 
     func removeNotification(identifier: String) {
@@ -159,7 +188,7 @@ final class NotificationManager {
     private func submit(
         _ request: UNNotificationRequest,
         generation: Int,
-        completion: @escaping () -> Void
+        completion: @escaping (Error?) -> Void
     ) {
         let identifier = request.identifier
         addsInFlight[identifier, default: 0] += 1
@@ -177,7 +206,7 @@ final class NotificationManager {
                 self.reconcile(identifier: identifier)
                 return
             }
-            completion()
+            completion(error)
         }
     }
 
@@ -187,7 +216,7 @@ final class NotificationManager {
             return
         }
         let generation = requestGenerations[identifier] ?? 0
-        submit(request, generation: generation, completion: {})
+        submit(request, generation: generation, completion: { _ in })
     }
 }
 

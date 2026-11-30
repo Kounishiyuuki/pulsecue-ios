@@ -487,13 +487,19 @@ final class RestTimerStore: ObservableObject {
     /// makes its own answer moot.
     private var reconcileSerial = 0
     private var reconcileInFlight: (serial: Int, stamp: ReconcileStamp)?
-    /// Adds the reconciliation itself made, per rest and deadline, so one that
-    /// keeps failing is not retried forever. A new rest or deadline starts over.
-    private var recoveryAttempts: (key: RecoveryKey, count: Int)?
+    /// Consecutive adds the center answered with an error, for the latest
+    /// request of one rest at one deadline. Only a real add failure counts:
+    /// notifications off, authorization denied or undetermined, and a
+    /// request superseded before its answer never reach the center's verdict.
+    /// A success, a new rest or deadline, and turning notifications on start
+    /// it over. One slot, so it never grows with the number of rests.
+    private var addFailures: (key: RecoveryKey, count: Int, capLogged: Bool)?
     /// The revision whose schedule is waiting for the authorization answer:
     /// asked for, not yet handed to the center as an add.
     private var authorizationInFlight: Int?
-    static let maximumRecoveryAttempts = 3
+    /// Re-adds by the reconciliation stop after this many consecutive
+    /// failures of the same rest's request.
+    static let maximumAddFailures = 3
     private var isRestorable: (UUID, UUID?) -> Bool = { _, _ in false }
     private static let log = Logger(subsystem: "com.kounishiyuuki.pulsecue", category: "RestTimer")
 
@@ -536,6 +542,8 @@ final class RestTimerStore: ObservableObject {
                 },
             lifecycle.publisher(for: UIApplication.willResignActiveNotification)
                 .sink { [weak self] _ in MainActor.assumeIsolated { self?.activeSince = nil } },
+            lifecycle.publisher(for: .restNotificationPreferenceDidChange)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.notificationPreferenceDidChange() } },
             lifecycle.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)
                 .sink { [weak self] _ in MainActor.assumeIsolated { self?.retryUnreadSnapshot() } },
         ]
@@ -1003,7 +1011,7 @@ final class RestTimerStore: ObservableObject {
             } else if authorizationInFlight == notificationRevision || notifications.hasAddInFlight(identifier: identifier) {
                 // A schedule is on its way (asking authorization, or added
                 // and unanswered); its own answer settles the request.
-            } else if takeRecoveryAttempt(for: rest) {
+            } else if mayRetryAdd(for: rest) {
                 // Missing, or at an older deadline: the current one, added over it.
                 scheduleNotification(replacing: false)
             }
@@ -1032,22 +1040,53 @@ final class RestTimerStore: ObservableObject {
         }
     }
 
-    /// Whether the reconciliation may add this rest's request once more. The
-    /// limit is per rest and deadline: a request that keeps failing is tried
-    /// at most `maximumRecoveryAttempts` times (launch plus a couple of
-    /// foregrounds), and the timer itself is never affected.
-    private func takeRecoveryAttempt(for rest: Rest) -> Bool {
+    /// Whether the reconciliation may add this rest's request once more:
+    /// until its latest adds have failed `maximumAddFailures` times in a row.
+    /// Each retry is one reconciliation (launch, a foreground, the setting
+    /// turned on), never a loop, and the timer itself is never affected.
+    private func mayRetryAdd(for rest: Rest) -> Bool {
         let key = RecoveryKey(token: rest.token, deadline: rest.countdown.deadline)
-        let count = recoveryAttempts?.key == key ? recoveryAttempts?.count ?? 0 : 0
-        guard count < Self.maximumRecoveryAttempts else {
-            if count == Self.maximumRecoveryAttempts {
-                Self.log.error("Not re-adding the rest notification: \(count, privacy: .public) attempts made")
-                recoveryAttempts = (key, count + 1)
-            }
-            return false
+        guard let failures = addFailures, failures.key == key,
+              failures.count >= Self.maximumAddFailures
+        else { return true }
+        if !failures.capLogged {
+            Self.log.error("Not re-adding the rest notification: \(failures.count, privacy: .public) adds failed")
+            addFailures?.capLogged = true
         }
-        recoveryAttempts = (key, count + 1)
-        return true
+        return false
+    }
+
+    /// The center's answer to the latest add of `key`'s request.
+    private func recordAddResult(_ error: Error?, for key: RecoveryKey) {
+        guard error != nil else {
+            if addFailures?.key == key { addFailures = nil }
+            return
+        }
+        let count = addFailures?.key == key ? addFailures?.count ?? 0 : 0
+        addFailures = (key, count + 1, addFailures?.key == key ? addFailures?.capLogged ?? false : false)
+    }
+
+    /// The notification setting changed. Whatever was started under the old
+    /// setting is moot: the revision moves, so an authorization or add
+    /// answer from before is dropped — even if the setting is back on by the
+    /// time it arrives. The rest itself, its token, deadline and start, and
+    /// the snapshot are left exactly as they are.
+    ///
+    /// Off takes the running rest's request back. On adds it again at the
+    /// current deadline, with a fresh failure count: the person asked for it.
+    /// A rest past its deadline, and a naturally ended (lingering) one, get
+    /// nothing.
+    func notificationPreferenceDidChange() {
+        notificationRevision &+= 1
+        authorizationInFlight = nil
+        guard let rest else { return }
+        if notificationsEnabled() {
+            guard !rest.countdown.isExpired(now: now()) else { return }
+            addFailures = nil
+            scheduleNotification(replacing: false)
+        } else {
+            cancelNotification(for: rest.sessionId)
+        }
     }
 
     /// Whether `request` fires at `deadline`, to the second, as
@@ -1104,9 +1143,15 @@ final class RestTimerStore: ObservableObject {
                       self.notificationsEnabled(),
                       status == .authorized || status == .provisional
                 else { return }
-                self.notifications.scheduleRestNotification(deadline: rest.countdown.deadline, identifier: identifier) { [weak self] in
+                let key = RecoveryKey(token: rest.token, deadline: rest.countdown.deadline)
+                self.notifications.scheduleRestNotification(deadline: rest.countdown.deadline, identifier: identifier) { [weak self] error in
                     Task { @MainActor [weak self] in
-                        guard let self, revision != self.notificationRevision else { return }
+                        guard let self else { return }
+                        guard revision != self.notificationRevision else {
+                            // Still the latest request: its answer is the one that counts.
+                            self.recordAddResult(error, for: key)
+                            return
+                        }
                         // The rest ended at its deadline: this notification
                         // is the one the system should deliver, even if
                         // another workout's rest has started since.

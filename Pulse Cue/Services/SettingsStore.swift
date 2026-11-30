@@ -134,7 +134,13 @@ final class SettingsStore: ObservableObject {
 
     // App-side toggles (existing)
     @Published var notificationsEnabled: Bool {
-        didSet { defaults.set(notificationsEnabled, forKey: Keys.notificationsEnabled) }
+        didSet {
+            defaults.set(notificationsEnabled, forKey: Keys.notificationsEnabled)
+            // Every path that changes the setting lands here, so the rest
+            // timers hear each change once — and only an actual change.
+            guard notificationsEnabled != oldValue else { return }
+            NotificationCenter.default.post(name: .restNotificationPreferenceDidChange, object: self)
+        }
     }
     @Published var soundEnabled: Bool {
         didSet { defaults.set(soundEnabled, forKey: Keys.soundEnabled) }
