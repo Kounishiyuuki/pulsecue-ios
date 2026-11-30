@@ -4418,6 +4418,10 @@ final class ControlledNotificationCenter: RestNotificationCenter {
     }
 
     func resolveAuthorization(at index: Int = 0) {
+        guard heldAuthorization.indices.contains(index) else {
+            Issue.record("No held authorization at \(index): \(heldAuthorization.count) held")
+            return
+        }
         heldAuthorization.remove(at: index)(status)
     }
 
@@ -4447,6 +4451,10 @@ final class ControlledNotificationCenter: RestNotificationCenter {
     /// Answers held add `index`. Success stores it first if `apply` has not;
     /// a failure stores nothing.
     func complete(_ index: Int, failing: Bool = false) {
+        guard held.indices.contains(index) else {
+            Issue.record("No held add at \(index): \(held.count) held")
+            return
+        }
         let add = held.remove(at: index)
         if !add.applied && !failing { pending[add.request.identifier] = add.request }
         add.completion(failing ? AddFailed() : nil)
@@ -6281,7 +6289,7 @@ extension DurableRestTimerTests {
             await foreground(l)
             while !device.center.held.isEmpty { device.center.complete(0, failing: true); await settle() }
         }
-        #expect(device.center.addCount == 1 + RestTimerStore.maximumRecoveryAttempts)
+        #expect(device.center.addCount == RestTimerStore.maximumAddFailures)
         #expect(l.store.rest != nil)
     }
 
@@ -6309,5 +6317,363 @@ extension DurableRestTimerTests {
         }
         #expect(device.center.fetchCount == fetches)
         #expect(device.storage.writes == writes)
+    }
+}
+
+// MARK: - The notification setting (PR-C)
+
+extension DurableRestTimerTests {
+    /// The setting changing as `SettingsStore` reports it: the value first,
+    /// then the post, synchronously.
+    private func setNotifications(_ on: Bool, _ l: Launch, _ device: Device) {
+        device.notificationsOn = on
+        l.expiry.lifecycle.post(name: .restNotificationPreferenceDidChange, object: nil)
+    }
+
+    // MARK: off and on
+
+    @Test func offTakesTheRequestBackAndOnPutsItBackAtTheSameDeadline() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        let token = try start(l, device, session)
+        await drain(device)
+        let deadline = try #require(l.store.rest?.countdown.deadline)
+        let saved = device.storage.data, writes = device.storage.writes
+        setNotifications(false, l, device)
+        await drain(device)
+        #expect(device.center.pending[id(session)] == nil)
+        #expect(l.store.rest?.token == token)                                // the timer goes on
+        #expect(l.store.rest?.countdown.deadline == deadline)
+        setNotifications(true, l, device)
+        await drain(device)
+        #expect(RestTimerStore.trigger(of: try #require(device.center.pending[id(session)]), matches: deadline))
+        #expect(l.store.rest?.token == token)
+        #expect(l.store.rest?.countdown.deadline == deadline)
+        #expect(device.storage.writes == writes)                            // the setting is not the snapshot's
+        #expect(device.storage.data == saved)
+    }
+
+    @Test func aRestStartedWhileOffIsScheduledWhenTurnedOn() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        setNotifications(false, l, device)
+        try start(l, device, session)
+        await drain(device)
+        #expect(device.center.addCount == 0)
+        setNotifications(true, l, device)
+        await drain(device)
+        #expect(device.center.pending[id(session)] != nil)
+        #expect(device.center.addCount == 1)
+    }
+
+    @Test func aRestPastItsDeadlineIsNotScheduledWhenTurnedOn() async throws {
+        let device = Device()
+        let l = launch(device)
+        try start(l, device, UUID(), seconds: 60)
+        await drain(device)
+        setNotifications(false, l, device)
+        device.clock.advance(61)                                            // its expiry has not run yet
+        let adds = device.center.addCount
+        setNotifications(true, l, device)
+        await drain(device)
+        #expect(device.center.addCount == adds)
+    }
+
+    @Test func aNaturallyEndedRestIsNotScheduledAgainWhenTurnedOn() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try await expire(l, device, session)
+        l.manager.removeAllPending()                                        // the Settings toggle's own removal
+        setNotifications(false, l, device)
+        let adds = device.center.addCount
+        setNotifications(true, l, device)
+        await drain(device)
+        #expect(device.center.addCount == adds)
+        #expect(device.center.pending[id(session)] == nil)
+    }
+
+    @Test func turningTheSettingOnOffOnAtOnceEndsWithOneRequestAtTheDeadline() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        let token = try start(l, device, session)
+        await drain(device)
+        setNotifications(false, l, device)
+        setNotifications(true, l, device)
+        setNotifications(false, l, device)
+        setNotifications(true, l, device)
+        await drain(device)
+        #expect(device.center.pending.keys.filter { $0 == id(session) }.count == 1)
+        #expect(device.center.pending[id(session)] != nil)
+        #expect(l.store.rest?.token == token)
+        setNotifications(false, l, device)                                  // and the last word is off
+        await drain(device)
+        #expect(device.center.pending[id(session)] == nil)
+    }
+
+    // MARK: answers from before the change
+
+    @Test(arguments: [false, true])
+    func anAuthorizationAnswerFromBeforeTheChangeAddsNothing(endsOn: Bool) async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        device.center.holdAuthorization = true
+        try start(l, device, session)                                       // answer #0 held
+        setNotifications(false, l, device)
+        if endsOn { setNotifications(true, l, device) }                     // answer #1 held: the current one
+        device.center.resolveAuthorization(at: 0)                           // the old answer, setting on or not
+        await settle()
+        #expect(device.center.addCount == 0)
+        device.center.holdAuthorization = false
+        while !device.center.heldAuthorization.isEmpty { device.center.resolveAuthorization(); await settle() }
+        await drain(device)
+        #expect(device.center.addCount == (endsOn ? 1 : 0))
+        #expect((device.center.pending[id(session)] != nil) == endsOn)
+    }
+
+    @Test(arguments: [false, true])
+    func anAddOnItsWayWhenTheSettingChangesBringsNothingOld(endsOn: Bool) async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session)
+        await settle()
+        #expect(device.center.held.count == 1)                              // added, not answered
+        setNotifications(false, l, device)
+        if endsOn { setNotifications(true, l, device) }
+        await settle()
+        device.center.complete(0)                                           // the old add lands late
+        await drain(device)
+        #expect((device.center.pending[id(session)] != nil) == endsOn)
+        if endsOn {
+            let deadline = try #require(l.store.rest?.countdown.deadline)
+            #expect(RestTimerStore.trigger(of: try #require(device.center.pending[id(session)]), matches: deadline))
+        }
+    }
+
+    @Test func anAnswerForAManuallyEndedRestAddsNothingAfterTheSettingFlips() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        device.center.holdAuthorization = true
+        let token = try start(l, device, session)
+        #expect(l.store.finish(sessionId: session, token: token))
+        setNotifications(false, l, device)
+        setNotifications(true, l, device)
+        while !device.center.heldAuthorization.isEmpty { device.center.resolveAuthorization(); await settle() }
+        await drain(device)
+        #expect(device.center.addCount == 0)
+        #expect(device.center.pending.isEmpty)
+    }
+
+    @Test func anAnswerFromBeforeAnAccountRoundTripAddsNothing() async throws {
+        let device = Device()
+        let a = Self.accountA
+        let l = launch(device, scope: .account(a))
+        let session = UUID()
+        device.center.holdAuthorization = true
+        try start(l, device, session, owner: a)
+        l.authority.update(.account(Self.accountB))
+        l.authority.update(.account(a))                                     // A → B → A: the rest is gone
+        await settle()
+        setNotifications(false, l, device)
+        setNotifications(true, l, device)
+        while !device.center.heldAuthorization.isEmpty { device.center.resolveAuthorization(); await settle() }
+        await drain(device)
+        #expect(l.store.rest == nil)
+        #expect(device.center.pending[id(session)] == nil)
+        #expect(device.center.addCount == 0)
+    }
+
+    // MARK: the add-failure budget
+
+    @Test func aDeniedPermissionSpendsNothingAndAGrantLaterSchedules() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        device.center.status = .denied
+        try start(l, device, session)
+        for _ in 0..<(RestTimerStore.maximumAddFailures + 3) {                // checks, never requests
+            await foreground(l)
+            await drain(device)
+        }
+        #expect(device.center.addCount == 0)
+        device.center.status = .authorized                                   // allowed in iOS Settings
+        await foreground(l)
+        await drain(device)
+        #expect(device.center.pending[id(session)] != nil)
+        #expect(device.center.addCount == 1)
+    }
+
+    @Test func aSettingThatWasOffSpendsNothing() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        device.notificationsOn = false
+        try start(l, device, session)
+        for _ in 0..<(RestTimerStore.maximumAddFailures + 3) { await foreground(l); await drain(device) }
+        device.notificationsOn = true                                       // read again, without an explicit "on"
+        await foreground(l)
+        await drain(device)
+        #expect(device.center.pending[id(session)] != nil)
+    }
+
+    @Test func turningOnRecoversARestWhoseAddsRanOutOfRetries() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session, seconds: 600)
+        await settle()
+        for _ in 0..<RestTimerStore.maximumAddFailures {
+            while !device.center.held.isEmpty { device.center.complete(0, failing: true); await settle() }
+            await foreground(l)
+        }
+        let adds = device.center.addCount
+        await foreground(l)
+        #expect(device.center.addCount == adds)                             // out of retries
+        setNotifications(false, l, device)
+        setNotifications(true, l, device)                                   // the person asks again
+        await settle()
+        #expect(device.center.addCount == adds + 1)
+        device.center.complete(0, failing: true)                            // and that add fails too
+        await settle()
+        await foreground(l)                                                 // a fresh count: retried
+        await drain(device)
+        #expect(device.center.addCount == adds + 2)
+        #expect(device.center.pending[id(session)] != nil)
+    }
+
+    @Test func aSuccessStartsTheCountOver() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session, seconds: 600)
+        await settle()
+        for _ in 0..<(RestTimerStore.maximumAddFailures - 1) {
+            device.center.complete(0, failing: true); await settle()
+            await foreground(l)
+        }
+        await drain(device)                                                 // this one lands
+        device.center.removePendingNotificationRequests(withIdentifiers: [id(session)])
+        for _ in 0..<(RestTimerStore.maximumAddFailures - 1) {
+            await foreground(l)
+            device.center.complete(0, failing: true); await settle()
+        }
+        await foreground(l)
+        await drain(device)
+        #expect(device.center.pending[id(session)] != nil)                  // two fresh failures: still retried
+    }
+
+    @Test func theNextRestOfTheSameWorkoutStartsWithAFullBudget() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        let first = try start(l, device, session, seconds: 600)
+        await settle()
+        for _ in 0..<RestTimerStore.maximumAddFailures {
+            while !device.center.held.isEmpty { device.center.complete(0, failing: true); await settle() }
+            await foreground(l)
+        }
+        #expect(l.store.finish(sessionId: session, token: first))
+        try start(l, device, session, seconds: 600)                         // the same workout rests again
+        await settle()
+        device.center.complete(0, failing: true)
+        await settle()
+        let adds = device.center.addCount
+        await foreground(l)
+        await drain(device)
+        #expect(device.center.addCount == adds + 1)
+        #expect(device.center.pending[id(session)] != nil)
+    }
+
+    @Test func aFailureOfASupersededAddCostsTheCurrentOneNothing() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session, seconds: 600)
+        await settle()
+        setNotifications(false, l, device)
+        setNotifications(true, l, device)                                   // a second add, now the current one
+        await settle()
+        while !device.center.held.isEmpty { device.center.complete(0, failing: true); await settle() }
+        // The superseded add's failure did not count: two more retries remain.
+        for _ in 0..<(RestTimerStore.maximumAddFailures - 1) {
+            let adds = device.center.addCount
+            await foreground(l)
+            #expect(device.center.addCount == adds + 1)
+            while !device.center.held.isEmpty { device.center.complete(0, failing: true); await settle() }
+        }
+        let adds = device.center.addCount
+        await foreground(l)
+        #expect(device.center.addCount == adds)
+    }
+
+    // MARK: with the reconciliation
+
+    @Test(arguments: [false, true])
+    func aListReadBeforeTheSettingChangedDecidesNothing(endsOn: Bool) async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session)
+        await drain(device)
+        device.center.holdFetches = true
+        await foreground(l)                                                 // read with the request in it
+        setNotifications(false, l, device)
+        if endsOn { setNotifications(true, l, device) }
+        await settle()
+        device.center.holdFetches = false
+        while !device.center.heldFetches.isEmpty { device.center.resolveFetch(); await settle() }
+        await drain(device)
+        #expect((device.center.pending[id(session)] != nil) == endsOn)
+        if endsOn {
+            let deadline = try #require(l.store.rest?.countdown.deadline)
+            #expect(RestTimerStore.trigger(of: try #require(device.center.pending[id(session)]), matches: deadline))
+        }
+    }
+
+    @Test func turningOnWhileAForegroundReadsAddsOnce() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session)
+        await drain(device)
+        setNotifications(false, l, device)
+        await drain(device)
+        device.center.holdAuthorization = true
+        setNotifications(true, l, device)                                   // asking authorization
+        await foreground(l)                                                 // sees nothing pending
+        await settle()
+        let adds = device.center.addCount
+        device.center.holdAuthorization = false
+        while !device.center.heldAuthorization.isEmpty { device.center.resolveAuthorization(); await settle() }
+        await foreground(l)                                                 // and again, the add on its way
+        await drain(device)
+        #expect(device.center.addCount == adds + 1)
+        #expect(device.center.pending[id(session)] != nil)
+    }
+
+    @Test func aSettingChangeWhileStorageIsUnreadableIsSettledOnceItRecovers() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        let token = try start(first, device, session)
+        await drain(device)
+        device.storage.failReads = true
+        let second = launch(device)
+        setNotifications(false, second, device)                             // nothing restored to take back yet
+        setNotifications(true, second, device)
+        await drain(device)
+        #expect(second.store.rest == nil)
+        device.storage.failReads = false
+        await foreground(second)
+        await drain(device)
+        #expect(second.store.rest?.token == token)
+        #expect(device.center.pending[id(session)] != nil)
+        #expect(device.center.pending.count == 1)
     }
 }
