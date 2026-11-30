@@ -397,6 +397,100 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         XCTAssertFalse(rest.waitForExistence(timeout: 2))
     }
 
+    /// A real process exit and relaunch (terminate, not uninstall: the
+    /// store and the rest snapshot stay). The quick-plan fixture keeps the
+    /// persistent store, unlike the completion fixture, so the workout is
+    /// still there to hold the rest.
+    @MainActor
+    func testARestSurvivesARelaunchAndReopensItsWorkout() throws {
+        let app = XCUIApplication()
+        app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
+        app.launch()
+        // The quick-plan fixture keeps its store, so a workout left by a
+        // failure below would leak into later tests: it is discarded the way
+        // a user discards it, whatever happens.
+        addTeardownBlock { [weak self] in self?.discardFreeWorkout(app, asserting: false) }
+        let trainingTab = app.tabBars.buttons["トレーニング"]
+        XCTAssertTrue(trainingTab.waitForExistence(timeout: 20))
+        trainingTab.tap()
+        let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "フリーワークアウトを開始")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        for _ in 0..<6 where !start.isHittable { app.swipeUp() }
+        start.tap()
+        let add = app.buttons["種目を追加"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15))
+        add.tap()
+        let field = app.textFields["種目を検索"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("ベンチ")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "ベンチプレス")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        app.buttons["セット1を完了"].firstMatch.tap()
+        let rest = app.descendants(matching: .any)["freeWorkout.restTime"]
+        XCTAssertTrue(rest.waitForExistence(timeout: 5))
+        app.buttons["閉じる"].tap()
+
+        app.terminate()
+        app.launch()
+
+        let home = app.tabBars.buttons["ホーム"]
+        XCTAssertTrue(home.waitForExistence(timeout: 20))
+        home.tap()
+        let pill = app.descendants(matching: .any)["home.restPill"].firstMatch
+        XCTAssertTrue(pill.waitForExistence(timeout: 15), "the rest did not come back after the relaunch")
+        XCTAssertTrue(pill.label.contains("ベンチプレス"))
+        snapshot(app, "home-restPill-afterRelaunch")
+        pill.tap()
+        XCTAssertTrue(rest.waitForExistence(timeout: 10), "the pill did not reopen the workout with its rest")
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 1、").label.contains("完了"), "not the same workout")
+        app.buttons["休憩を終了"].tap()
+        XCTAssertFalse(rest.waitForExistence(timeout: 2))
+
+        discardFreeWorkout(app)
+        home.tap()
+        XCTAssertFalse(pill.waitForExistence(timeout: 2), "the pill outlived the discarded workout")
+        trainingTab.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 10), "the discarded workout is still offered")
+        XCTAssertFalse(app.buttons["再開"].exists, "the discarded workout is still resumable")
+        // And nothing comes back from disk either.
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(home.waitForExistence(timeout: 20))
+        home.tap()
+        XCTAssertFalse(pill.waitForExistence(timeout: 3), "a rest came back after the workout was discarded")
+        trainingTab.tap()
+        XCTAssertTrue(start.waitForExistence(timeout: 10), "the discarded workout came back after a relaunch")
+        XCTAssertFalse(app.buttons["再開"].exists)
+    }
+
+    /// 終了 → 記録せずに破棄 from the open workout, or 破棄 → 破棄 on its
+    /// トレーニング card: the session is deleted and its rest ends with it.
+    private func discardFreeWorkout(_ app: XCUIApplication, asserting: Bool = true) {
+        guard app.state == .runningForeground else { return }
+        let finish = app.buttons["終了"].firstMatch
+        if finish.waitForExistence(timeout: asserting ? 5 : 1) {
+            finish.tap()
+            let discard = app.buttons["記録せずに破棄"].firstMatch
+            if discard.waitForExistence(timeout: 5) { discard.tap() } else if asserting { XCTFail("no 記録せずに破棄") }
+            if asserting {
+                XCTAssertFalse(app.buttons["種目を追加"].waitForExistence(timeout: 2), "the workout screen did not close")
+            }
+            return
+        }
+        if asserting { XCTFail("the workout screen is not open"); return }
+        let trainingTab = app.tabBars.buttons["トレーニング"]
+        guard trainingTab.waitForExistence(timeout: 2) else { return }
+        trainingTab.tap()
+        let card = app.buttons["破棄"].firstMatch
+        guard card.waitForExistence(timeout: 2) else { return }
+        for _ in 0..<6 where !card.isHittable { app.swipeUp() }
+        card.tap()
+        let confirm = app.sheets.buttons["破棄"].firstMatch
+        if confirm.waitForExistence(timeout: 3) { confirm.tap() }
+    }
+
     @MainActor
     func testHomesRestPillReopensTheWorkout() throws {
         let app = openBenchWorkout()

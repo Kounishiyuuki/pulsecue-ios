@@ -30,6 +30,7 @@ import Combine
 import SwiftData
 import UIKit
 import UserNotifications
+import os
 
 @MainActor
 final class RunnerPresenter: ObservableObject {
@@ -238,6 +239,21 @@ struct RestCountdown: Equatable {
         deadline = now.addingTimeInterval(duration)
     }
 
+    /// A countdown as it was saved. Nil unless every value is one a running
+    /// countdown can hold: finite dates, a starting duration within
+    /// 0<…≤`maximumSeconds`, and a deadline after the start. The deadline may
+    /// be more than `maximumSeconds` after the start, since +15 caps only
+    /// what is left, so that is not checked here.
+    init?(startedAt: Date, initialDuration: TimeInterval, deadline: Date) {
+        let start = startedAt.timeIntervalSinceReferenceDate, end = deadline.timeIntervalSinceReferenceDate
+        guard start.isFinite, end.isFinite, initialDuration.isFinite,
+              initialDuration > 0, initialDuration <= Self.maximumSeconds, end > start
+        else { return nil }
+        self.startedAt = startedAt
+        self.initialDuration = initialDuration
+        self.deadline = deadline
+    }
+
     func remaining(now: Date) -> TimeInterval {
         let value = deadline.timeIntervalSince(now)
         return value.isFinite ? max(0, value) : 0
@@ -271,6 +287,110 @@ struct RestCountdown: Equatable {
     }
 }
 
+/// What `RestTimerStore` keeps across a relaunch: the running rest and the
+/// rests that ended at their deadline whose notification was left for the
+/// system. Values only — no grant, revision, task or model object; a
+/// restored rest takes a new grant from the scope it is restored under.
+struct FreeWorkoutRestSnapshot: Codable, Equatable {
+    static let currentVersion = 1
+
+    struct Entry: Codable, Equatable {
+        let sessionId: UUID
+        let ownerAccountID: UUID?
+        let token: UUID
+        let startedAt: Date
+        let initialDuration: TimeInterval
+        let deadline: Date
+        /// For the Home pill; never put in a notification or a log.
+        let exerciseTitle: String
+    }
+
+    var version = Self.currentVersion
+    var active: Entry?
+    /// One per workout, in no particular order.
+    var lingering: [Entry] = []
+
+    /// One entry per workout across both: what the store itself writes.
+    var isConsistent: Bool {
+        let ids = lingering.map(\.sessionId) + (active.map { [$0.sessionId] } ?? [])
+        return Set(ids).count == ids.count
+    }
+
+    var sessionIds: [UUID] { (active.map { [$0.sessionId] } ?? []) + lingering.map(\.sessionId) }
+}
+
+/// Where the snapshot's bytes live. Every failure is thrown, never
+/// swallowed: the store decides what an unreadable or unwritable snapshot
+/// means.
+protocol RestSnapshotStorage: AnyObject {
+    /// Nil when there is no snapshot.
+    func read() throws -> Data?
+    func write(_ data: Data) throws
+    /// No error when there is nothing to remove.
+    func remove() throws
+}
+
+/// The production storage: one file in its own directory in Application
+/// Support, replaced atomically on every write. Readable after the first
+/// unlock (a rest can end while the phone is locked), and kept out of
+/// backups — a rest belongs to this device's moment, not to a restored phone.
+///
+/// The backup exclusion is on the directory, not the file: an atomic write
+/// replaces the file, but the directory and its flag stay, so every version
+/// of the file is inside an excluded directory. The flag is confirmed before
+/// each write; when it cannot be, nothing is written.
+final class FileRestSnapshotStorage: RestSnapshotStorage {
+    /// The directory could not be kept out of backups, so nothing was written.
+    struct BackupExclusionFailed: Error { let underlying: any Error }
+
+    let url: URL
+    private let excludeFromBackup: (URL) throws -> Void
+
+    init(url: URL, excludeFromBackup: @escaping (URL) throws -> Void = FileRestSnapshotStorage.excludeFromBackup) {
+        self.url = url
+        self.excludeFromBackup = excludeFromBackup
+    }
+
+    static func applicationSupport() -> FileRestSnapshotStorage? {
+        guard let directory = try? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ) else { return nil }
+        return FileRestSnapshotStorage(url: directory.appendingPathComponent("FreeWorkoutRest", isDirectory: true)
+            .appendingPathComponent("snapshot.json"))
+    }
+
+    /// Sets the flag only when it is not already set, so a directory already
+    /// excluded never blocks a write.
+    static func excludeFromBackup(_ directory: URL) throws {
+        if try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true { return }
+        var target = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try target.setResourceValues(values)
+    }
+
+    func read() throws -> Data? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try Data(contentsOf: url)
+    }
+
+    func write(_ data: Data) throws {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        do {
+            try excludeFromBackup(directory)
+        } catch {
+            throw BackupExclusionFailed(underlying: error)
+        }
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func remove() throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        try FileManager.default.removeItem(at: url)
+    }
+}
+
 /// The app's one rest timer: the rest after the last set completed in a Free
 /// Workout. It belongs to the workout, not to a screen — closing the screen
 /// leaves it running, and the reopened screen shows it — but it is never a
@@ -283,11 +403,14 @@ struct RestCountdown: Equatable {
 /// - finish, discard and a scope change end it; ending names the session, so
 ///   an older workout's cleanup never ends a newer one's rest.
 ///
-/// Process memory only, like the drafts. A relaunch loses it; a notification
-/// already scheduled still fires at its time. The Runner keeps its own rest.
+/// Kept across a relaunch in a `FreeWorkoutRestSnapshot`, written on each
+/// change (never per second) before the notification is touched. A saved
+/// rest comes back only once the scope is known, for a workout that is still
+/// in progress and still that owner's, with its own token and deadline —
+/// see `observe(_:isRestorable:)`. The Runner keeps its own rest.
 @MainActor
 final class RestTimerStore: ObservableObject {
-    static let shared = RestTimerStore()
+    static let shared = RestTimerStore(storage: FileRestSnapshotStorage.applicationSupport())
 
     struct Rest: Equatable {
         let sessionId: UUID
@@ -338,6 +461,29 @@ final class RestTimerStore: ObservableObject {
     /// workout's next rest replaces its entry and its end removes it.
     private var lingering: [UUID: Rest] = [:]
     private weak var observedAuthority: WorkoutScopeAuthority?
+    /// Nil: nothing is kept across a relaunch (tests, previews).
+    private let storage: (any RestSnapshotStorage)?
+    /// Read at launch, applied once when the scope is first known.
+    private var savedSnapshot: FreeWorkoutRestSnapshot?
+    /// Sessions named by a saved snapshot that could not be trusted: their
+    /// notifications go once the scope is known.
+    private var untrustedSessionIds: [UUID] = []
+    /// A snapshot of a version this build does not know: left as it is, and
+    /// nothing is written over it.
+    private var persistenceSuspended = false
+    /// The snapshot could not be read (an I/O error, or the file is still
+    /// protected): its version is unknown, so nothing is written over it until
+    /// a later read succeeds — see `retryUnreadSnapshot()`.
+    private var snapshotUnread = false
+    /// This process changed the rest state while the snapshot was unread:
+    /// the snapshot is then older than memory and never restored.
+    private var changedWhileUnread = false
+    /// The scope generation the saved snapshot was (or would have been)
+    /// applied under. A snapshot read only after a later scope change was
+    /// revoked by it and is not restored.
+    private var restoreGeneration: Int?
+    private var isRestorable: (UUID, UUID?) -> Bool = { _, _ in false }
+    private static let log = Logger(subsystem: "com.kounishiyuuki.pulsecue", category: "RestTimer")
 
     /// How late the expiry may run and still sound. A rest that ran out while
     /// the app was suspended was announced by the notification; the app
@@ -351,8 +497,10 @@ final class RestTimerStore: ObservableObject {
         lifecycle: NotificationCenter = .default,
         initiallyActive: Bool? = nil,
         expiryFeedback: (() -> Void)? = nil,
-        scheduleExpiry: ((TimeInterval, @escaping @MainActor () -> Void) -> Void)? = nil
+        scheduleExpiry: ((TimeInterval, @escaping @MainActor () -> Void) -> Void)? = nil,
+        storage: (any RestSnapshotStorage)? = nil
     ) {
+        self.storage = storage
         self.notifications = notifications ?? NotificationManager.shared
         self.notificationsEnabled = notificationsEnabled ?? { UserDefaults.standard.bool(forKey: "settings.notificationsEnabled") }
         self.now = now
@@ -367,19 +515,38 @@ final class RestTimerStore: ObservableObject {
         }
         lifecycleObservers = [
             lifecycle.publisher(for: UIApplication.didBecomeActiveNotification)
-                .sink { [weak self] _ in MainActor.assumeIsolated { self?.activeSince = self?.now() } },
+                .sink { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.activeSince = self?.now()
+                        self?.retryUnreadSnapshot()
+                    }
+                },
             lifecycle.publisher(for: UIApplication.willResignActiveNotification)
                 .sink { [weak self] _ in MainActor.assumeIsolated { self?.activeSince = nil } },
+            lifecycle.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.retryUnreadSnapshot() } },
         ]
+        loadSnapshot()
     }
 
     /// Ends the rest on every scope change the authority makes — each one,
     /// even A → B → A within one update that SwiftUI would see as nothing.
     /// The authority only calls back; it knows nothing of this store.
-    func observe(_ authority: WorkoutScopeAuthority) {
+    ///
+    /// `isRestorable(sessionId, ownerAccountID)` says whether a saved rest's
+    /// workout is still an in-progress Free Workout of that owner. The saved
+    /// snapshot is applied once, when the scope is first known — now, if it
+    /// already is, or on the first change away from `.undetermined`.
+    func observe(_ authority: WorkoutScopeAuthority, isRestorable: ((UUID, UUID?) -> Bool)? = nil) {
         guard observedAuthority !== authority else { return }
         observedAuthority = authority
-        authority.addObserver { [weak self] scope in self?.revalidate(scope: scope) }
+        if let isRestorable { self.isRestorable = isRestorable }
+        authority.addObserver { [weak self, weak authority] scope in
+            guard let self else { return }
+            if let authority { self.restoreSnapshot(from: authority) }
+            self.revalidate(scope: scope)
+        }
+        restoreSnapshot(from: authority)
     }
 
     /// The sound and haptic the Settings switches allow — the same ones, and
@@ -415,12 +582,14 @@ final class RestTimerStore: ObservableObject {
             end()
             return nil
         }
-        if let old = rest { cancelNotification(for: old.sessionId) }
+        let old = rest
         // The new rest's notification takes the identifier over.
         lingering[sessionId] = nil
         let token = UUID()
         rest = Rest(sessionId: sessionId, ownerAccountID: ownerAccountID, token: token, countdown: countdown,
                     exerciseTitle: exerciseTitle, grant: grant)
+        persist()
+        if let old, old.sessionId != sessionId { cancelNotification(for: old.sessionId) }
         scheduleNotification()
         armExpiry()
         return token
@@ -459,11 +628,13 @@ final class RestTimerStore: ObservableObject {
     /// The natural end: the rest and its token go, late answers about it are
     /// dropped, but its notification is not taken back — the system may not
     /// have delivered it yet, and taking it back could lose it.
-    private func retire() {
+    /// One snapshot write moves it from running to lingering.
+    private func retire(persisting: Bool = true) {
         guard let old = rest else { return }
         rest = nil
         notificationRevision &+= 1
         lingering[old.sessionId] = old
+        if persisting { persist() }
     }
 
     /// +15 / −15 for the rest shown as (`sessionId`, `token`). Reaching 0 ends
@@ -476,6 +647,7 @@ final class RestTimerStore: ObservableObject {
             end()
         } else {
             rest = current
+            persist()
             scheduleNotification()
             armExpiry()
         }
@@ -493,11 +665,12 @@ final class RestTimerStore: ObservableObject {
     /// The workout `sessionId` ended (finished or discarded): its rest goes.
     /// Another workout's rest is left alone.
     func endRest(of sessionId: UUID) {
-        if lingering.removeValue(forKey: sessionId) != nil {
-            cancelNotification(for: sessionId)
-        }
-        guard rest?.sessionId == sessionId else { return }
-        end()
+        let hadLingering = lingering.removeValue(forKey: sessionId) != nil
+        let hadRest = rest?.sessionId == sessionId
+        guard hadLingering || hadRest else { return }
+        if hadRest { rest = nil }
+        persist()
+        cancelNotification(for: sessionId)
     }
 
     /// Drops a rest that is over, or that `scope` may no longer see: called
@@ -505,23 +678,228 @@ final class RestTimerStore: ObservableObject {
     /// same scope again keeps a valid rest.
     func revalidate(scope: WorkoutDataScope) {
         // Notifications left after a natural end go with their scope.
+        var cancelled: [UUID] = []
         for left in lingering.values where !scope.matches(ownerAccountID: left.ownerAccountID) || !left.isAuthorized {
             lingering[left.sessionId] = nil
-            cancelNotification(for: left.sessionId)
+            cancelled.append(left.sessionId)
         }
-        guard let rest else { return }
-        if !scope.matches(ownerAccountID: rest.ownerAccountID) || !rest.isAuthorized {
-            end()
-        } else if rest.countdown.isExpired(now: now()) {
-            retire()
+        var changed = !cancelled.isEmpty
+        if let rest {
+            if !scope.matches(ownerAccountID: rest.ownerAccountID) || !rest.isAuthorized {
+                self.rest = nil
+                cancelled.append(rest.sessionId)
+                changed = true
+            } else if rest.countdown.isExpired(now: now()) {
+                retire(persisting: false)
+                changed = true
+            }
         }
+        // Saved first, so a relaunch never brings back what this dropped.
+        if changed { persist() }
+        for sessionId in cancelled { cancelNotification(for: sessionId) }
     }
 
     /// Every end but the natural one: the notification goes too.
     private func end() {
         guard let old = rest else { return }
         rest = nil
+        persist()
         cancelNotification(for: old.sessionId)
+    }
+
+    // MARK: Kept across a relaunch
+
+    private func entry(_ rest: Rest) -> FreeWorkoutRestSnapshot.Entry {
+        .init(sessionId: rest.sessionId, ownerAccountID: rest.ownerAccountID, token: rest.token,
+              startedAt: rest.countdown.startedAt, initialDuration: rest.countdown.initialDuration,
+              deadline: rest.countdown.deadline, exerciseTitle: rest.exerciseTitle)
+    }
+
+    /// Writes what the store holds now. A failed write removes the file
+    /// instead, so an older snapshot never outlives the change it missed;
+    /// the rest itself carries on in memory either way.
+    ///
+    /// The three failures are told apart in the log: encoding, the backup
+    /// exclusion (nothing was written — a file that might be backed up is
+    /// never left), and the write itself. Each leaves no snapshot on disk,
+    /// and the next change tries again.
+    private func persist() {
+        guard let storage, !persistenceSuspended else { return }
+        if snapshotUnread {
+            // Saved by the retry once the version is known to be this build's.
+            changedWhileUnread = true
+            retryUnreadSnapshot()
+            return
+        }
+        let snapshot = FreeWorkoutRestSnapshot(
+            active: rest.map(entry),
+            lingering: lingering.values.sorted { $0.sessionId.uuidString < $1.sessionId.uuidString }.map(entry)
+        )
+        do {
+            if snapshot.active == nil && snapshot.lingering.isEmpty {
+                try storage.remove()
+                return
+            }
+        } catch {
+            Self.log.error("Removing the rest failed: \(String(describing: type(of: error)), privacy: .public)")
+            return
+        }
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(snapshot)
+        } catch {
+            Self.log.error("Encoding the rest failed: \(String(describing: type(of: error)), privacy: .public)")
+            removeStaleSnapshot(storage)
+            return
+        }
+        do {
+            try storage.write(data)
+        } catch let error as FileRestSnapshotStorage.BackupExclusionFailed {
+            Self.log.error("Keeping the rest out of backups failed; not saved: \(String(describing: type(of: error.underlying)), privacy: .public)")
+            removeStaleSnapshot(storage)
+        } catch {
+            Self.log.error("Writing the rest failed: \(String(describing: type(of: error)), privacy: .public)")
+            removeStaleSnapshot(storage)
+        }
+    }
+
+    /// An older snapshot must not outlive the change it missed.
+    private func removeStaleSnapshot(_ storage: any RestSnapshotStorage) {
+        do {
+            try storage.remove()
+        } catch {
+            Self.log.error("Removing the stale rest failed: \(String(describing: type(of: error)), privacy: .public)")
+        }
+    }
+
+    /// Reads a snapshot that could not be read before, once storage may be
+    /// back (a change to save, the app becoming active, protected data
+    /// becoming available). Its version is checked first: another build's is
+    /// left alone for good. A readable one of this version is restored only
+    /// if this process has changed nothing and no scope change came since the
+    /// scope was first known; otherwise memory wins, the snapshot's workouts'
+    /// notifications go, and memory is what gets saved.
+    private func retryUnreadSnapshot() {
+        guard snapshotUnread, !persistenceSuspended else { return }
+        loadSnapshot()
+        guard !snapshotUnread, !persistenceSuspended else { return }
+        let superseded = changedWhileUnread
+            || (restoreGeneration != nil && observedAuthority.map { $0.generation != restoreGeneration } ?? true)
+        changedWhileUnread = false
+        if superseded {
+            let stale = (savedSnapshot?.sessionIds ?? []) + untrustedSessionIds
+            savedSnapshot = nil
+            untrustedSessionIds = []
+            for sessionId in stale where rest?.sessionId != sessionId && lingering[sessionId] == nil {
+                cancelNotification(for: sessionId)
+            }
+            persist()
+        } else if let authority = observedAuthority {
+            restoreSnapshot(from: authority)
+        }
+    }
+
+    /// Reads the saved snapshot at launch (and again by
+    /// `retryUnreadSnapshot()`). Nothing is shown or scheduled from it yet:
+    /// that waits for the scope.
+    ///
+    /// No file: nothing to restore. Unreadable (an I/O error, or still
+    /// protected before the first unlock): left in place, not written over,
+    /// read again later. Damaged JSON: removed. Another version: left alone,
+    /// never written over. Readable but naming one workout twice: not
+    /// trusted, its notifications go. Impossible values in an entry are
+    /// dropped when the snapshot is applied.
+    private func loadSnapshot() {
+        guard let storage else { return }
+        struct Header: Decodable { let version: Int }
+        let data: Data
+        do {
+            snapshotUnread = false
+            guard let read = try storage.read() else { return }
+            data = read
+        } catch {
+            let protected = (error as NSError).domain == NSCocoaErrorDomain
+                && (error as NSError).code == NSFileReadNoPermissionError
+            Self.log.error("Reading the rest failed (\(protected ? "protected" : "I/O", privacy: .public)): \(String(describing: type(of: error)), privacy: .public)")
+            snapshotUnread = true
+            return
+        }
+        guard let header = try? JSONDecoder().decode(Header.self, from: data) else {
+            Self.log.error("The saved rest is damaged; dropped")
+            try? storage.remove()
+            return
+        }
+        guard header.version == FreeWorkoutRestSnapshot.currentVersion else {
+            // Written by another build: never read as this one's, never overwritten.
+            persistenceSuspended = true
+            return
+        }
+        guard let snapshot = try? JSONDecoder().decode(FreeWorkoutRestSnapshot.self, from: data) else {
+            Self.log.error("The saved rest is damaged; dropped")
+            try? storage.remove()
+            return
+        }
+        if snapshot.isConsistent {
+            savedSnapshot = snapshot
+        } else {
+            untrustedSessionIds = snapshot.sessionIds
+        }
+    }
+
+    /// Applies the saved snapshot under the first known scope, once. A rest
+    /// comes back only for an in-progress Free Workout of an owner this scope
+    /// matches, with a grant taken now, its own token and its deadline. One
+    /// already past its deadline comes back as a lingering notification —
+    /// never as a timer, never sounding. Anything else is dropped, and its
+    /// workout's notification with it. State this process made since launch
+    /// wins over the snapshot.
+    private func restoreSnapshot(from authority: WorkoutScopeAuthority) {
+        let scope = authority.scope
+        guard scope != .undetermined else { return }
+        if restoreGeneration == nil { restoreGeneration = authority.generation }
+        guard savedSnapshot != nil || !untrustedSessionIds.isEmpty else { return }
+        let snapshot = savedSnapshot
+        savedSnapshot = nil
+        var dropped = untrustedSessionIds
+        untrustedSessionIds = []
+        let now = now()
+        func restored(_ entry: FreeWorkoutRestSnapshot.Entry) -> Rest? {
+            guard scope.matches(ownerAccountID: entry.ownerAccountID),
+                  let grant = authority.grant(forOwner: entry.ownerAccountID),
+                  isRestorable(entry.sessionId, entry.ownerAccountID),
+                  let countdown = RestCountdown(startedAt: entry.startedAt, initialDuration: entry.initialDuration,
+                                                deadline: entry.deadline),
+                  // A deadline further away than a rest can be: the clock went back.
+                  countdown.remaining(now: now) <= RestCountdown.maximumSeconds
+            else { return nil }
+            return Rest(sessionId: entry.sessionId, ownerAccountID: entry.ownerAccountID, token: entry.token,
+                        countdown: countdown, exerciseTitle: entry.exerciseTitle, grant: grant)
+        }
+        func isNewer(_ sessionId: UUID) -> Bool { rest?.sessionId == sessionId || lingering[sessionId] != nil }
+        var resumed: Rest?
+        for entry in snapshot?.lingering ?? [] where !isNewer(entry.sessionId) {
+            if let left = restored(entry) { lingering[entry.sessionId] = left } else { dropped.append(entry.sessionId) }
+        }
+        if let entry = snapshot?.active, !isNewer(entry.sessionId) {
+            if rest != nil {
+                dropped.append(entry.sessionId)                 // replaced since launch
+            } else if let saved = restored(entry) {
+                if saved.countdown.isExpired(now: now) {
+                    lingering[entry.sessionId] = saved
+                } else {
+                    resumed = saved
+                }
+            } else {
+                dropped.append(entry.sessionId)
+            }
+        }
+        if let resumed { rest = resumed }
+        persist()
+        for sessionId in dropped where !isNewer(sessionId) { cancelNotification(for: sessionId) }
+        if resumed != nil {
+            scheduleNotification(replacing: false)
+            armExpiry()
+        }
     }
 
     static func notificationIdentifier(for sessionId: UUID) -> String {
@@ -537,9 +915,16 @@ final class RestTimerStore: ObservableObject {
     /// Replaces the pending notification with one at the current deadline.
     /// Authorization is asked asynchronously; the answer is used only if it
     /// is still about this very rest at this very deadline.
-    private func scheduleNotification() {
+    /// `replacing: false` (a restored rest) adds over the pending request
+    /// rather than removing it first: the system replaces a request with the
+    /// same identifier, and a failed add then leaves the one already there.
+    private func scheduleNotification(replacing: Bool = true) {
         guard let current = rest else { return }
-        cancelNotification(for: current.sessionId)
+        if replacing {
+            cancelNotification(for: current.sessionId)
+        } else {
+            notificationRevision &+= 1
+        }
         guard notificationsEnabled() else { return }
         let revision = notificationRevision
         let identifier = Self.notificationIdentifier(for: current.sessionId)

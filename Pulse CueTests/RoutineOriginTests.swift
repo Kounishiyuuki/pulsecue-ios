@@ -5038,3 +5038,775 @@ final class ControlledNotificationCenter: RestNotificationCenter {
         #expect(fx.store.rest?.token == token)
     }
 }
+
+// MARK: - Durable Free Workout rest (#274, PR-A)
+
+/// Snapshot bytes in memory, with failures a test switches on.
+final class MemoryRestSnapshotStorage: RestSnapshotStorage {
+    struct Failure: Error {}
+    var data: Data?
+    var failReads = false, failWrites = false, failRemoves = false
+    private(set) var writes = 0
+
+    func read() throws -> Data? {
+        if failReads { throw Failure() }
+        return data
+    }
+
+    func write(_ data: Data) throws {
+        writes += 1
+        if failWrites { throw Failure() }
+        self.data = data
+    }
+
+    func remove() throws {
+        if failRemoves { throw Failure() }
+        data = nil
+    }
+}
+
+/// A relaunch is a new store, manager and expiry queue over the same
+/// storage, notification center and clock — the store's restore path, not
+/// a real process exit.
+@MainActor
+@Suite struct DurableRestTimerTests {
+    @MainActor
+    private final class Device {
+        let storage = MemoryRestSnapshotStorage()
+        let center = ControlledNotificationCenter()
+        let clock = RestClock()
+        /// The workouts that are still in-progress Free Workouts.
+        var restorable: Set<UUID> = []
+        var notificationsOn = true
+    }
+
+    private struct Launch {
+        let store: RestTimerStore
+        let manager: NotificationManager
+        let expiry: RestExpiryQueue
+        let authority: WorkoutScopeAuthority
+    }
+
+    private static let accountA = UUID(), accountB = UUID()
+
+    private func launch(_ device: Device, scope: WorkoutDataScope = .guest) -> Launch {
+        let manager = NotificationManager(center: device.center)
+        let expiry = RestExpiryQueue()
+        let store = RestTimerStore(notifications: manager, notificationsEnabled: { device.notificationsOn },
+                                   now: { device.clock.now }, lifecycle: expiry.lifecycle, initiallyActive: true,
+                                   expiryFeedback: { expiry.feedback() }, scheduleExpiry: { expiry.schedule($0, $1) },
+                                   storage: device.storage)
+        let authority = WorkoutScopeAuthority(scope: scope)
+        store.observe(authority) { sessionId, _ in device.restorable.contains(sessionId) }
+        return Launch(store: store, manager: manager, expiry: expiry, authority: authority)
+    }
+
+    private func id(_ session: UUID) -> String { RestTimerStore.notificationIdentifier(for: session) }
+
+    @discardableResult
+    private func start(_ l: Launch, _ device: Device, _ session: UUID, owner: UUID? = nil, seconds: Int = 120) throws -> UUID {
+        device.restorable.insert(session)
+        return try #require(l.store.start(sessionId: session, ownerAccountID: owner,
+                                          grant: l.authority.grant(forOwner: owner), seconds: seconds, exerciseTitle: "Bench"))
+    }
+
+    /// Answers every add, letting follow-ups run; fails past `limit`.
+    private func drain(_ device: Device, limit: Int = 20) async {
+        var answers = 0
+        await settle()
+        while !device.center.held.isEmpty && answers < limit {
+            device.center.complete(0)
+            answers += 1
+            await settle()
+        }
+        #expect(answers < limit)
+    }
+
+    private func snapshot(_ device: Device) throws -> FreeWorkoutRestSnapshot? {
+        try device.storage.data.map { try JSONDecoder().decode(FreeWorkoutRestSnapshot.self, from: $0) }
+    }
+
+    // MARK: a running rest comes back
+
+    @Test func aRunningRestComesBackWithItsTokenAndDeadline() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        let token = try start(first, device, session)
+        await drain(device)
+        let deadline = try #require(first.store.rest).countdown.deadline
+        device.clock.advance(30)
+        let second = launch(device)
+        let rest = try #require(second.store.rest)
+        #expect(rest.token == token && rest.countdown.deadline == deadline)
+        #expect(rest.sessionId == session && rest.exerciseTitle == "Bench")
+        #expect(rest.countdown.remainingSeconds(now: device.clock.now) == 90)
+        #expect(second.store.activeRest(for: session)?.token == token)
+        await drain(device)
+        #expect(device.center.pendingDate(id(session)) == deadline)        // same request, same time
+        #expect(second.expiry.armed.count == 1)
+        // It is a working rest again: −15 is taken, for this token only.
+        #expect(second.store.adjust(by: -15, sessionId: session, token: token))
+        #expect(!second.store.adjust(by: 15, sessionId: session, token: UUID()))
+    }
+
+    @Test func anAdjustedRestComesBackAtItsAdjustedDeadline() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        let token = try start(first, device, session)
+        #expect(first.store.adjust(by: 15, sessionId: session, token: token))
+        #expect(first.store.adjust(by: 15, sessionId: session, token: token))
+        #expect(first.store.adjust(by: -15, sessionId: session, token: token))
+        await drain(device)
+        let deadline = try #require(first.store.rest).countdown.deadline
+        let second = launch(device)
+        #expect(second.store.rest?.countdown.deadline == deadline)
+        await drain(device)
+        #expect(device.center.pendingDate(id(session)) == deadline)
+    }
+
+    @Test func aRestExtendedPastTenMinutesInAllStillComesBack() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        let token = try start(first, device, session, seconds: 600)
+        device.clock.advance(50)
+        for _ in 0..<4 { #expect(first.store.adjust(by: 15, sessionId: session, token: token)) }
+        let rest = try #require(first.store.rest)
+        #expect(rest.countdown.deadline.timeIntervalSince(rest.countdown.startedAt) == 650)
+        let second = launch(device)
+        #expect(second.store.rest?.token == token)
+        #expect(second.store.rest?.countdown.deadline == rest.countdown.deadline)
+    }
+
+    // MARK: an ended rest stays ended
+
+    private enum Ending: String, CaseIterable { case manualEnd, minusFifteenToZero, zeroRestCompletion, workoutEnded }
+
+    @Test(arguments: Ending.allCases)
+    private func anEndedRestNeverComesBack(ending: Ending) async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        let token = try start(first, device, session, seconds: 15)
+        await drain(device)
+        switch ending {
+        case .manualEnd: #expect(first.store.finish(sessionId: session, token: token))
+        case .minusFifteenToZero: #expect(first.store.adjust(by: -15, sessionId: session, token: token))
+        case .zeroRestCompletion: #expect(first.store.start(sessionId: session, ownerAccountID: nil, grant: nil, seconds: 0) == nil)
+        case .workoutEnded: first.store.endRest(of: session)
+        }
+        #expect(device.storage.data == nil)
+        #expect(device.center.pending.isEmpty)
+        let second = launch(device)
+        await drain(device)
+        #expect(second.store.rest == nil)
+        #expect(device.center.pending.isEmpty)
+        #expect(device.center.addCount == 1)
+    }
+
+    @Test func aReplacedRestComesBackAsTheNewOneOnly() async throws {
+        let device = Device()
+        let first = launch(device)
+        let a = UUID(), b = UUID()
+        try start(first, device, a)
+        let token = try start(first, device, b, seconds: 60)
+        await drain(device)
+        let snapshot = try #require(try snapshot(device))
+        #expect(snapshot.active?.sessionId == b && snapshot.lingering.isEmpty)
+        let second = launch(device)
+        await drain(device)
+        #expect(second.store.rest?.token == token)
+        #expect(device.center.pending.keys.sorted() == [id(b)])
+    }
+
+    // MARK: a natural end
+
+    @Test func aRestThatEndedNaturallyComesBackAsItsNotificationOnly() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        try start(first, device, session, seconds: 60)
+        await drain(device)
+        let deadline = try #require(first.store.rest).countdown.deadline
+        device.clock.advance(60)
+        first.expiry.fireAll()
+        let saved = try #require(try snapshot(device))
+        #expect(saved.active == nil && saved.lingering.map(\.sessionId) == [session])  // one write moved it
+        let second = launch(device)
+        await drain(device)
+        #expect(second.store.rest == nil)
+        #expect(device.center.pendingDate(id(session)) == deadline)        // left for the system
+        #expect(device.center.addCount == 1)                               // not made again
+        #expect(second.expiry.feedbackCount == 0)
+        second.store.endRest(of: session)                                  // still this store's to take back
+        #expect(device.center.pending.isEmpty)
+        #expect(device.storage.data == nil)
+    }
+
+    @Test func aRunningRestPastItsDeadlineAtLaunchIsNotATimerAndDoesNotSound() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        try start(first, device, session, seconds: 60)
+        await drain(device)
+        let deadline = try #require(first.store.rest).countdown.deadline
+        device.clock.advance(300)                                          // the process was gone at the deadline
+        let second = launch(device)
+        await drain(device)
+        #expect(second.store.rest == nil)
+        #expect(second.expiry.armed.isEmpty && second.expiry.feedbackCount == 0)
+        #expect(device.center.pendingDate(id(session)) == deadline)        // not taken back, not made again
+        #expect(device.center.addCount == 1)
+        #expect(try snapshot(device)?.lingering.map(\.sessionId) == [session])
+    }
+
+    @Test func severalWorkoutsLingeringNotificationsComeBackAndGoWithTheirScope() async throws {
+        let device = Device()
+        let first = launch(device, scope: .account(Self.accountA))
+        let a = UUID(), b = UUID()
+        try start(first, device, a, owner: Self.accountA, seconds: 60)
+        await drain(device)
+        device.clock.advance(60)
+        first.expiry.fireAll()
+        try start(first, device, b, owner: Self.accountA, seconds: 30)
+        await drain(device)
+        device.clock.advance(30)
+        first.expiry.fireAll()
+        let second = launch(device, scope: .account(Self.accountA))
+        await drain(device)
+        #expect(Set(device.center.pending.keys) == [id(a), id(b)])
+        second.authority.update(.account(Self.accountB))
+        #expect(device.center.pending.isEmpty)
+        #expect(device.storage.data == nil)
+    }
+
+    // MARK: whose rest, and is its workout still there
+
+    @Test func aRestWhoseWorkoutCannotHoldItIsDroppedWithItsNotification() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        try start(first, device, session)
+        await drain(device)
+        device.restorable = []                                             // gone, finished, or not a Free Workout
+        let second = launch(device)
+        await drain(device)
+        #expect(second.store.rest == nil)
+        #expect(device.center.pending.isEmpty)
+        #expect(device.storage.data == nil)
+    }
+
+    @Test func onlyAnInProgressFreeWorkoutOfThatOwnerCanHoldARest() throws {
+        let schema = Schema([Routine.self, Step.self, Session.self, StepResult.self, DayLog.self])
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let free = Routine(name: "Free", origin: .freeWorkout), saved = Routine(name: "Saved", origin: .userSaved)
+        context.insert(free)
+        context.insert(saved)
+        let running = Session(routineId: free.id, dayDate: Date(), ownerAccountID: Self.accountA)
+        let done = Session(routineId: free.id, dayDate: Date(), status: .completed, ownerAccountID: Self.accountA)
+        let routine = Session(routineId: saved.id, dayDate: Date(), ownerAccountID: Self.accountA)
+        for session in [running, done, routine] { context.insert(session) }
+        try context.save()
+        #expect(FreeWorkoutRecovery.canHoldRest(sessionId: running.id, ownerAccountID: Self.accountA, in: context))
+        #expect(!FreeWorkoutRecovery.canHoldRest(sessionId: running.id, ownerAccountID: Self.accountB, in: context))
+        #expect(!FreeWorkoutRecovery.canHoldRest(sessionId: running.id, ownerAccountID: nil, in: context))
+        #expect(!FreeWorkoutRecovery.canHoldRest(sessionId: done.id, ownerAccountID: Self.accountA, in: context))
+        #expect(!FreeWorkoutRecovery.canHoldRest(sessionId: routine.id, ownerAccountID: Self.accountA, in: context))
+        #expect(!FreeWorkoutRecovery.canHoldRest(sessionId: UUID(), ownerAccountID: Self.accountA, in: context))
+    }
+
+    private static let ownerChanges: [(saved: UUID?, launch: WorkoutDataScope)] = [
+        (accountA, .account(accountB)), (accountA, .guest), (nil, .account(accountA)),
+    ]
+
+    @Test(arguments: 0..<3)
+    func anotherOwnersRestIsDroppedButItsWorkoutIsLeftAlone(change: Int) async throws {
+        let (owner, scope) = Self.ownerChanges[change]
+        let device = Device()
+        let first = launch(device, scope: owner.map(WorkoutDataScope.account) ?? .guest)
+        let session = UUID()
+        try start(first, device, session, owner: owner)
+        await drain(device)
+        let second = launch(device, scope: scope)
+        await drain(device)
+        #expect(second.store.rest == nil)
+        #expect(device.center.pending.isEmpty)
+        #expect(device.storage.data == nil)
+        #expect(device.restorable.contains(session))                       // nothing asked of the workout
+    }
+
+    @Test func theSameAccountGetsItsRestBack() async throws {
+        let device = Device()
+        let first = launch(device, scope: .account(Self.accountA))
+        let session = UUID()
+        let token = try start(first, device, session, owner: Self.accountA)
+        let second = launch(device, scope: .account(Self.accountA))
+        #expect(second.store.rest?.token == token)
+        #expect(second.store.currentRest()?.token == token)                // authorized under the new grant
+    }
+
+    // MARK: before the scope is known
+
+    @Test func nothingComesBackOrIsDroppedUntilTheScopeIsKnown() async throws {
+        let device = Device()
+        let first = launch(device, scope: .account(Self.accountA))
+        let session = UUID()
+        let token = try start(first, device, session, owner: Self.accountA)
+        await drain(device)
+        let saved = device.storage.data
+        let second = launch(device, scope: .undetermined)
+        await drain(device)
+        #expect(second.store.rest == nil && second.store.currentRest() == nil)
+        #expect(!second.store.adjust(by: 15, sessionId: session, token: token))
+        #expect(!second.store.finish(sessionId: session, token: token))
+        #expect(device.storage.data == saved)                              // kept for the owner
+        #expect(device.center.pending[id(session)] != nil)                 // not taken back
+        second.authority.update(.account(Self.accountA))                   // the account confirms
+        #expect(second.store.rest?.token == token)
+        #expect(second.store.adjust(by: 15, sessionId: session, token: token))
+    }
+
+    @Test func aRestoredRestNeverComesBackAfterAScopeChangeAndBack() async throws {
+        let device = Device()
+        let first = launch(device, scope: .account(Self.accountA))
+        let session = UUID()
+        try start(first, device, session, owner: Self.accountA)
+        await drain(device)
+        let second = launch(device, scope: .account(Self.accountA))
+        #expect(second.store.rest != nil)
+        second.authority.update(.account(Self.accountB))
+        second.authority.update(.account(Self.accountA))
+        #expect(second.store.rest == nil)
+        #expect(device.storage.data == nil)
+        let third = launch(device, scope: .account(Self.accountA))
+        #expect(third.store.rest == nil)
+        await drain(device)
+        #expect(device.center.pending.isEmpty)
+    }
+
+    @Test func aSavedRestIsRestoredOnce() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        let token = try start(first, device, session)
+        await drain(device)
+        let second = launch(device)
+        await drain(device)
+        let adds = device.center.addCount
+        let writes = device.storage.writes
+        // ContentView's task again, the same scope again, the foreground again.
+        second.store.observe(second.authority) { _, _ in true }
+        second.authority.update(.guest)
+        second.store.revalidate(scope: .guest)
+        await drain(device)
+        #expect(second.store.rest?.token == token)
+        #expect(device.center.addCount == adds && device.storage.writes == writes)
+    }
+
+    @Test(arguments: [false, true])
+    func aRestStartedBeforeTheScopeIsKnownWinsOverTheSavedOne(sameWorkout: Bool) async throws {
+        let device = Device()
+        let first = launch(device)
+        let saved = UUID()
+        try start(first, device, saved)
+        await drain(device)
+        let second = launch(device, scope: .undetermined)
+        let session = sameWorkout ? saved : UUID()
+        let token = try start(second, device, session, seconds: 60)
+        await drain(device)
+        let deadline = try #require(second.store.rest).countdown.deadline
+        second.authority.update(.guest)
+        await drain(device)
+        #expect(second.store.rest?.token == token)
+        #expect(device.center.pendingDate(id(session)) == deadline)
+        #expect(device.center.pending.count == 1)                          // the saved one is gone either way
+    }
+
+    // MARK: damaged or foreign snapshots
+
+    @Test func aDamagedSnapshotIsDroppedAndNothingElseIsTouched() async throws {
+        let device = Device()
+        device.storage.data = Data("not a snapshot".utf8)
+        let l = launch(device)
+        await drain(device)
+        #expect(l.store.rest == nil)
+        #expect(device.storage.data == nil)
+    }
+
+    @Test func aSnapshotOfAnotherVersionIsLeftAsItIsAndNeverWrittenOver() async throws {
+        let device = Device()
+        let foreign = Data(#"{"version":2,"future":true}"#.utf8)
+        device.storage.data = foreign
+        let l = launch(device)
+        #expect(l.store.rest == nil)
+        let token = try start(l, device, UUID())                           // still a working timer, in memory
+        #expect(l.store.rest?.token == token)
+        #expect(device.storage.data == foreign)
+        #expect(device.storage.writes == 0)
+    }
+
+    private func entry(_ session: UUID, start: Date, duration: TimeInterval, deadline: Date) -> FreeWorkoutRestSnapshot.Entry {
+        .init(sessionId: session, ownerAccountID: nil, token: UUID(), startedAt: start, initialDuration: duration,
+              deadline: deadline, exerciseTitle: "")
+    }
+
+    @Test func impossibleValuesAreDroppedWithTheirNotification() async throws {
+        let device = Device()
+        let now = device.clock.now
+        let cases: [FreeWorkoutRestSnapshot.Entry] = [
+            entry(UUID(), start: now, duration: 0, deadline: now.addingTimeInterval(60)),
+            entry(UUID(), start: now, duration: 601, deadline: now.addingTimeInterval(60)),
+            entry(UUID(), start: now, duration: 60, deadline: now.addingTimeInterval(-1)),     // before its start
+            entry(UUID(), start: now, duration: 60, deadline: now.addingTimeInterval(900)),    // more left than a rest holds
+        ]
+        for bad in cases {
+            device.restorable.insert(bad.sessionId)
+            device.center.add(UNNotificationRequest(identifier: id(bad.sessionId), content: .init(), trigger: nil)) { _ in }
+            device.center.complete(0)
+            device.storage.data = try JSONEncoder().encode(FreeWorkoutRestSnapshot(active: bad))
+            let l = launch(device)
+            await drain(device)
+            #expect(l.store.rest == nil)
+            #expect(device.center.pending[id(bad.sessionId)] == nil)
+            #expect(device.storage.data == nil)
+        }
+    }
+
+    @Test func aSnapshotNamingOneWorkoutTwiceIsNotTrusted() async throws {
+        let device = Device()
+        let now = device.clock.now, session = UUID()
+        device.restorable.insert(session)
+        let one = entry(session, start: now, duration: 60, deadline: now.addingTimeInterval(60))
+        device.storage.data = try JSONEncoder().encode(FreeWorkoutRestSnapshot(active: one, lingering: [one]))
+        let l = launch(device)
+        await drain(device)
+        #expect(l.store.rest == nil)
+        #expect(device.storage.data == nil)
+    }
+
+    // MARK: when saving fails
+
+    @Test func aFailedSaveOfAnEndRemovesTheOlderSnapshot() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        let token = try start(first, device, session)
+        await drain(device)
+        device.storage.failWrites = true
+        #expect(first.store.adjust(by: 15, sessionId: session, token: token))   // unsaved: the old one goes
+        #expect(device.storage.data == nil)
+        #expect(first.store.rest?.token == token)                          // the timer carries on in memory
+        #expect(first.store.finish(sessionId: session, token: token))
+        let second = launch(device)
+        #expect(second.store.rest == nil)
+    }
+
+    @Test func whenNeitherSaveNorRemoveWorksAFinishedWorkoutsRestStillNeverComesBack() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        try start(first, device, session)
+        await drain(device)
+        device.storage.failWrites = true
+        device.storage.failRemoves = true
+        first.store.endRest(of: session)                                   // the workout finished
+        device.restorable.remove(session)
+        #expect(device.storage.data != nil)                                // the stale snapshot is still there
+        let second = launch(device)
+        await drain(device)
+        // The workout, not the file, refuses it.
+        #expect(second.store.rest == nil)
+        #expect(device.center.pending.isEmpty)
+    }
+
+    @Test func anUnreadableSnapshotIsLeftInPlaceAndNotWrittenOver() async throws {
+        let device = Device()
+        let first = launch(device)
+        try start(first, device, UUID())
+        let saved = device.storage.data
+        device.storage.failReads = true
+        let second = launch(device)
+        try start(second, device, UUID())
+        #expect(second.store.rest != nil)
+        #expect(device.storage.data == saved)
+    }
+
+    // MARK: backup exclusion
+
+    @Test func aDirectoryThatCannotBeExcludedFromBackupGetsNoFile() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        struct Refused: Error {}
+        let storage = FileRestSnapshotStorage(url: directory.appendingPathComponent("snapshot.json"),
+                                              excludeFromBackup: { _ in throw Refused() })
+        #expect(throws: FileRestSnapshotStorage.BackupExclusionFailed.self) { try storage.write(Data("{}".utf8)) }
+        #expect(!FileManager.default.fileExists(atPath: storage.url.path))
+    }
+
+    @Test func anAlreadyExcludedDirectoryNeverBlocksAWrite() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileRestSnapshotStorage.excludeFromBackup(directory)
+        try FileRestSnapshotStorage.excludeFromBackup(directory)          // already set: nothing to do
+        #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+    }
+
+    @Test func whenTheExclusionFailsTheOlderSnapshotGoesAndTheRestCarriesOn() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("snapshot.json")
+        struct Refused: Error {}
+        var refuse = false
+        let expiry = RestExpiryQueue()
+        let store = RestTimerStore(notifications: NotificationManager(center: ControlledNotificationCenter()),
+                                   notificationsEnabled: { false }, lifecycle: expiry.lifecycle, initiallyActive: true,
+                                   expiryFeedback: {}, scheduleExpiry: { expiry.schedule($0, $1) },
+                                   storage: FileRestSnapshotStorage(url: url, excludeFromBackup: { folder in
+                                       if refuse { throw Refused() }
+                                       try FileRestSnapshotStorage.excludeFromBackup(folder)
+                                   }))
+        store.observe(WorkoutScopeAuthority(scope: .guest)) { _, _ in true }
+        let session = UUID()
+        let token = try #require(store.start(sessionId: session, ownerAccountID: nil, grant: nil, seconds: 90))
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        refuse = true
+        #expect(store.adjust(by: 15, sessionId: session, token: token))
+        // Not written where a backup might take it, and the old one gone with
+        // the change it missed; the timer itself is unaffected.
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(store.rest?.token == token)
+        refuse = false
+        #expect(store.adjust(by: -15, sessionId: session, token: token))   // the next change saves again
+        #expect(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    // MARK: when reading fails for a while
+
+    @Test func aSnapshotUnreadableAtLaunchComesBackOnceStorageIs() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        let token = try start(first, device, session)
+        await drain(device)
+        device.storage.failReads = true
+        let second = launch(device)
+        #expect(second.store.rest == nil)
+        device.storage.failReads = false
+        second.expiry.appActive = false
+        second.expiry.appActive = true                                     // storage is back
+        await drain(device)
+        #expect(second.store.rest?.token == token)
+        #expect(second.store.activeRest(for: session)?.token == token)
+    }
+
+    @Test func aRestStartedWhileUnreadableWinsOverTheOlderSnapshot() async throws {
+        let device = Device()
+        let first = launch(device)
+        let old = UUID()
+        try start(first, device, old)
+        await drain(device)
+        let saved = device.storage.data
+        device.storage.failReads = true
+        let second = launch(device)
+        let new = UUID()
+        let token = try start(second, device, new)
+        await drain(device)
+        #expect(device.storage.data == saved)                              // version unknown: not written over
+        device.storage.failReads = false
+        second.expiry.appActive = false
+        second.expiry.appActive = true
+        await drain(device)
+        #expect(second.store.rest?.token == token)                         // memory wins
+        #expect(try snapshot(device)?.active?.token == token)              // and is what is saved
+        #expect(try snapshot(device)?.sessionIds == [new])
+        #expect(device.center.pending[id(old)] == nil)                     // the superseded rest's notification goes
+        #expect(device.center.pending[id(new)] != nil)
+        let third = launch(device)
+        #expect(third.store.rest?.token == token)
+    }
+
+    @Test func aChangeAfterStorageRecoversSavesMemoryNotTheOlderSnapshot() async throws {
+        let device = Device()
+        let first = launch(device)
+        try start(first, device, UUID())
+        await drain(device)
+        device.storage.failReads = true
+        let second = launch(device)
+        let new = UUID()
+        let token = try start(second, device, new)
+        device.storage.failReads = false
+        #expect(second.store.adjust(by: 15, sessionId: new, token: token))  // the save itself reads again first
+        #expect(try snapshot(device)?.sessionIds == [new])
+        #expect(try snapshot(device)?.active?.deadline == second.store.rest?.countdown.deadline)
+    }
+
+    @Test func aRestEndedWhileUnreadableDoesNotBringTheOlderOneBack() async throws {
+        let device = Device()
+        let first = launch(device)
+        let old = UUID()
+        try start(first, device, old)
+        await drain(device)
+        device.storage.failReads = true
+        let second = launch(device)
+        let new = UUID()
+        let token = try start(second, device, new)
+        #expect(second.store.finish(sessionId: new, token: token))         // ended by hand: nothing running
+        device.storage.failReads = false
+        second.expiry.appActive = false
+        second.expiry.appActive = true
+        await drain(device)
+        #expect(second.store.rest == nil)
+        #expect(device.storage.data == nil)
+        #expect(launch(device).store.rest == nil)
+    }
+
+    @Test func anotherVersionReadOnlyLaterIsStillNeverWrittenOver() async throws {
+        let device = Device()
+        let foreign = Data(#"{"version":2,"future":true}"#.utf8)
+        device.storage.data = foreign
+        device.storage.failReads = true
+        let l = launch(device)
+        let session = UUID()
+        let token = try start(l, device, session)
+        device.storage.failReads = false
+        l.expiry.appActive = false
+        l.expiry.appActive = true
+        #expect(l.store.adjust(by: 15, sessionId: session, token: token))
+        #expect(l.store.rest?.token == token)
+        #expect(device.storage.data == foreign)
+        #expect(device.storage.writes == 0)
+    }
+
+    @Test func aScopeChangeWhileUnreadableRevokesTheOlderSnapshot() async throws {
+        let device = Device()
+        let a = Self.accountA
+        let first = launch(device, scope: .account(a))
+        let session = UUID()
+        try start(first, device, session, owner: a)
+        await drain(device)
+        device.storage.failReads = true
+        let second = launch(device, scope: .account(a))
+        second.authority.update(.account(Self.accountB))
+        second.authority.update(.account(a))                               // A → B → A
+        device.storage.failReads = false
+        second.expiry.appActive = false
+        second.expiry.appActive = true
+        await drain(device)
+        #expect(second.store.rest == nil)
+        #expect(device.center.pending[id(session)] == nil)
+        #expect(device.storage.data == nil)
+        #expect(launch(device, scope: .account(a)).store.rest == nil)
+    }
+
+    // MARK: stopped between the save and the notification
+
+    @Test func aRestSavedButNeverScheduledIsScheduledWhenItComesBack() async throws {
+        let device = Device()
+        device.center.holdAuthorization = true                             // the process goes before the add
+        let first = launch(device)
+        let session = UUID()
+        try start(first, device, session)
+        let deadline = try #require(first.store.rest).countdown.deadline
+        #expect(device.center.addCount == 0)
+        device.center.holdAuthorization = false
+        let second = launch(device)
+        await drain(device)
+        #expect(second.store.rest != nil)
+        #expect(device.center.pendingDate(id(session)) == deadline)
+    }
+
+    @Test func anEndSavedBeforeItsCancelRanRestoresNothing() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        try start(first, device, session)
+        await drain(device)
+        device.storage.data = nil                                          // the end's save, and then the process went
+        let second = launch(device)
+        await drain(device)
+        #expect(second.store.rest == nil)
+        // No snapshot names it, so this PR leaves it: PR-B's startup reconciliation.
+        #expect(device.center.pending[id(session)] != nil)
+    }
+
+    // MARK: everything else
+
+    @Test func theRunnersNotificationsAreNeverTouched() async throws {
+        let device = Device()
+        let first = launch(device)
+        let runner = "rest.\(UUID().uuidString)"
+        first.manager.scheduleRestNotification(deadline: device.clock.now.addingTimeInterval(90), identifier: runner)
+        let session = UUID()
+        try start(first, device, session)
+        await drain(device)
+        device.restorable = []
+        _ = launch(device)
+        await drain(device)
+        #expect(device.center.pending.keys.sorted() == [runner])
+    }
+
+    @Test func nothingIsSavedPerSecondOrOnRead() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session, seconds: 60)
+        let writes = device.storage.writes
+        for _ in 0..<59 {
+            device.clock.advance(1)
+            _ = l.store.currentRest()?.countdown.remainingSeconds(now: device.clock.now)
+            _ = l.store.activeRest(for: session)
+        }
+        #expect(device.storage.writes == writes)
+        device.clock.advance(1)
+        l.expiry.fireAll()                                                 // the natural end: one write
+        #expect(device.storage.writes == writes + 1)
+    }
+
+    @Test func theFileStorageRoundTripsAtomicallyAndStaysOutOfBackups() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let storage = FileRestSnapshotStorage(url: directory.appendingPathComponent("FreeWorkoutRest.json"))
+        #expect(try storage.read() == nil)
+        try storage.remove()                                               // nothing there: fine
+        let now = Date()
+        let snapshot = FreeWorkoutRestSnapshot(active: entry(UUID(), start: now, duration: 60, deadline: now.addingTimeInterval(75)),
+                                               lingering: [entry(UUID(), start: now, duration: 30, deadline: now)])
+        try storage.write(try JSONEncoder().encode(snapshot))
+        let read = try #require(try storage.read())
+        #expect(try JSONDecoder().decode(FreeWorkoutRestSnapshot.self, from: read) == snapshot)
+        // The exclusion is the directory's, so the file an atomic write put in
+        // place is inside it.
+        let folder = storage.url.deletingLastPathComponent()
+        #expect(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        try storage.write(try JSONEncoder().encode(FreeWorkoutRestSnapshot(active: snapshot.active)))
+        #expect(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        try storage.remove()
+        #expect(try storage.read() == nil)
+    }
+
+    @Test func aRestComesBackThroughTheRealFileAndSerializer() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("FreeWorkoutRest.json")
+        let clock = RestClock(), center = ControlledNotificationCenter()
+        let session = UUID()
+        func store() -> (RestTimerStore, WorkoutScopeAuthority) {
+            let expiry = RestExpiryQueue()
+            let s = RestTimerStore(notifications: NotificationManager(center: center), notificationsEnabled: { true },
+                                   now: { clock.now }, lifecycle: expiry.lifecycle, initiallyActive: true,
+                                   expiryFeedback: {}, scheduleExpiry: { expiry.schedule($0, $1) },
+                                   storage: FileRestSnapshotStorage(url: url))
+            let authority = WorkoutScopeAuthority(scope: .guest)
+            s.observe(authority) { id, _ in id == session }
+            return (s, authority)
+        }
+        let (first, _) = store()
+        let token = try #require(first.start(sessionId: session, ownerAccountID: nil, grant: nil, seconds: 90))
+        let deadline = try #require(first.rest).countdown.deadline
+        let (second, _) = store()
+        #expect(second.rest?.token == token && second.rest?.countdown.deadline == deadline)
+    }
+}
