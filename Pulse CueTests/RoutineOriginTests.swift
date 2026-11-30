@@ -4400,6 +4400,11 @@ final class ControlledNotificationCenter: RestNotificationCenter {
     }
 
     func resolveFetch(_ index: Int = 0) {
+        // A read the test expected that never happened is a failure, not a crash.
+        guard heldFetches.indices.contains(index) else {
+            Issue.record("No held fetch at \(index): \(heldFetches.count) held")
+            return
+        }
         let fetch = heldFetches.remove(at: index)
         fetch.completion(fetch.requests)
     }
