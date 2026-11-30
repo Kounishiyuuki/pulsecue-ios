@@ -482,6 +482,18 @@ final class RestTimerStore: ObservableObject {
     /// applied under. A snapshot read only after a later scope change was
     /// revoked by it and is not restored.
     private var restoreGeneration: Int?
+    /// The pending-list read in flight, and the state it was started in.
+    /// A newer read makes an older one's answer moot; a change to the state
+    /// makes its own answer moot.
+    private var reconcileSerial = 0
+    private var reconcileInFlight: (serial: Int, stamp: ReconcileStamp)?
+    /// Adds the reconciliation itself made, per rest and deadline, so one that
+    /// keeps failing is not retried forever. A new rest or deadline starts over.
+    private var recoveryAttempts: (key: RecoveryKey, count: Int)?
+    /// The revision whose schedule is waiting for the authorization answer:
+    /// asked for, not yet handed to the center as an add.
+    private var authorizationInFlight: Int?
+    static let maximumRecoveryAttempts = 3
     private var isRestorable: (UUID, UUID?) -> Bool = { _, _ in false }
     private static let log = Logger(subsystem: "com.kounishiyuuki.pulsecue", category: "RestTimer")
 
@@ -519,6 +531,7 @@ final class RestTimerStore: ObservableObject {
                     MainActor.assumeIsolated {
                         self?.activeSince = self?.now()
                         self?.retryUnreadSnapshot()
+                        self?.reconcileNotifications()
                     }
                 },
             lifecycle.publisher(for: UIApplication.willResignActiveNotification)
@@ -782,7 +795,10 @@ final class RestTimerStore: ObservableObject {
     private func retryUnreadSnapshot() {
         guard snapshotUnread, !persistenceSuspended else { return }
         loadSnapshot()
-        guard !snapshotUnread, !persistenceSuspended else { return }
+        guard !snapshotUnread else { return }
+        // Readable now: what was held back can be reconciled.
+        defer { reconcileNotifications() }
+        guard !persistenceSuspended else { return }
         let superseded = changedWhileUnread
             || (restoreGeneration != nil && observedAuthority.map { $0.generation != restoreGeneration } ?? true)
         changedWhileUnread = false
@@ -856,8 +872,13 @@ final class RestTimerStore: ObservableObject {
     private func restoreSnapshot(from authority: WorkoutScopeAuthority) {
         let scope = authority.scope
         guard scope != .undetermined else { return }
-        if restoreGeneration == nil { restoreGeneration = authority.generation }
-        guard savedSnapshot != nil || !untrustedSessionIds.isEmpty else { return }
+        let isFirstKnownScope = restoreGeneration == nil
+        if isFirstKnownScope { restoreGeneration = authority.generation }
+        guard savedSnapshot != nil || !untrustedSessionIds.isEmpty else {
+            // Startup reconciliation, with nothing saved to apply first.
+            if isFirstKnownScope { reconcileNotifications() }
+            return
+        }
         let snapshot = savedSnapshot
         savedSnapshot = nil
         var dropped = untrustedSessionIds
@@ -896,15 +917,157 @@ final class RestTimerStore: ObservableObject {
         if let resumed { rest = resumed }
         persist()
         for sessionId in dropped where !isNewer(sessionId) { cancelNotification(for: sessionId) }
-        if resumed != nil {
-            scheduleNotification(replacing: false)
-            armExpiry()
+        if resumed != nil { armExpiry() }
+        // Startup reconciliation, after the snapshot is applied and checked:
+        // a restored rest keeps a pending request already at its deadline,
+        // and gets one only when the center has none.
+        reconcileNotifications()
+    }
+
+    // MARK: Reconciling with the notification center
+
+    /// What a pending-list read was started against. If any of it has
+    /// changed by the time the list comes back, the list may predate a
+    /// schedule, an adjustment, an end or a scope change, and is not used.
+    struct ReconcileStamp: Equatable {
+        let revision: Int
+        let scopeGeneration: Int
+        let rest: RecoveryKey?
+        /// Lingering entries by session, as their tokens.
+        let lingering: [UUID: UUID]
+    }
+
+    struct RecoveryKey: Equatable {
+        let token: UUID
+        let deadline: Date
+    }
+
+    private func reconcileStamp(_ authority: WorkoutScopeAuthority) -> ReconcileStamp {
+        ReconcileStamp(revision: notificationRevision, scopeGeneration: authority.generation,
+                       rest: rest.map { RecoveryKey(token: $0.token, deadline: $0.countdown.deadline) },
+                       lingering: lingering.mapValues(\.token))
+    }
+
+    /// Brings the center's `freeWorkoutRest.*` requests in line with the
+    /// store: at launch once the snapshot is applied under a known scope, and
+    /// whenever the app becomes active. One read of the pending list, never
+    /// per second; a call while an identical read is in flight joins it.
+    ///
+    /// Nothing happens while the scope is undetermined or the snapshot is
+    /// unreadable: until then the store cannot tell a stale request from one
+    /// it is about to restore.
+    func reconcileNotifications() {
+        guard let authority = observedAuthority, authority.scope != .undetermined,
+              restoreGeneration != nil, !snapshotUnread
+        else { return }
+        let stamp = reconcileStamp(authority)
+        if let inFlight = reconcileInFlight, inFlight.stamp == stamp { return }
+        reconcileSerial &+= 1
+        let serial = reconcileSerial
+        reconcileInFlight = (serial, stamp)
+        notifications.fetchPendingRequests { [weak self] requests in
+            Task { @MainActor [weak self] in
+                self?.applyPendingRequests(requests, serial: serial, stamp: stamp)
+            }
         }
     }
 
+    /// The reconciliation rules. Only `freeWorkoutRest.*` is looked at — the
+    /// Runner's `rest.*` and anything else are never touched — and nothing is
+    /// removed while an add for it is still on its way.
+    private func applyPendingRequests(_ requests: [UNNotificationRequest]?, serial: Int, stamp: ReconcileStamp) {
+        guard serial == reconcileSerial else { return }                  // a newer read answers instead
+        reconcileInFlight = nil
+        guard let requests, let authority = observedAuthority else { return }
+        guard stamp == reconcileStamp(authority) else {
+            reconcileNotifications()                                       // read again, against what is now
+            return
+        }
+        // An owner, grant or scope that no longer holds, and a rest past its
+        // deadline: the existing rules first.
+        revalidate(scope: authority.scope)
+        var unclaimed: [String: UNNotificationRequest] = [:]
+        for request in requests where request.identifier.hasPrefix(Self.notificationPrefix) {
+            unclaimed[request.identifier] = request
+        }
+        if let rest {
+            let identifier = Self.notificationIdentifier(for: rest.sessionId)
+            let pending = unclaimed.removeValue(forKey: identifier)
+            if rest.countdown.isExpired(now: now()) {
+                // Ending at its deadline right now: its request is the one to deliver.
+            } else if !notificationsEnabled() {
+                // Off: no request, but the timer, token and deadline stay.
+                if pending != nil { cancelNotification(for: rest.sessionId) }
+            } else if let pending, Self.trigger(of: pending, matches: rest.countdown.deadline) {
+                // Already right: nothing to do.
+            } else if authorizationInFlight == notificationRevision || notifications.hasAddInFlight(identifier: identifier) {
+                // A schedule is on its way (asking authorization, or added
+                // and unanswered); its own answer settles the request.
+            } else if takeRecoveryAttempt(for: rest) {
+                // Missing, or at an older deadline: the current one, added over it.
+                scheduleNotification(replacing: false)
+            }
+        }
+        var pruned = false
+        for (sessionId, left) in lingering {
+            let identifier = Self.notificationIdentifier(for: sessionId)
+            // Still pending: the system has yet to deliver it, so it stays.
+            if unclaimed.removeValue(forKey: identifier) != nil { continue }
+            // Gone from the center, with nothing on its way, and the very
+            // entry the read started with: delivered or removed — either
+            // way there is nothing left to track or take back.
+            guard stamp.lingering[sessionId] == left.token,
+                  !notifications.hasAddInFlight(identifier: identifier)
+            else { continue }
+            lingering[sessionId] = nil
+            pruned = true
+        }
+        if pruned { persist() }
+        // Requests no rest of this store accounts for. Held back while a
+        // snapshot another build wrote, or one not yet applied, might name them.
+        guard !persistenceSuspended, savedSnapshot == nil, untrustedSessionIds.isEmpty else { return }
+        for identifier in unclaimed.keys.sorted() where !notifications.hasAddInFlight(identifier: identifier) {
+            notificationRevision &+= 1
+            notifications.removeNotification(identifier: identifier)
+        }
+    }
+
+    /// Whether the reconciliation may add this rest's request once more. The
+    /// limit is per rest and deadline: a request that keeps failing is tried
+    /// at most `maximumRecoveryAttempts` times (launch plus a couple of
+    /// foregrounds), and the timer itself is never affected.
+    private func takeRecoveryAttempt(for rest: Rest) -> Bool {
+        let key = RecoveryKey(token: rest.token, deadline: rest.countdown.deadline)
+        let count = recoveryAttempts?.key == key ? recoveryAttempts?.count ?? 0 : 0
+        guard count < Self.maximumRecoveryAttempts else {
+            if count == Self.maximumRecoveryAttempts {
+                Self.log.error("Not re-adding the rest notification: \(count, privacy: .public) attempts made")
+                recoveryAttempts = (key, count + 1)
+            }
+            return false
+        }
+        recoveryAttempts = (key, count + 1)
+        return true
+    }
+
+    /// Whether `request` fires at `deadline`, to the second, as
+    /// `NotificationManager` builds the trigger: the same calendar components,
+    /// so a fraction of a second never counts as a difference, and a time zone
+    /// change (which moves what those components mean) does. A trigger of any
+    /// other kind never matches.
+    static func trigger(of request: UNNotificationRequest, matches deadline: Date) -> Bool {
+        guard let trigger = request.trigger as? UNCalendarNotificationTrigger else { return false }
+        let wanted = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: deadline)
+        let have = trigger.dateComponents
+        return have.year == wanted.year && have.month == wanted.month && have.day == wanted.day
+            && have.hour == wanted.hour && have.minute == wanted.minute && have.second == wanted.second
+    }
+
+    static let notificationPrefix = "freeWorkoutRest."
+
     static func notificationIdentifier(for sessionId: UUID) -> String {
         // Not the Runner's "rest.<id>": the two never cancel each other's.
-        "freeWorkoutRest.\(sessionId.uuidString)"
+        notificationPrefix + sessionId.uuidString
     }
 
     private func cancelNotification(for sessionId: UUID) {
@@ -928,8 +1091,10 @@ final class RestTimerStore: ObservableObject {
         guard notificationsEnabled() else { return }
         let revision = notificationRevision
         let identifier = Self.notificationIdentifier(for: current.sessionId)
+        authorizationInFlight = revision
         notifications.getAuthorizationStatus { [weak self] status in
             Task { @MainActor [weak self] in
+                if self?.authorizationInFlight == revision { self?.authorizationInFlight = nil }
                 guard let self, revision == self.notificationRevision,
                       let rest = self.rest, rest.token == current.token,
                       rest.countdown.deadline == current.countdown.deadline,

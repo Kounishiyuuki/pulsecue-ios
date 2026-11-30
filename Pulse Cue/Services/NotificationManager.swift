@@ -7,6 +7,7 @@
 
 import Foundation
 import UserNotifications
+import os
 
 @MainActor
 protocol RunnerNotificationManaging: AnyObject {
@@ -17,6 +18,18 @@ protocol RunnerNotificationManaging: AnyObject {
         completion: @escaping () -> Void
     )
     func removeNotification(identifier: String)
+    /// The center's pending requests, as of some moment after the call. Nil
+    /// when they cannot be read, so nothing may be concluded from them.
+    func fetchPendingRequests(completion: @escaping ([UNNotificationRequest]?) -> Void)
+    /// Whether an add for `identifier` has been handed to the center and not
+    /// answered yet: it may still land, whatever a pending list says.
+    func hasAddInFlight(identifier: String) -> Bool
+}
+
+extension RunnerNotificationManaging {
+    /// A manager that cannot list pending requests: callers reconcile nothing.
+    func fetchPendingRequests(completion: @escaping ([UNNotificationRequest]?) -> Void) { completion(nil) }
+    func hasAddInFlight(identifier: String) -> Bool { false }
 }
 
 /// The few `UNUserNotificationCenter` calls `NotificationManager` makes.
@@ -30,6 +43,7 @@ protocol RestNotificationCenter: AnyObject {
     func add(_ request: UNNotificationRequest, completion: @escaping (Error?) -> Void)
     func removePendingNotificationRequests(withIdentifiers identifiers: [String])
     func removeAllPendingNotificationRequests()
+    func pendingNotificationRequests(completion: @escaping ([UNNotificationRequest]) -> Void)
 }
 
 /// The real center, hopping each answer back to the main queue.
@@ -62,6 +76,12 @@ final class SystemRestNotificationCenter: RestNotificationCenter {
     func removeAllPendingNotificationRequests() {
         center.removeAllPendingNotificationRequests()
     }
+
+    func pendingNotificationRequests(completion: @escaping ([UNNotificationRequest]) -> Void) {
+        center.getPendingNotificationRequests { requests in
+            DispatchQueue.main.async { completion(requests) }
+        }
+    }
 }
 
 @MainActor
@@ -70,6 +90,11 @@ final class NotificationManager {
     private let center: any RestNotificationCenter
     private var requestGenerations: [String: Int] = [:]
     private var desiredRestRequests: [String: UNNotificationRequest] = [:]
+    /// Adds handed to the center and not answered yet, per identifier. A
+    /// desired request is only what should be pending; this is what may
+    /// still land. Counted, so an older add's answer never clears a newer one.
+    private var addsInFlight: [String: Int] = [:]
+    private static let log = Logger(subsystem: "com.kounishiyuuki.pulsecue", category: "Notifications")
 
     init(center: (any RestNotificationCenter)? = nil) {
         self.center = center ?? SystemRestNotificationCenter()
@@ -137,8 +162,15 @@ final class NotificationManager {
         completion: @escaping () -> Void
     ) {
         let identifier = request.identifier
-        center.add(request) { [weak self] _ in
+        addsInFlight[identifier, default: 0] += 1
+        center.add(request) { [weak self] error in
             guard let self else { return }
+            let left = (self.addsInFlight[identifier] ?? 1) - 1
+            self.addsInFlight[identifier] = left > 0 ? left : nil
+            if let error {
+                // The error's type only: never the identifier's session, or content.
+                Self.log.error("Adding a notification failed: \(String(describing: type(of: error)), privacy: .public) \((error as NSError).code, privacy: .public)")
+            }
             guard self.requestGenerations[identifier] == generation,
                   self.desiredRestRequests[identifier] != nil
             else {
@@ -159,4 +191,12 @@ final class NotificationManager {
     }
 }
 
-extension NotificationManager: RunnerNotificationManaging {}
+extension NotificationManager: RunnerNotificationManaging {
+    func fetchPendingRequests(completion: @escaping ([UNNotificationRequest]?) -> Void) {
+        center.pendingNotificationRequests { completion($0) }
+    }
+
+    func hasAddInFlight(identifier: String) -> Bool {
+        (addsInFlight[identifier] ?? 0) > 0
+    }
+}

@@ -4386,6 +4386,37 @@ final class ControlledNotificationCenter: RestNotificationCenter {
 
     func removeAllPendingNotificationRequests() { pending.removeAll() }
 
+    /// When set, each pending-list read is held: its list is what was pending
+    /// at the call, and `resolveFetch` delivers it later — as a list the real
+    /// center read some time ago and answers with now.
+    var holdFetches = false
+    private(set) var heldFetches: [(requests: [UNNotificationRequest], completion: ([UNNotificationRequest]) -> Void)] = []
+    private(set) var fetchCount = 0
+
+    func pendingNotificationRequests(completion: @escaping ([UNNotificationRequest]) -> Void) {
+        fetchCount += 1
+        let snapshot = pending.keys.sorted().compactMap { pending[$0] }
+        if holdFetches { heldFetches.append((snapshot, completion)) } else { completion(snapshot) }
+    }
+
+    func resolveFetch(_ index: Int = 0) {
+        // A read the test expected that never happened is a failure, not a crash.
+        guard heldFetches.indices.contains(index) else {
+            Issue.record("No held fetch at \(index): \(heldFetches.count) held")
+            return
+        }
+        let fetch = heldFetches.remove(at: index)
+        fetch.completion(fetch.requests)
+    }
+
+    /// A request in the center that no add of this process made: left by an
+    /// earlier launch, or another feature's.
+    func seed(_ identifier: String, at date: Date) {
+        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        pending[identifier] = UNNotificationRequest(identifier: identifier, content: .init(),
+                                                    trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false))
+    }
+
     func resolveAuthorization(at index: Int = 0) {
         heldAuthorization.remove(at: index)(status)
     }
@@ -5728,8 +5759,8 @@ final class MemoryRestSnapshotStorage: RestSnapshotStorage {
         let second = launch(device)
         await drain(device)
         #expect(second.store.rest == nil)
-        // No snapshot names it, so this PR leaves it: PR-B's startup reconciliation.
-        #expect(device.center.pending[id(session)] != nil)
+        // No snapshot names it: the startup reconciliation takes it back.
+        #expect(device.center.pending[id(session)] == nil)
     }
 
     // MARK: everything else
@@ -5808,5 +5839,475 @@ final class MemoryRestSnapshotStorage: RestSnapshotStorage {
         let deadline = try #require(first.rest).countdown.deadline
         let (second, _) = store()
         #expect(second.rest?.token == token && second.rest?.countdown.deadline == deadline)
+    }
+}
+
+// MARK: - Notification reconciliation (#274, PR-B)
+
+/// The store's `freeWorkoutRest.*` requests checked against the center at
+/// launch and on becoming active, through the real `NotificationManager`.
+/// The center's pending-list reads can be held, so a list read before a
+/// change can be answered after it.
+extension DurableRestTimerTests {
+    private func foreground(_ l: Launch) async {
+        l.expiry.appActive = false
+        l.expiry.appActive = true
+        await settle()
+    }
+
+    private func lingeringIds(_ device: Device) throws -> [UUID] {
+        try snapshot(device)?.lingering.map(\.sessionId).sorted { $0.uuidString < $1.uuidString } ?? []
+    }
+
+    /// A rest that ran to its deadline with its request delivered-to-be.
+    private func expire(_ l: Launch, _ device: Device, _ session: UUID, seconds: Int = 60) async throws {
+        try start(l, device, session, seconds: seconds)
+        await drain(device)
+        device.clock.advance(TimeInterval(seconds))
+        l.expiry.fireAll()
+    }
+
+    // MARK: A–C: the active rest
+
+    @Test func aCorrectPendingRequestIsLeftAlone() async throws {
+        let device = Device()
+        let l = launch(device)
+        try start(l, device, UUID())
+        await drain(device)
+        let adds = device.center.addCount, fetches = device.center.fetchCount
+        await foreground(l)
+        await drain(device)
+        #expect(device.center.fetchCount == fetches + 1)
+        #expect(device.center.addCount == adds)
+    }
+
+    @Test func aMissingRequestIsAddedAtTheCurrentDeadline() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session)
+        await drain(device)
+        let deadline = try #require(l.store.rest).countdown.deadline
+        device.center.removePendingNotificationRequests(withIdentifiers: [id(session)])   // lost by the system
+        await foreground(l)
+        await drain(device)
+        #expect(device.center.pendingDate(id(session)) == deadline)
+    }
+
+    @Test func aRequestAtAnOlderDeadlineIsMovedToTheCurrentOne() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session)
+        await drain(device)
+        let deadline = try #require(l.store.rest).countdown.deadline
+        device.center.seed(id(session), at: deadline.addingTimeInterval(-30))
+        await foreground(l)
+        await drain(device)
+        #expect(device.center.pendingDate(id(session)) == deadline)
+    }
+
+    @Test func aFractionOfASecondIsNoDifference() throws {
+        let deadline = Date(timeIntervalSince1970: 2_000_000_100.4)
+        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: deadline)
+        let request = UNNotificationRequest(identifier: "x", content: .init(),
+                                            trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false))
+        #expect(RestTimerStore.trigger(of: request, matches: Date(timeIntervalSince1970: 2_000_000_100.9)))
+        #expect(!RestTimerStore.trigger(of: request, matches: Date(timeIntervalSince1970: 2_000_000_101.0)))
+        let interval = UNNotificationRequest(identifier: "x", content: .init(),
+                                             trigger: UNTimeIntervalNotificationTrigger(timeInterval: 60, repeats: false))
+        #expect(!RestTimerStore.trigger(of: interval, matches: deadline))
+    }
+
+    @Test func aRestoredRestWithItsRequestPendingIsNotAddedAgain() async throws {
+        let device = Device()
+        let first = launch(device)
+        try start(first, device, UUID())
+        await drain(device)
+        let adds = device.center.addCount
+        let second = launch(device)
+        await drain(device)
+        #expect(second.store.rest != nil)
+        #expect(device.center.addCount == adds)
+    }
+
+    // MARK: D: requests nothing accounts for
+
+    @Test func unknownFreeWorkoutRequestsGoAndEveryOtherRequestStays() async throws {
+        let device = Device()
+        let at = device.clock.now.addingTimeInterval(90)
+        let leftover = id(UUID()), malformed = "freeWorkoutRest.not-a-uuid"
+        let runner = "rest.\(UUID().uuidString)", other = "reminder.daily"
+        for identifier in [leftover, malformed, runner, other] { device.center.seed(identifier, at: at) }
+        let l = launch(device)
+        await settle()
+        await drain(device)
+        #expect(device.center.pending.keys.sorted() == [other, runner].sorted())
+        #expect(l.store.rest == nil)
+    }
+
+    @Test func nothingIsCleanedUpBeforeTheScopeIsKnown() async throws {
+        let device = Device()
+        let leftover = id(UUID())
+        device.center.seed(leftover, at: device.clock.now.addingTimeInterval(90))
+        let l = launch(device, scope: .undetermined)
+        await foreground(l)
+        #expect(device.center.fetchCount == 0)
+        #expect(device.center.pending[leftover] != nil)
+        l.authority.update(.guest)
+        await settle()
+        #expect(device.center.pending[leftover] == nil)
+    }
+
+    @Test func nothingIsCleanedUpWhileTheSnapshotIsUnreadable() async throws {
+        let device = Device()
+        let first = launch(device)
+        let session = UUID()
+        let token = try start(first, device, session)
+        await drain(device)
+        device.storage.failReads = true
+        let second = launch(device)
+        await foreground(second)
+        #expect(device.center.pending[id(session)] != nil)                 // maybe a rest still to restore
+        device.storage.failReads = false
+        await foreground(second)                                            // readable: restored, then reconciled
+        await drain(device)
+        #expect(second.store.rest?.token == token)
+        #expect(device.center.pending[id(session)] != nil)
+    }
+
+    @Test func storageThatRecoversWithNothingToRestoreCleansUp() async throws {
+        let device = Device()
+        let leftover = id(UUID())
+        device.center.seed(leftover, at: device.clock.now.addingTimeInterval(90))
+        device.storage.data = try JSONEncoder().encode(FreeWorkoutRestSnapshot())
+        device.storage.failReads = true
+        let l = launch(device)
+        await settle()
+        #expect(device.center.pending[leftover] != nil)
+        device.storage.failReads = false
+        await foreground(l)
+        #expect(device.center.pending[leftover] == nil)
+    }
+
+    @Test func anotherVersionsSnapshotHoldsTheCleanupBack() async throws {
+        let device = Device()
+        let foreign = Data(#"{"version":2,"future":true}"#.utf8)
+        device.storage.data = foreign
+        let leftover = id(UUID())
+        device.center.seed(leftover, at: device.clock.now.addingTimeInterval(90))
+        let l = launch(device)
+        await foreground(l)
+        #expect(device.center.pending[leftover] != nil)
+        #expect(device.storage.data == foreign)
+    }
+
+    // MARK: E: lingering requests
+
+    @Test func lingeringRequestsStillPendingAreKeptForEveryWorkout() async throws {
+        let device = Device()
+        let l = launch(device)
+        let a = UUID(), b = UUID()
+        try await expire(l, device, a)
+        try await expire(l, device, b)
+        let adds = device.center.addCount
+        await foreground(l)
+        await drain(device)
+        #expect(try lingeringIds(device) == [a, b].sorted { $0.uuidString < $1.uuidString })
+        #expect(device.center.pending[id(a)] != nil && device.center.pending[id(b)] != nil)
+        #expect(device.center.addCount == adds)                             // never added again
+    }
+
+    @Test func aLingeringRequestNoLongerPendingIsPrunedAndThePruneIsSaved() async throws {
+        let device = Device()
+        let l = launch(device)
+        let a = UUID(), b = UUID()
+        try await expire(l, device, a)
+        try await expire(l, device, b)
+        device.center.removePendingNotificationRequests(withIdentifiers: [id(a)])   // delivered
+        await foreground(l)
+        #expect(try lingeringIds(device) == [b])
+        #expect(device.center.pending[id(b)] != nil)
+        let relaunched = launch(device)
+        await settle()
+        #expect(try lingeringIds(device) == [b])
+        _ = relaunched
+    }
+
+    @Test func aLingeringRequestWhoseAddIsStillOnItsWayIsNotPruned() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session, seconds: 60)
+        await settle()                                                      // the add is handed over, unanswered
+        #expect(device.center.held.count == 1)
+        device.clock.advance(60)
+        l.expiry.fireAll()
+        await foreground(l)
+        #expect(try lingeringIds(device) == [session])
+        await drain(device)
+        #expect(device.center.pending[id(session)] != nil)
+    }
+
+    @Test func aNewRestOnTheSameWorkoutIsUntouchedByItsOldEntrysPrune() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try await expire(l, device, session)
+        device.center.removePendingNotificationRequests(withIdentifiers: [id(session)])
+        device.center.holdFetches = true
+        await foreground(l)
+        let token = try start(l, device, session)                           // the same workout rests again
+        await drain(device)
+        device.center.resolveFetch()                                        // the list from before
+        await settle()
+        device.center.resolveFetch()                                        // read again
+        await settle()
+        #expect(l.store.rest?.token == token)
+        #expect(device.center.pending[id(session)] != nil)
+    }
+
+    // MARK: F: a workout or owner that no longer holds
+
+    @Test func aRequestForAnotherOwnersRestGoesWithItsEntry() async throws {
+        let device = Device()
+        let a = Self.accountA
+        let first = launch(device, scope: .account(a))
+        let session = UUID()
+        try start(first, device, session, owner: a)
+        await drain(device)
+        let second = launch(device, scope: .account(Self.accountB))
+        await drain(device)
+        #expect(second.store.rest == nil)
+        #expect(device.center.pending[id(session)] == nil)
+        #expect(device.storage.data == nil)
+    }
+
+    // MARK: G: notifications off, permission denied
+
+    @Test func notificationsOffTakeTheRequestBackAndKeepTheTimer() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        let token = try start(l, device, session)
+        await drain(device)
+        let deadline = try #require(l.store.rest).countdown.deadline
+        device.notificationsOn = false
+        await foreground(l)
+        await drain(device)
+        #expect(device.center.pending[id(session)] == nil)
+        #expect(l.store.rest?.token == token && l.store.rest?.countdown.deadline == deadline)
+    }
+
+    @Test func deniedPermissionAddsNothingAndKeepsTheTimer() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        let token = try start(l, device, session)
+        await drain(device)
+        device.center.removePendingNotificationRequests(withIdentifiers: [id(session)])
+        device.center.status = .denied
+        let adds = device.center.addCount
+        await foreground(l)
+        await drain(device)
+        #expect(device.center.addCount == adds)
+        #expect(l.store.rest?.token == token)
+    }
+
+    // MARK: a list read before a change, answered after it
+
+    @Test func anOldListNeverRemovesTheRequestOfARestStartedSince() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session)
+        await drain(device)
+        device.center.holdFetches = true
+        await foreground(l)                                                 // lists the first rest's request
+        device.clock.advance(10)
+        try start(l, device, session, seconds: 90)                          // a new rest, same workout
+        await drain(device)
+        let deadline = try #require(l.store.rest).countdown.deadline
+        device.center.resolveFetch()
+        await settle()
+        while !device.center.heldFetches.isEmpty { device.center.resolveFetch(); await settle() }
+        await drain(device)
+        #expect(device.center.pendingDate(id(session)) == deadline)
+    }
+
+    @Test func anOldListNeverPutsAnAdjustedDeadlineBack() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        let token = try start(l, device, session)
+        await drain(device)
+        device.center.holdFetches = true
+        await foreground(l)
+        #expect(l.store.adjust(by: 15, sessionId: session, token: token))
+        await drain(device)
+        let deadline = try #require(l.store.rest).countdown.deadline
+        device.center.resolveFetch()
+        await settle()
+        while !device.center.heldFetches.isEmpty { device.center.resolveFetch(); await settle() }
+        await drain(device)
+        #expect(device.center.pendingDate(id(session)) == deadline)
+    }
+
+    @Test func anOldListNeverBringsAnEndedRestsRequestBack() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        let token = try start(l, device, session)
+        await drain(device)
+        device.center.holdFetches = true
+        await foreground(l)
+        #expect(l.store.finish(sessionId: session, token: token))
+        device.center.resolveFetch()
+        await settle()
+        while !device.center.heldFetches.isEmpty { device.center.resolveFetch(); await settle() }
+        await drain(device)
+        #expect(device.center.pending[id(session)] == nil)
+        #expect(l.store.rest == nil)
+    }
+
+    @Test func anOldListNeverBringsBackARestAScopeChangeEnded() async throws {
+        let device = Device()
+        let a = Self.accountA
+        let l = launch(device, scope: .account(a))
+        let session = UUID()
+        try start(l, device, session, owner: a)
+        await drain(device)
+        device.center.holdFetches = true
+        await foreground(l)
+        l.authority.update(.account(Self.accountB))
+        l.authority.update(.account(a))                                    // A → B → A
+        device.center.resolveFetch()
+        await settle()
+        while !device.center.heldFetches.isEmpty { device.center.resolveFetch(); await settle() }
+        await drain(device)
+        #expect(l.store.rest == nil)
+        #expect(device.center.pending[id(session)] == nil)
+    }
+
+    @Test func anOldListMissingARequestStillBeingAddedAddsNoSecond() async throws {
+        let device = Device()
+        let l = launch(device)
+        await settle()
+        device.center.holdFetches = true
+        await foreground(l)                                                 // lists nothing
+        let session = UUID()
+        try start(l, device, session)
+        await settle()                                                      // its add handed over, unanswered
+        #expect(device.center.held.count == 1)
+        device.center.resolveFetch()
+        await settle()
+        while !device.center.heldFetches.isEmpty { device.center.resolveFetch(); await settle() }
+        #expect(device.center.addCount == 1)
+        await drain(device)
+        #expect(device.center.addCount == 1)
+        #expect(device.center.pending[id(session)] != nil)
+    }
+
+    @Test func anOlderReadAnsweringAfterANewerOneChangesNothing() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        let token = try start(l, device, session)
+        await drain(device)
+        device.center.holdFetches = true
+        await foreground(l)                                                 // read 0
+        #expect(l.store.adjust(by: 15, sessionId: session, token: token))
+        await drain(device)
+        await foreground(l)                                                 // read 1, after the change
+        #expect(device.center.heldFetches.count == 2)
+        let deadline = try #require(l.store.rest).countdown.deadline
+        let adds = device.center.addCount
+        device.center.resolveFetch(1)                                       // the newer answers first
+        await settle()
+        device.center.resolveFetch(0)                                       // the older, late
+        await settle()
+        await drain(device)
+        #expect(device.center.heldFetches.isEmpty)
+        #expect(device.center.addCount == adds)
+        #expect(device.center.pendingDate(id(session)) == deadline)
+    }
+
+    @Test func aDeadlineReachedWhileReadingAddsNothingAndSoundsNothing() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session, seconds: 60)
+        await drain(device)
+        device.center.removePendingNotificationRequests(withIdentifiers: [id(session)])
+        device.center.holdFetches = true
+        await foreground(l)
+        device.clock.advance(61)                                            // past it, expiry not yet run
+        let adds = device.center.addCount
+        device.center.resolveFetch()
+        await settle()
+        while !device.center.heldFetches.isEmpty { device.center.resolveFetch(); await settle() }
+        await drain(device)
+        #expect(device.center.addCount == adds)
+        #expect(l.store.currentRest() == nil)
+        #expect(l.expiry.feedbackCount == 0)
+    }
+
+    // MARK: add failures and repeats
+
+    @Test func aFailedAddIsRecoveredByTheNextReconciliation() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        let token = try start(l, device, session)
+        await settle()
+        device.center.complete(0, failing: true)
+        await settle()
+        #expect(device.center.pending[id(session)] == nil)
+        #expect(l.store.rest?.token == token)                               // the timer is unaffected
+        await foreground(l)
+        await drain(device)
+        #expect(device.center.pendingDate(id(session)) == l.store.rest?.countdown.deadline)
+    }
+
+    @Test func anAddThatAlwaysFailsIsRetriedOnlyALimitedNumberOfTimes() async throws {
+        let device = Device()
+        let l = launch(device)
+        let session = UUID()
+        try start(l, device, session, seconds: 600)
+        await settle()
+        device.center.complete(0, failing: true)
+        await settle()
+        for _ in 0..<8 {
+            await foreground(l)
+            while !device.center.held.isEmpty { device.center.complete(0, failing: true); await settle() }
+        }
+        #expect(device.center.addCount == 1 + RestTimerStore.maximumRecoveryAttempts)
+        #expect(l.store.rest != nil)
+    }
+
+    @Test func repeatedBecomeActiveCallsShareOneRead() async throws {
+        let device = Device()
+        let l = launch(device)
+        try start(l, device, UUID())
+        await drain(device)
+        device.center.holdFetches = true
+        let fetches = device.center.fetchCount
+        for _ in 0..<5 { await foreground(l) }
+        #expect(device.center.fetchCount == fetches + 1)
+    }
+
+    @Test func nothingIsReadOrSavedPerSecond() async throws {
+        let device = Device()
+        let l = launch(device)
+        try start(l, device, UUID(), seconds: 120)
+        await drain(device)
+        let fetches = device.center.fetchCount, writes = device.storage.writes
+        for _ in 0..<60 {
+            device.clock.advance(1)
+            _ = l.store.currentRest()
+            await settle()
+        }
+        #expect(device.center.fetchCount == fetches)
+        #expect(device.storage.writes == writes)
     }
 }
