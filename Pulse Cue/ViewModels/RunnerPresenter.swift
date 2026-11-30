@@ -331,10 +331,12 @@ final class RestTimerStore: ObservableObject {
     private var lifecycleObservers: [AnyCancellable] = []
     /// The rest that sounded last, so one rest never sounds twice.
     private var soundedToken: UUID?
-    /// A rest that ended at its deadline: its notification was left for the
-    /// system to deliver, but is still this store's to take back if the
-    /// scope changes or its workout ends before it shows.
-    private var lingering: (sessionId: UUID, ownerAccountID: UUID?, deadline: Date)?
+    /// Rests that ended at their deadline, one per workout: each one's
+    /// notification was left for the system to deliver, but is still this
+    /// store's to take back if the scope changes or its workout ends. Kept
+    /// past the deadline, since that is not when the system delivers; a
+    /// workout's next rest replaces its entry and its end removes it.
+    private var lingering: [UUID: Rest] = [:]
     private weak var observedAuthority: WorkoutScopeAuthority?
 
     /// How late the expiry may run and still sound. A rest that ran out while
@@ -415,7 +417,7 @@ final class RestTimerStore: ObservableObject {
         }
         if let old = rest { cancelNotification(for: old.sessionId) }
         // The new rest's notification takes the identifier over.
-        if lingering?.sessionId == sessionId { lingering = nil }
+        lingering[sessionId] = nil
         let token = UUID()
         rest = Rest(sessionId: sessionId, ownerAccountID: ownerAccountID, token: token, countdown: countdown,
                     exerciseTitle: exerciseTitle, grant: grant)
@@ -461,7 +463,7 @@ final class RestTimerStore: ObservableObject {
         guard let old = rest else { return }
         rest = nil
         notificationRevision &+= 1
-        lingering = (old.sessionId, old.ownerAccountID, old.countdown.deadline)
+        lingering[old.sessionId] = old
     }
 
     /// +15 / −15 for the rest shown as (`sessionId`, `token`). Reaching 0 ends
@@ -491,8 +493,7 @@ final class RestTimerStore: ObservableObject {
     /// The workout `sessionId` ended (finished or discarded): its rest goes.
     /// Another workout's rest is left alone.
     func endRest(of sessionId: UUID) {
-        if lingering?.sessionId == sessionId {
-            lingering = nil
+        if lingering.removeValue(forKey: sessionId) != nil {
             cancelNotification(for: sessionId)
         }
         guard rest?.sessionId == sessionId else { return }
@@ -503,9 +504,9 @@ final class RestTimerStore: ObservableObject {
     /// on a scope change and when the app comes back to the foreground. The
     /// same scope again keeps a valid rest.
     func revalidate(scope: WorkoutDataScope) {
-        // A notification left after a natural end goes with its scope.
-        if let left = lingering, !scope.matches(ownerAccountID: left.ownerAccountID) {
-            lingering = nil
+        // Notifications left after a natural end go with their scope.
+        for left in lingering.values where !scope.matches(ownerAccountID: left.ownerAccountID) || !left.isAuthorized {
+            lingering[left.sessionId] = nil
             cancelNotification(for: left.sessionId)
         }
         guard let rest else { return }
@@ -548,15 +549,19 @@ final class RestTimerStore: ObservableObject {
                       let rest = self.rest, rest.token == current.token,
                       rest.countdown.deadline == current.countdown.deadline,
                       !rest.countdown.isExpired(now: self.now()),
+                      // Settings may have turned notifications off while
+                      // authorization was being read.
+                      self.notificationsEnabled(),
                       status == .authorized || status == .provisional
                 else { return }
                 self.notifications.scheduleRestNotification(deadline: rest.countdown.deadline, identifier: identifier) { [weak self] in
                     Task { @MainActor [weak self] in
                         guard let self, revision != self.notificationRevision else { return }
                         // The rest ended at its deadline: this notification
-                        // is the one the system should deliver.
-                        if self.rest == nil, let left = self.lingering, left.sessionId == current.sessionId,
-                           left.deadline == current.countdown.deadline { return }
+                        // is the one the system should deliver, even if
+                        // another workout's rest has started since.
+                        if let left = self.lingering[current.sessionId], left.token == current.token,
+                           left.countdown.deadline == current.countdown.deadline { return }
                         // Superseded while it was being added: take it back,
                         // and put the current rest's back if this removed it.
                         self.notifications.removeNotification(identifier: identifier)
