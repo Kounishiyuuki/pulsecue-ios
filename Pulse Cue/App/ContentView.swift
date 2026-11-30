@@ -87,7 +87,11 @@ struct ContentView: View {
             // scope generation from the authority itself, so it ends — entry,
             // notification, token — with no workout screen, card or History
             // list on hand, and even for an A → B → A SwiftUI never shows (#273).
-            RestTimerStore.shared.observe(dataScope.authority)
+            // A rest saved by the previous launch comes back here, once the
+            // scope is known, and only for a workout that can still hold it.
+            RestTimerStore.shared.observe(dataScope.authority) { [modelContext] sessionId, ownerAccountID in
+                FreeWorkoutRecovery.canHoldRest(sessionId: sessionId, ownerAccountID: ownerAccountID, in: modelContext)
+            }
             PulseCueUITestFixtureSeeder.seedIfNeeded(modelContext: modelContext)
             SampleDataSeeder.seedIfNeeded(modelContext: modelContext)
             // `configure` may recover a session persisted from a previous

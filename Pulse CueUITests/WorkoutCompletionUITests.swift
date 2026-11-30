@@ -397,6 +397,54 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         XCTAssertFalse(rest.waitForExistence(timeout: 2))
     }
 
+    /// A real process exit and relaunch (terminate, not uninstall: the
+    /// store and the rest snapshot stay). The quick-plan fixture keeps the
+    /// persistent store, unlike the completion fixture, so the workout is
+    /// still there to hold the rest.
+    @MainActor
+    func testARestSurvivesARelaunchAndReopensItsWorkout() throws {
+        let app = XCUIApplication()
+        app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
+        app.launch()
+        let trainingTab = app.tabBars.buttons["トレーニング"]
+        XCTAssertTrue(trainingTab.waitForExistence(timeout: 20))
+        trainingTab.tap()
+        let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "フリーワークアウトを開始")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        for _ in 0..<6 where !start.isHittable { app.swipeUp() }
+        start.tap()
+        let add = app.buttons["種目を追加"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15))
+        add.tap()
+        let field = app.textFields["種目を検索"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("ベンチ")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "ベンチプレス")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        app.buttons["セット1を完了"].firstMatch.tap()
+        let rest = app.descendants(matching: .any)["freeWorkout.restTime"]
+        XCTAssertTrue(rest.waitForExistence(timeout: 5))
+        app.buttons["閉じる"].tap()
+
+        app.terminate()
+        app.launch()
+
+        let home = app.tabBars.buttons["ホーム"]
+        XCTAssertTrue(home.waitForExistence(timeout: 20))
+        home.tap()
+        let pill = app.descendants(matching: .any)["home.restPill"].firstMatch
+        XCTAssertTrue(pill.waitForExistence(timeout: 15), "the rest did not come back after the relaunch")
+        XCTAssertTrue(pill.label.contains("ベンチプレス"))
+        snapshot(app, "home-restPill-afterRelaunch")
+        pill.tap()
+        XCTAssertTrue(rest.waitForExistence(timeout: 10), "the pill did not reopen the workout with its rest")
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 1、").label.contains("完了"), "not the same workout")
+        app.buttons["休憩を終了"].tap()
+        XCTAssertFalse(rest.waitForExistence(timeout: 2))
+    }
+
     @MainActor
     func testHomesRestPillReopensTheWorkout() throws {
         let app = openBenchWorkout()

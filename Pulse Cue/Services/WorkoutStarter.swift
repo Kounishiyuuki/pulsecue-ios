@@ -639,6 +639,19 @@ enum FreeWorkoutRecovery {
         return FreeWorkoutSession.resume(session, in: context, scope: scope, authority: authority)?.discard() ?? false
     }
 
+    /// Whether a saved rest timer may come back for `sessionId`: the session
+    /// exists, is still in progress, is `ownerAccountID`'s, and is a Free
+    /// Workout's. Read-only.
+    static func canHoldRest(sessionId: UUID, ownerAccountID: UUID?, in context: ModelContext) -> Bool {
+        guard let session = currentSession(id: sessionId, in: context),
+              session.status == .inProgress,
+              session.ownerAccountID == ownerAccountID
+        else { return false }
+        let routineId = session.routineId
+        let routine = (try? context.fetch(FetchDescriptor<Routine>(predicate: #Predicate<Routine> { $0.id == routineId })))?.first
+        return routine?.origin == .freeWorkout
+    }
+
     private static func currentSession(id: UUID, in context: ModelContext) -> Session? {
         try? context.fetch(FetchDescriptor<Session>(predicate: #Predicate<Session> { $0.id == id })).first
     }
