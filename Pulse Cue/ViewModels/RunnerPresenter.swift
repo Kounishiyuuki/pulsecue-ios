@@ -330,22 +330,43 @@ protocol RestSnapshotStorage: AnyObject {
     func remove() throws
 }
 
-/// The production storage: one file in Application Support, replaced
-/// atomically on every write. Readable after the first unlock (a rest can
-/// end while the phone is locked), and kept out of backups — a rest belongs
-/// to this device's moment, not to a restored phone.
+/// The production storage: one file in its own directory in Application
+/// Support, replaced atomically on every write. Readable after the first
+/// unlock (a rest can end while the phone is locked), and kept out of
+/// backups — a rest belongs to this device's moment, not to a restored phone.
+///
+/// The backup exclusion is on the directory, not the file: an atomic write
+/// replaces the file, but the directory and its flag stay, so every version
+/// of the file is inside an excluded directory. The flag is confirmed before
+/// each write; when it cannot be, nothing is written.
 final class FileRestSnapshotStorage: RestSnapshotStorage {
-    let url: URL
+    /// The directory could not be kept out of backups, so nothing was written.
+    struct BackupExclusionFailed: Error { let underlying: any Error }
 
-    init(url: URL) {
+    let url: URL
+    private let excludeFromBackup: (URL) throws -> Void
+
+    init(url: URL, excludeFromBackup: @escaping (URL) throws -> Void = FileRestSnapshotStorage.excludeFromBackup) {
         self.url = url
+        self.excludeFromBackup = excludeFromBackup
     }
 
     static func applicationSupport() -> FileRestSnapshotStorage? {
         guard let directory = try? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         ) else { return nil }
-        return FileRestSnapshotStorage(url: directory.appendingPathComponent("FreeWorkoutRest.json"))
+        return FileRestSnapshotStorage(url: directory.appendingPathComponent("FreeWorkoutRest", isDirectory: true)
+            .appendingPathComponent("snapshot.json"))
+    }
+
+    /// Sets the flag only when it is not already set, so a directory already
+    /// excluded never blocks a write.
+    static func excludeFromBackup(_ directory: URL) throws {
+        if try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true { return }
+        var target = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try target.setResourceValues(values)
     }
 
     func read() throws -> Data? {
@@ -354,12 +375,14 @@ final class FileRestSnapshotStorage: RestSnapshotStorage {
     }
 
     func write(_ data: Data) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        do {
+            try excludeFromBackup(directory)
+        } catch {
+            throw BackupExclusionFailed(underlying: error)
+        }
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        var target = url
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try target.setResourceValues(values)
     }
 
     func remove() throws {
@@ -448,6 +471,17 @@ final class RestTimerStore: ObservableObject {
     /// A snapshot of a version this build does not know: left as it is, and
     /// nothing is written over it.
     private var persistenceSuspended = false
+    /// The snapshot could not be read (an I/O error, or the file is still
+    /// protected): its version is unknown, so nothing is written over it until
+    /// a later read succeeds — see `retryUnreadSnapshot()`.
+    private var snapshotUnread = false
+    /// This process changed the rest state while the snapshot was unread:
+    /// the snapshot is then older than memory and never restored.
+    private var changedWhileUnread = false
+    /// The scope generation the saved snapshot was (or would have been)
+    /// applied under. A snapshot read only after a later scope change was
+    /// revoked by it and is not restored.
+    private var restoreGeneration: Int?
     private var isRestorable: (UUID, UUID?) -> Bool = { _, _ in false }
     private static let log = Logger(subsystem: "com.kounishiyuuki.pulsecue", category: "RestTimer")
 
@@ -481,9 +515,16 @@ final class RestTimerStore: ObservableObject {
         }
         lifecycleObservers = [
             lifecycle.publisher(for: UIApplication.didBecomeActiveNotification)
-                .sink { [weak self] _ in MainActor.assumeIsolated { self?.activeSince = self?.now() } },
+                .sink { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.activeSince = self?.now()
+                        self?.retryUnreadSnapshot()
+                    }
+                },
             lifecycle.publisher(for: UIApplication.willResignActiveNotification)
                 .sink { [weak self] _ in MainActor.assumeIsolated { self?.activeSince = nil } },
+            lifecycle.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.retryUnreadSnapshot() } },
         ]
         loadSnapshot()
     }
@@ -677,8 +718,19 @@ final class RestTimerStore: ObservableObject {
     /// Writes what the store holds now. A failed write removes the file
     /// instead, so an older snapshot never outlives the change it missed;
     /// the rest itself carries on in memory either way.
+    ///
+    /// The three failures are told apart in the log: encoding, the backup
+    /// exclusion (nothing was written — a file that might be backed up is
+    /// never left), and the write itself. Each leaves no snapshot on disk,
+    /// and the next change tries again.
     private func persist() {
         guard let storage, !persistenceSuspended else { return }
+        if snapshotUnread {
+            // Saved by the retry once the version is known to be this build's.
+            changedWhileUnread = true
+            retryUnreadSnapshot()
+            return
+        }
         let snapshot = FreeWorkoutRestSnapshot(
             active: rest.map(entry),
             lingering: lingering.values.sorted { $0.sessionId.uuidString < $1.sessionId.uuidString }.map(entry)
@@ -686,32 +738,90 @@ final class RestTimerStore: ObservableObject {
         do {
             if snapshot.active == nil && snapshot.lingering.isEmpty {
                 try storage.remove()
-            } else {
-                try storage.write(try JSONEncoder().encode(snapshot))
+                return
             }
         } catch {
-            Self.log.error("Saving the rest failed: \(String(describing: type(of: error)), privacy: .public)")
-            do {
-                try storage.remove()
-            } catch {
-                Self.log.error("Removing the stale rest failed: \(String(describing: type(of: error)), privacy: .public)")
-            }
+            Self.log.error("Removing the rest failed: \(String(describing: type(of: error)), privacy: .public)")
+            return
+        }
+        let data: Data
+        do {
+            data = try JSONEncoder().encode(snapshot)
+        } catch {
+            Self.log.error("Encoding the rest failed: \(String(describing: type(of: error)), privacy: .public)")
+            removeStaleSnapshot(storage)
+            return
+        }
+        do {
+            try storage.write(data)
+        } catch let error as FileRestSnapshotStorage.BackupExclusionFailed {
+            Self.log.error("Keeping the rest out of backups failed; not saved: \(String(describing: type(of: error.underlying)), privacy: .public)")
+            removeStaleSnapshot(storage)
+        } catch {
+            Self.log.error("Writing the rest failed: \(String(describing: type(of: error)), privacy: .public)")
+            removeStaleSnapshot(storage)
         }
     }
 
-    /// Reads the saved snapshot at launch. Nothing is shown or scheduled
-    /// from it yet: that waits for the scope.
+    /// An older snapshot must not outlive the change it missed.
+    private func removeStaleSnapshot(_ storage: any RestSnapshotStorage) {
+        do {
+            try storage.remove()
+        } catch {
+            Self.log.error("Removing the stale rest failed: \(String(describing: type(of: error)), privacy: .public)")
+        }
+    }
+
+    /// Reads a snapshot that could not be read before, once storage may be
+    /// back (a change to save, the app becoming active, protected data
+    /// becoming available). Its version is checked first: another build's is
+    /// left alone for good. A readable one of this version is restored only
+    /// if this process has changed nothing and no scope change came since the
+    /// scope was first known; otherwise memory wins, the snapshot's workouts'
+    /// notifications go, and memory is what gets saved.
+    private func retryUnreadSnapshot() {
+        guard snapshotUnread, !persistenceSuspended else { return }
+        loadSnapshot()
+        guard !snapshotUnread, !persistenceSuspended else { return }
+        let superseded = changedWhileUnread
+            || (restoreGeneration != nil && observedAuthority.map { $0.generation != restoreGeneration } ?? true)
+        changedWhileUnread = false
+        if superseded {
+            let stale = (savedSnapshot?.sessionIds ?? []) + untrustedSessionIds
+            savedSnapshot = nil
+            untrustedSessionIds = []
+            for sessionId in stale where rest?.sessionId != sessionId && lingering[sessionId] == nil {
+                cancelNotification(for: sessionId)
+            }
+            persist()
+        } else if let authority = observedAuthority {
+            restoreSnapshot(from: authority)
+        }
+    }
+
+    /// Reads the saved snapshot at launch (and again by
+    /// `retryUnreadSnapshot()`). Nothing is shown or scheduled from it yet:
+    /// that waits for the scope.
+    ///
+    /// No file: nothing to restore. Unreadable (an I/O error, or still
+    /// protected before the first unlock): left in place, not written over,
+    /// read again later. Damaged JSON: removed. Another version: left alone,
+    /// never written over. Readable but naming one workout twice: not
+    /// trusted, its notifications go. Impossible values in an entry are
+    /// dropped when the snapshot is applied.
     private func loadSnapshot() {
         guard let storage else { return }
         struct Header: Decodable { let version: Int }
         let data: Data
         do {
+            snapshotUnread = false
             guard let read = try storage.read() else { return }
             data = read
         } catch {
-            // Unreadable now is not damaged: left in place, and not written over.
-            Self.log.error("Reading the rest failed: \(String(describing: type(of: error)), privacy: .public)")
-            persistenceSuspended = true
+            let protected = (error as NSError).domain == NSCocoaErrorDomain
+                && (error as NSError).code == NSFileReadNoPermissionError
+            Self.log.error("Reading the rest failed (\(protected ? "protected" : "I/O", privacy: .public)): \(String(describing: type(of: error)), privacy: .public)")
+            snapshotUnread = true
             return
         }
         guard let header = try? JSONDecoder().decode(Header.self, from: data) else {
@@ -745,7 +855,9 @@ final class RestTimerStore: ObservableObject {
     /// wins over the snapshot.
     private func restoreSnapshot(from authority: WorkoutScopeAuthority) {
         let scope = authority.scope
-        guard scope != .undetermined, savedSnapshot != nil || !untrustedSessionIds.isEmpty else { return }
+        guard scope != .undetermined else { return }
+        if restoreGeneration == nil { restoreGeneration = authority.generation }
+        guard savedSnapshot != nil || !untrustedSessionIds.isEmpty else { return }
         let snapshot = savedSnapshot
         savedSnapshot = nil
         var dropped = untrustedSessionIds
