@@ -998,4 +998,92 @@ struct RunnerNotificationSchedulingTests {
         #expect(sounds.value == 0)
         RunnerPersistence.clear()
     }
+
+    /// The last rest running out completes the workout. That completion is
+    /// the natural end's, so the request stays (foreground: it also sounds
+    /// once; away: it is the notification's alone).
+    @Test(arguments: [false, true])
+    func theLastRestRunningOutKeepsItsRequest(away: Bool) async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let fx = try Self.makeFixture(restSeconds: 60, setsPerStep: 1, clock: clock, lifecycle: lifecycle,
+                                      feedback: { sounds.value += 1 })
+        try Self.complete(fx.viewModel)
+        fx.spy.resolveAuthorization()
+        await Self.flushMainActorTasks()
+        fx.spy.resolveScheduleCompletion()
+        await Self.flushMainActorTasks()
+        let id = try Self.runnerIdentifier(fx)
+        let deadline = try #require(fx.viewModel.restDeadline)
+        fx.spy.clearEvents()
+        if away { lifecycle.post(name: UIApplication.willResignActiveNotification, object: nil) }
+        clock.now = deadline.addingTimeInterval(away ? 300 : 0)
+        fx.viewModel.tick()
+        #expect(fx.viewModel.phase == .done)
+        #expect(fx.viewModel.completion != nil)
+        #expect(Self.removedIdentifiers(in: fx.spy.events).isEmpty)
+        #expect(fx.spy.activeRequests[id] == deadline)
+        #expect(sounds.value == (away ? 0 : 1))
+    }
+
+    /// An add on its way when the last rest runs out still lands; ending the
+    /// workout early instead takes it back.
+    @Test(arguments: [false, true])
+    func aLateAddAfterTheWorkoutEndsStaysOnlyForTheNaturalEnd(endedEarly: Bool) async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let fx = try Self.makeFixture(restSeconds: 60, setsPerStep: 1, clock: clock, lifecycle: lifecycle,
+                                      feedback: { sounds.value += 1 })
+        try Self.complete(fx.viewModel)
+        fx.spy.resolveAuthorization()
+        await Self.flushMainActorTasks()
+        let id = try Self.runnerIdentifier(fx)
+        let deadline = try #require(fx.viewModel.restDeadline)
+        if endedEarly {
+            fx.viewModel.endSessionEarly()
+        } else {
+            clock.now = deadline
+            fx.viewModel.tick()
+        }
+        #expect(fx.viewModel.phase == .done)
+        fx.spy.resolveScheduleCompletion()
+        await Self.flushMainActorTasks()
+        #expect(fx.spy.activeRequests[id] == (endedEarly ? nil : deadline))
+        #expect(fx.spy.pendingAuthorizationCount == 0)
+    }
+
+    /// Turned off after the natural end, an add that lands late is taken
+    /// back: off means no request.
+    @Test
+    func aLateAddAfterTurningOffIsTakenBack() async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let fx = try Self.makeFixture(restSeconds: 60, clock: clock, lifecycle: lifecycle, feedback: { sounds.value += 1 })
+        try Self.complete(fx.viewModel)
+        fx.spy.resolveAuthorization()
+        await Self.flushMainActorTasks()
+        let id = try Self.runnerIdentifier(fx)
+        clock.now = try #require(fx.viewModel.restDeadline)
+        fx.viewModel.tick()
+        fx.viewModel.settings.notificationsEnabled = false
+        fx.spy.resolveScheduleCompletion()
+        await Self.flushMainActorTasks()
+        #expect(fx.spy.activeRequests[id] == nil)
+        #expect(fx.spy.pendingAuthorizationCount == 0)
+    }
+
+    /// Two rests that happen to end at the same instant each sound once.
+    @Test
+    func aNextRestWithTheSameDeadlineStillSounds() async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let fx = try Self.makeFixture(restSeconds: 60, clock: clock, lifecycle: lifecycle, feedback: { sounds.value += 1 })
+        try Self.complete(fx.viewModel)
+        let first = try #require(fx.viewModel.restDeadline)
+        clock.now = first
+        fx.viewModel.tick()
+        #expect(sounds.value == 1)
+        clock.now = first.addingTimeInterval(-60)                          // the same deadline again
+        try Self.complete(fx.viewModel)
+        #expect(fx.viewModel.restDeadline == first)
+        clock.now = first
+        fx.viewModel.tick()
+        #expect(sounds.value == 2)
+    }
 }

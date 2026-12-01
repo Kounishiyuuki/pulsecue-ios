@@ -101,10 +101,13 @@ final class RunnerViewModel: ObservableObject {
     private var activeSince: Date?
     /// The deadline of the rest the app last sounded for: one sound per rest.
     private var soundedDeadline: Date?
-    /// The deadline of the rest that ran out naturally, while its request
-    /// may still be the system's to deliver. An add answered late for it is
-    /// left in place rather than taken back.
-    private var naturallyEndedDeadline: Date?
+    /// The session and deadline of the rest that ran out naturally, while
+    /// its request may still be the system's to deliver. An add answered
+    /// late for exactly that rest is left in place rather than taken back.
+    private var naturallyEndedRest: (sessionId: UUID, deadline: Date)?
+    /// True while a natural end advances the Runner. If that completes the
+    /// workout, the session's reset leaves the request to the system too.
+    private var advancingAfterNaturalEnd = false
 
     let settings: SettingsStore
 
@@ -761,7 +764,8 @@ final class RunnerViewModel: ObservableObject {
             return
         }
         phase = .rest
-        naturallyEndedDeadline = nil
+        naturallyEndedRest = nil
+        soundedDeadline = nil
         restDeadline = now().addingTimeInterval(TimeInterval(step.restSeconds))
         startTimer()
         scheduleRestNotification()
@@ -872,7 +876,13 @@ final class RunnerViewModel: ObservableObject {
 
     private func resetState() {
         stopTimer()
-        cancelRestNotification()
+        if advancingAfterNaturalEnd {
+            // The workout completed by its last rest running out: that
+            // rest's request stays the system's to deliver.
+            restNotificationGeneration &+= 1
+        } else {
+            cancelRestNotification()
+        }
         invalidateAttention()
         phase = .done
         currentStepIndex = 0
@@ -996,10 +1006,16 @@ final class RunnerViewModel: ObservableObject {
         let deadline = restDeadline
         stopTimer()
         restNotificationGeneration &+= 1
-        naturallyEndedDeadline = deadline
+        if let sessionId, let deadline { naturallyEndedRest = (sessionId, deadline) }
         phase = .exercise
         restDeadline = nil
         if let deadline { signalExpiryIfOnTime(deadline: deadline) }
+        advanceAfterNaturalEnd()
+    }
+
+    private func advanceAfterNaturalEnd() {
+        advancingAfterNaturalEnd = true
+        defer { advancingAfterNaturalEnd = false }
         advanceAfterRest()
     }
 
@@ -1058,7 +1074,10 @@ final class RunnerViewModel: ObservableObject {
                         guard !registrationIsCurrent else { return }
                         // This rest ran out on its own: its request is the
                         // system's to deliver, not to take back.
-                        guard !(self.sessionId == sessionId && self.naturallyEndedDeadline == deadline) else { return }
+                        if let ended = self.naturallyEndedRest, ended.sessionId == sessionId,
+                           ended.deadline == deadline, self.settings.notificationsEnabled {
+                            return
+                        }
 
                         self.notificationManager.removeNotification(
                             identifier: self.restNotificationIdentifier(for: sessionId)
@@ -1080,7 +1099,7 @@ final class RunnerViewModel: ObservableObject {
     private func cancelRestNotification(for sessionId: UUID? = nil) {
         restNotificationGeneration &+= 1
         // Taking the request back is explicit, so a late add goes too.
-        naturallyEndedDeadline = nil
+        naturallyEndedRest = nil
         guard let sessionId = sessionId ?? self.sessionId else { return }
         notificationManager.removeNotification(identifier: restNotificationIdentifier(for: sessionId))
     }
@@ -1181,7 +1200,7 @@ final class RunnerViewModel: ObservableObject {
                 restDeadline = nil
                 phase = .exercise
                 restNotificationGeneration &+= 1
-                advanceAfterRest()
+                advanceAfterNaturalEnd()
             }
         }
     }
