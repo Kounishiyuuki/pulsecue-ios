@@ -109,6 +109,8 @@ final class RestLiveActivityCoordinator {
     /// A rest that goes away this close to its deadline (or after it) ran out
     /// on its own; earlier, someone ended it.
     static let naturalEndTolerance: TimeInterval = 1
+    /// Requests per rest: the first, plus one retry on a return to the foreground.
+    static let maxRequestAttempts = 2
 
     private struct Shown {
         let id: String
@@ -121,8 +123,11 @@ final class RestLiveActivityCoordinator {
     private var freeWorkoutRest: () -> RestActivitySnapshot? = { nil }
     private var isScopeResolved: () -> Bool = { false }
     private var shown: Shown?
-    /// A rest whose request failed is not asked for again; the next rest is.
-    private var failedRestId: UUID?
+    /// A rest whose request failed is asked for again only after a return to
+    /// the foreground (a start from the background fails), and only once.
+    /// An Activity the person or the system ended is not this: it stays
+    /// `shown` and is never requested again for the same rest.
+    private var failedRequest: (restId: UUID, attempts: Int, isRetryAllowed: Bool)?
     /// The last operation queued for each Activity: the next one waits for it.
     private var queues: [String: Task<Void, Never>] = [:]
     private var tickets: [String: Int] = [:]
@@ -149,7 +154,7 @@ final class RestLiveActivityCoordinator {
             runner.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.refresh() },
             freeWorkout.objectWillChange.receive(on: RunLoop.main).sink { [weak self] _ in self?.refresh() },
             lifecycle.publisher(for: UIApplication.didBecomeActiveNotification)
-                .sink { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } },
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.didBecomeActive() } },
         ]
         scope.addObserver { [weak self] _ in self?.refresh() }
     }
@@ -165,6 +170,14 @@ final class RestLiveActivityCoordinator {
         self.isScopeResolved = isScopeResolved
         for id in activities.activityIDs() {
             enqueue(id) { [activities] in await activities.end(id: id, state: nil, dismissal: .immediate) }
+        }
+        refresh()
+    }
+
+    /// Back in the foreground: a start that failed may be tried once more.
+    func didBecomeActive() {
+        if let failed = failedRequest, failed.attempts < Self.maxRequestAttempts {
+            failedRequest?.isRetryAllowed = true
         }
         refresh()
     }
@@ -208,14 +221,20 @@ final class RestLiveActivityCoordinator {
             }
             return
         }
-        guard failedRestId != wanted.restId, activities.areActivitiesEnabled else { return }
+        guard activities.areActivitiesEnabled else { return }
+        var attempts = 0
+        if let failed = failedRequest, failed.restId == wanted.restId {
+            guard failed.isRetryAllowed else { return }
+            attempts = failed.attempts
+        }
         do {
             let id = try activities.request(attributes: wanted.attributes, state: wanted.state,
                                             staleDate: wanted.deadline)
             shown = Shown(id: id, snapshot: wanted)
+            failedRequest = nil
         } catch {
             // The timer and its notification carry on without it.
-            failedRestId = wanted.restId
+            failedRequest = (wanted.restId, attempts + 1, false)
         }
     }
 

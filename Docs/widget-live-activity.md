@@ -57,7 +57,8 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
   - Runner が終わって Free Workout が残っている → Free Workout を新しい Activity で表示する
   - 表示していない側のタイマーと通知はそのまま動く
 - **開始**: scope が確定していて（`.undetermined` ではない）、休憩が deadline 前で、`ActivityAuthorizationInfo().areActivitiesEnabled` が true のとき。
-  - 開始に失敗した休憩はもう一度は試さない（次の休憩は試す）。タイマーと通知は影響を受けない。
+  - 開始に失敗した休憩は、次の foreground 復帰で1回だけ再試行する（1つの休憩につき最大2回。毎秒や無限の再試行はしない）。タイマーと通知は影響を受けない。
+  - ユーザーやシステムが終了させた Activity は失敗とは扱わず、同じ休憩のあいだは作り直さない。
 - **更新**: 同じ休憩の内容が実際に変わったとき（±15 による deadline など）だけ。時間の経過では更新しない。
 - **終了**:
   - 休憩が deadline 前に消えた（休憩終了、−15 で0、Session の終了・破棄、scope 失効、次の休憩）→ `end(.immediate)`

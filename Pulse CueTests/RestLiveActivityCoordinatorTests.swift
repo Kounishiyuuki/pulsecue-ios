@@ -203,6 +203,47 @@ struct RestLiveActivityCoordinatorTests {
         #expect(fx.fake.requests.count == 1)
     }
 
+    /// A start that failed (e.g. from the background) is tried once more on a
+    /// return to the foreground, and no more than that.
+    @Test
+    func aFailedStartIsRetriedOnceInTheForeground() {
+        let fx = Self.make()
+        fx.fake.failRequests = true
+        fx.sources.free = Self.rest(.freeWorkout, fx.clock)
+        Self.start(fx)
+        fx.coordinator.didBecomeActive()                                   // retry fails too
+        fx.fake.failRequests = false
+        fx.coordinator.refresh()
+        fx.coordinator.didBecomeActive()
+        #expect(fx.fake.events.isEmpty)                                    // attempts used up
+
+        let ok = Self.make()
+        ok.fake.failRequests = true
+        ok.sources.free = Self.rest(.freeWorkout, ok.clock)
+        Self.start(ok)
+        ok.fake.failRequests = false
+        ok.coordinator.refresh()
+        #expect(ok.fake.events.isEmpty)                                    // not without a foreground return
+        ok.coordinator.didBecomeActive()
+        #expect(ok.fake.requests.count == 1)
+        ok.coordinator.didBecomeActive()
+        #expect(ok.fake.requests.count == 1)
+    }
+
+    /// An Activity the person removed is not brought back for the same rest.
+    @Test
+    func aRemovedActivityIsNotRecreatedForTheSameRest() async {
+        let fx = Self.make()
+        fx.sources.free = Self.rest(.freeWorkout, fx.clock)
+        Self.start(fx)
+        #expect(fx.fake.requests.count == 1)
+        fx.fake.existing.removeAll()                                       // dismissed from the Lock Screen
+        fx.coordinator.didBecomeActive()
+        fx.coordinator.refresh()
+        await fx.coordinator.settle()
+        #expect(fx.fake.requests.count == 1)
+    }
+
     // MARK: - Identity
 
     /// ±15 moves the deadline of the same rest: one Activity, updated.
