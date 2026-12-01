@@ -31,4 +31,8 @@ nonisolated struct RestActivityAttributes: ActivityAttributes {
     var sessionId: UUID
     /// New for every rest; the same across ±15 and notification changes.
     var restId: UUID
+    /// New for every Activity the app requests, even for the same rest (a
+    /// relaunch, a scope change): a button on an Activity that was replaced
+    /// names this one and is refused.
+    var presentationId: UUID
 }

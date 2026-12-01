@@ -470,6 +470,18 @@ final class RunnerViewModel: ObservableObject {
         }
     }
 
+    /// The arc's share still to run, 0...1: what is left over the rest as it
+    /// now stands (its start to the current deadline) — the same measure as
+    /// the Live Activity's ring and Free Workout's clock, so ±15 never pushes
+    /// it past full or below empty and the two rings agree.
+    var restFractionRemaining: Double {
+        guard phase == .rest, let deadline = restDeadline else { return 0 }
+        let start = min(restStartedAt ?? deadline, deadline)
+        let total = deadline.timeIntervalSince(start)
+        guard total.isFinite, total > 0 else { return 0 }
+        return min(1, max(0, deadline.timeIntervalSince(now()) / total))
+    }
+
     /// The running rest as its Live Activity shows it; nil outside a rest.
     /// Read only: the Activity never drives the Runner.
     var liveActivityRest: RestActivitySnapshot? {
@@ -477,6 +489,38 @@ final class RunnerViewModel: ObservableObject {
         return RestActivitySnapshot(kind: .runner, sessionId: sessionId, restId: restIdentity,
                                     startedAt: restStartedAt ?? deadline, deadline: deadline,
                                     exerciseTitle: currentStep?.title ?? "")
+    }
+
+    /// A Live Activity button for the rest (`sessionId`, `restId`): the same
+    /// −15 / +15 / 休憩終了 as the Runner's own buttons, on the rest as it
+    /// stands now — never on the deadline the Activity showed. False, and
+    /// nothing changed, unless that is still the running rest of a session
+    /// the current scope may see, before its deadline.
+    @discardableResult
+    func performLiveActivityCommand(_ command: RestActivityCommand, sessionId: UUID, restId: UUID) -> Bool {
+        guard isConfigured, phase == .rest, self.sessionId == sessionId, restIdentity == restId,
+              let session, scope.matches(ownerAccountID: session.ownerAccountID),
+              let deadline = restDeadline, deadline > now()
+        else { return false }
+        switch command {
+        case .adjust(let seconds):
+            adjustRest(by: seconds)
+        case .end:
+            // As Complete during the rest: the person ends it, so its request
+            // is taken back and nothing sounds.
+            invalidateCompleteContext()
+            finishRest()
+        }
+        return true
+    }
+
+    /// `liveActivityRest`, only if `scope` may see its session. The scope
+    /// authority tells the Live Activity of a change before SwiftUI tells the
+    /// Runner (`applyScope`), so this is checked against the authority's own
+    /// scope, not the one the Runner last heard of.
+    func liveActivityRest(visibleIn scope: WorkoutDataScope) -> RestActivitySnapshot? {
+        guard let session, scope.matches(ownerAccountID: session.ownerAccountID) else { return nil }
+        return liveActivityRest
     }
 
     func appDidEnterBackground() {

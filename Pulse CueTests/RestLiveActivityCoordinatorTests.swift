@@ -27,6 +27,8 @@ private final class FakeRestActivities: RestActivityControlling {
     var holdOperations = false
     var existing: [String] = []
     private(set) var events: [Event] = []
+    /// What each requested Activity was drawn with: its buttons name these.
+    private(set) var attributes: [String: RestActivityAttributes] = [:]
     private(set) var started: [Event] = []
     private var held: [CheckedContinuation<Void, Never>] = []
     private var nextId = 0
@@ -42,6 +44,7 @@ private final class FakeRestActivities: RestActivityControlling {
         nextId += 1
         let id = "activity-\(nextId)"
         existing.append(id)
+        self.attributes[id] = attributes
         events.append(.request(id: id, restId: attributes.restId, kind: attributes.kind, deadline: state.deadline))
         return id
     }
@@ -426,6 +429,7 @@ struct RestLiveActivityCoordinatorTests {
         rest.deadline += 15
         fx.sources.runner = rest
         fx.coordinator.refresh()
+        for _ in 0..<5 { await Task.yield() }                              // the update is out
         fx.sources.runner = nil
         fx.coordinator.refresh()
         for _ in 0..<5 { await Task.yield() }
@@ -564,5 +568,392 @@ struct RestLiveActivityCoordinatorTests {
         #expect(snapshot.exerciseTitle == "Row")
         #expect(store.rest == before)
         store.endRest(of: session)
+    }
+}
+
+// MARK: - Live Activity buttons (PR-4)
+
+/// The Activity's −15 / +15 / 終了 as they come back to the app, against the
+/// fake ActivityKit. These prove what the coordinator and the timers accept
+/// and refuse; they do not run an App Intent or the system.
+@MainActor
+@Suite(.serialized)
+struct RestActivityIntentTests {
+    private final class Calls {
+        var runner: [(RestActivityCommand, UUID, UUID)] = []
+        var free: [(RestActivityCommand, UUID, UUID)] = []
+        var accept = true
+    }
+
+    private final class State {
+        var runner: RestActivitySnapshot?
+        var free: RestActivitySnapshot?
+        var resolved = true
+        var generation = 0
+    }
+
+    private struct Fixture {
+        let coordinator: RestLiveActivityCoordinator
+        let fake: FakeRestActivities
+        let clock: Clock
+        let state: State
+        let calls: Calls
+
+        @MainActor func target(_ index: Int = -1) -> RestActivityTarget? {
+            let ids = fake.requests.compactMap { event -> String? in
+                if case .request(let id, _, _, _) = event { return id } else { return nil }
+            }
+            let id = index < 0 ? ids.last : (ids.indices.contains(index) ? ids[index] : nil)
+            return id.flatMap { fake.attributes[$0] }.map(RestActivityTarget.init)
+        }
+    }
+
+    private static func make(started: Bool = true) -> Fixture {
+        let fake = FakeRestActivities()
+        let clock = Clock()
+        let state = State()
+        let calls = Calls()
+        let coordinator = RestLiveActivityCoordinator(activities: fake, now: { clock.now })
+        let fx = Fixture(coordinator: coordinator, fake: fake, clock: clock, state: state, calls: calls)
+        if started {
+            coordinator.start(runnerRest: { state.runner }, freeWorkoutRest: { state.free },
+                              isScopeResolved: { state.resolved }, scopeGeneration: { state.generation },
+                              runnerControl: { command, session, rest in
+                                  calls.runner.append((command, session, rest)); return calls.accept },
+                              freeWorkoutControl: { command, session, rest in
+                                  calls.free.append((command, session, rest)); return calls.accept })
+        }
+        return fx
+    }
+
+    private static func rest(_ kind: RestActivityAttributes.Kind, _ clock: Clock) -> RestActivitySnapshot {
+        RestActivitySnapshot(kind: kind, sessionId: UUID(), restId: UUID(), startedAt: clock.now,
+                             deadline: clock.now.addingTimeInterval(90), exerciseTitle: "Bench")
+    }
+
+    @Test
+    func aButtonOnTheShownActivityReachesThatRestsTimer() throws {
+        let fx = Self.make()
+        let free = Self.rest(.freeWorkout, fx.clock)
+        fx.state.free = free
+        fx.coordinator.refresh()
+        let target = try #require(fx.target())
+        #expect(target.restId == free.restId && target.sessionId == free.sessionId && target.kind == .freeWorkout)
+        #expect(fx.coordinator.perform(.adjust(seconds: 15), on: target))
+        #expect(fx.coordinator.perform(.adjust(seconds: -15), on: target))
+        #expect(fx.coordinator.perform(.end, on: target))
+        #expect(fx.calls.free.map(\.0) == [.adjust(seconds: 15), .adjust(seconds: -15), .end])
+        #expect(fx.calls.free.allSatisfy { $0.1 == free.sessionId && $0.2 == free.restId })
+        #expect(fx.calls.runner.isEmpty)
+    }
+
+    /// Any value that differs from the Activity and rest shown now is refused,
+    /// and no timer is asked.
+    @Test
+    func aButtonNamingAnythingElseIsRefused() throws {
+        let fx = Self.make()
+        fx.state.free = Self.rest(.freeWorkout, fx.clock)
+        fx.coordinator.refresh()
+        let target = try #require(fx.target())
+        var wrongKind = target; wrongKind.kind = .runner
+        var wrongSession = target; wrongSession.sessionId = UUID()
+        var wrongRest = target; wrongRest.restId = UUID()
+        var wrongActivity = target; wrongActivity.presentationId = UUID()
+        for bad in [wrongKind, wrongSession, wrongRest, wrongActivity] {
+            #expect(!fx.coordinator.perform(.end, on: bad))
+        }
+        for amount in [-30, -1, 0, 1, 16, 600] {
+            #expect(!fx.coordinator.perform(.adjust(seconds: amount), on: target))
+        }
+        #expect(fx.calls.free.isEmpty && fx.calls.runner.isEmpty)
+        #expect(fx.fake.ends.isEmpty)                                       // the shown one is untouched
+    }
+
+    @Test
+    func noButtonIsTakenBeforeTheScopeIsKnownOrBeforeTheAppStarted() throws {
+        let fx = Self.make()
+        fx.state.free = Self.rest(.freeWorkout, fx.clock)
+        fx.coordinator.refresh()
+        let target = try #require(fx.target())
+        fx.state.resolved = false
+        #expect(!fx.coordinator.perform(.adjust(seconds: 15), on: target))
+
+        // Launched only to run the intent: nothing restored, nothing taken.
+        let cold = Self.make(started: false)
+        #expect(!cold.coordinator.perform(.end, on: target))
+        #expect(fx.calls.free.isEmpty && cold.calls.free.isEmpty)
+    }
+
+    /// A → B → A: the rest may be the same, but the Activity of the first A
+    /// is replaced, and its buttons are refused.
+    @Test
+    func aScopeChangeRetiresTheButtonsOfTheActivityBeforeIt() async throws {
+        let fx = Self.make()
+        fx.state.runner = Self.rest(.runner, fx.clock)
+        fx.coordinator.refresh()
+        let before = try #require(fx.target())
+        fx.state.generation += 2
+        fx.coordinator.refresh()
+        await fx.coordinator.settle()
+        let after = try #require(fx.target())
+        #expect(after.presentationId != before.presentationId && after.restId == before.restId)
+        #expect(fx.fake.ends.count == 1)
+        #expect(!fx.coordinator.perform(.adjust(seconds: 15), on: before))
+        #expect(fx.calls.runner.isEmpty)
+        #expect(fx.coordinator.perform(.adjust(seconds: 15), on: after))
+    }
+
+    /// The Free Workout Activity gave way to the Runner's: its late button
+    /// changes neither rest.
+    @Test
+    func aButtonFromAnActivityThatGaveWayToTheRunnerIsRefused() async throws {
+        let fx = Self.make()
+        fx.state.free = Self.rest(.freeWorkout, fx.clock)
+        fx.coordinator.refresh()
+        let freeTarget = try #require(fx.target())
+        fx.state.runner = Self.rest(.runner, fx.clock)
+        fx.coordinator.refresh()
+        await fx.coordinator.settle()
+        #expect(!fx.coordinator.perform(.end, on: freeTarget))
+        #expect(!fx.coordinator.perform(.adjust(seconds: 15), on: freeTarget))
+        #expect(fx.calls.free.isEmpty && fx.calls.runner.isEmpty)
+        #expect(fx.fake.ends.count == 1)                                    // only the replaced one
+    }
+
+    @Test
+    func aButtonForARestThatIsOverOrReplacedIsRefused() async throws {
+        let fx = Self.make()
+        fx.state.free = Self.rest(.freeWorkout, fx.clock)
+        fx.coordinator.refresh()
+        let first = try #require(fx.target())
+        fx.clock.now = fx.clock.now.addingTimeInterval(91)                  // ran out
+        #expect(!fx.coordinator.perform(.adjust(seconds: 15), on: first))
+        fx.state.free = Self.rest(.freeWorkout, fx.clock)                   // the next rest
+        fx.coordinator.refresh()
+        #expect(!fx.coordinator.perform(.end, on: first))
+        #expect(fx.calls.free.isEmpty)
+        let second = try #require(fx.target())
+        #expect(fx.coordinator.perform(.end, on: second))
+    }
+
+    /// The timer has the last word: a rest it refuses is reported refused.
+    @Test
+    func theTimersRefusalIsFinal() throws {
+        let fx = Self.make()
+        fx.state.free = Self.rest(.freeWorkout, fx.clock)
+        fx.coordinator.refresh()
+        fx.calls.accept = false
+        #expect(!fx.coordinator.perform(.end, on: try #require(fx.target())))
+    }
+
+    /// An end makes updates still waiting for the same Activity moot: they
+    /// are dropped, the order of what is sent is kept.
+    @Test
+    func updatesWaitingBehindAnEndAreDropped() async throws {
+        let fx = Self.make()
+        var rest = Self.rest(.freeWorkout, fx.clock)
+        fx.state.free = rest
+        fx.coordinator.refresh()
+        fx.fake.holdOperations = true
+        rest.deadline.addTimeInterval(15)
+        fx.state.free = rest
+        fx.coordinator.refresh()                                            // update 1, in flight
+        for _ in 0..<5 { await Task.yield() }
+        rest.deadline.addTimeInterval(15)
+        fx.state.free = rest
+        fx.coordinator.refresh()                                            // update 2, waiting
+        fx.state.free = nil
+        fx.coordinator.refresh()                                            // end
+        await Task.yield()
+        #expect(fx.fake.heldCount == 1)
+        fx.fake.release()
+        for _ in 0..<5 { await Task.yield() }
+        if fx.fake.heldCount > 0 { fx.fake.release() }
+        fx.fake.holdOperations = false
+        await fx.coordinator.settle()
+        #expect(fx.fake.updates.count == 1)
+        #expect(fx.fake.ends.count == 1)
+    }
+
+    // MARK: With the real timers
+
+    private static func makeStore() -> RestTimerStore {
+        RestTimerStore(notifications: nil, notificationsEnabled: { false }, now: Date.init,
+                       lifecycle: NotificationCenter(), initiallyActive: true, expiryFeedback: {},
+                       scheduleExpiry: { _, _ in })
+    }
+
+    /// Free Workout: the buttons go through `RestTimerStore.adjust` /
+    /// `finish`, keep the token, and a late one after the end changes nothing.
+    @Test
+    func freeWorkoutButtonsChangeTheStoresRest() async throws {
+        let fake = FakeRestActivities()
+        let coordinator = RestLiveActivityCoordinator(activities: fake)
+        let authority = WorkoutScopeAuthority(scope: .guest)
+        let store = Self.makeStore()
+        store.observe(authority)
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.la.\(UUID().uuidString)")!)
+        let runner = RunnerViewModel(settings: settings, initiallyActive: true, expiryFeedback: {})
+        coordinator.start(runner: runner, freeWorkout: store, scope: authority, lifecycle: NotificationCenter())
+        let session = UUID()
+        let token = try #require(store.start(sessionId: session, ownerAccountID: nil,
+                                             grant: authority.grant(forOwner: nil), seconds: 60, exerciseTitle: "Row"))
+        coordinator.refresh()
+        let target = RestActivityTarget(try #require(fake.attributes.values.first))
+        #expect(target.restId == token)
+        let start = try #require(store.rest).countdown.deadline
+
+        #expect(coordinator.perform(.adjust(seconds: 15), on: target))
+        #expect(coordinator.perform(.adjust(seconds: 15), on: target))       // twice is twice
+        #expect(try #require(store.rest).countdown.deadline.timeIntervalSince(start) > 29)
+        #expect(coordinator.perform(.adjust(seconds: -15), on: target))
+        #expect(store.rest?.token == token)
+        #expect(coordinator.perform(.end, on: target))
+        #expect(store.rest == nil)
+        #expect(!coordinator.perform(.adjust(seconds: 15), on: target))      // late, after the end
+        #expect(store.rest == nil)
+        await coordinator.settle()
+        #expect(fake.ends.count == 1)
+        if case .end(_, let isEnded, let dismissal) = fake.ends.first {
+            #expect(!isEnded && dismissal == .immediate)
+        }
+    }
+
+    /// −15 past zero is the person ending the rest.
+    @Test
+    func freeWorkoutMinusFifteenToZeroEndsTheRest() throws {
+        let fake = FakeRestActivities()
+        let coordinator = RestLiveActivityCoordinator(activities: fake)
+        let authority = WorkoutScopeAuthority(scope: .guest)
+        let store = Self.makeStore()
+        store.observe(authority)
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.la.\(UUID().uuidString)")!)
+        coordinator.start(runner: RunnerViewModel(settings: settings, initiallyActive: true, expiryFeedback: {}),
+                          freeWorkout: store, scope: authority, lifecycle: NotificationCenter())
+        _ = store.start(sessionId: UUID(), ownerAccountID: nil, grant: authority.grant(forOwner: nil), seconds: 10)
+        coordinator.refresh()
+        let target = RestActivityTarget(try #require(fake.attributes.values.first))
+        #expect(coordinator.perform(.adjust(seconds: -15), on: target))
+        #expect(store.rest == nil)
+    }
+
+    /// A → B → A ends the Free Workout rest (its grant is gone); the button
+    /// of its Activity is refused and restores nothing.
+    @Test
+    func freeWorkoutButtonAfterAScopeRoundTripIsRefused() throws {
+        let fake = FakeRestActivities()
+        let coordinator = RestLiveActivityCoordinator(activities: fake)
+        let authority = WorkoutScopeAuthority(scope: .guest)
+        let store = Self.makeStore()
+        store.observe(authority)
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.la.\(UUID().uuidString)")!)
+        coordinator.start(runner: RunnerViewModel(settings: settings, initiallyActive: true, expiryFeedback: {}),
+                          freeWorkout: store, scope: authority, lifecycle: NotificationCenter())
+        _ = store.start(sessionId: UUID(), ownerAccountID: nil, grant: authority.grant(forOwner: nil), seconds: 60)
+        coordinator.refresh()
+        let target = RestActivityTarget(try #require(fake.attributes.values.first))
+        authority.update(.account(UUID()))
+        authority.update(.guest)
+        #expect(!coordinator.perform(.adjust(seconds: 15), on: target))
+        #expect(store.rest == nil)
+        #expect(fake.requests.count == 1)
+    }
+
+    private static func runnerFixture(sets: Int) throws -> (RunnerViewModel, Routine, ModelContext) {
+        RunnerPersistence.clear()
+        let schema = Schema([Routine.self, Step.self, Session.self, StepResult.self, DayLog.self])
+        let container = try ModelContainer(for: schema,
+                                           configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+        let context = ModelContext(container)
+        let routine = Routine(name: "LA")
+        context.insert(routine)
+        context.insert(Step(routineId: routine.id, order: 0, title: "Squat", sets: sets, repsTarget: 5, restSeconds: 60))
+        try context.save()
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.la.\(UUID().uuidString)")!)
+        settings.notificationsEnabled = false
+        let runner = RunnerViewModel(settings: settings, initiallyActive: true, expiryFeedback: {})
+        runner.configure(modelContext: context)
+        runner.start(routine: routine)
+        return (runner, routine, context)
+    }
+
+    /// Runner: the same ±15 and 休憩終了 as its own buttons, on the rest as it
+    /// stands; the identity survives ±15; the next rest refuses the old one.
+    @Test
+    func runnerButtonsDriveTheRunnersOwnRest() throws {
+        defer { RunnerPersistence.clear() }
+        let (runner, _, _) = try Self.runnerFixture(sets: 3)
+        let fake = FakeRestActivities()
+        let coordinator = RestLiveActivityCoordinator(activities: fake)
+        let authority = WorkoutScopeAuthority(scope: .guest)
+        coordinator.start(runner: runner, freeWorkout: Self.makeStore(), scope: authority,
+                          lifecycle: NotificationCenter())
+        runner.handle(action: .complete, context: try #require(runner.completeContext))
+        coordinator.refresh()
+        let target = RestActivityTarget(try #require(fake.attributes.values.first))
+        let first = try #require(runner.liveActivityRest)
+        #expect(target.kind == .runner && target.restId == first.restId)
+
+        #expect(coordinator.perform(.adjust(seconds: 15), on: target))
+        let extended = try #require(runner.liveActivityRest)
+        #expect(extended.restId == first.restId && extended.deadline > first.deadline)
+        #expect(runner.restFractionRemaining <= 1 && runner.restFractionRemaining > 0.9)
+        #expect(coordinator.perform(.adjust(seconds: -15), on: target))
+        #expect(runner.liveActivityRest?.restId == first.restId)
+        #expect(coordinator.perform(.end, on: target))
+        #expect(runner.phase == .exercise && runner.currentSetIndex == 1)   // as 休憩終了 in the app
+        #expect(!coordinator.perform(.adjust(seconds: 15), on: target))      // late
+        #expect(runner.phase == .exercise)
+
+        runner.handle(action: .complete, context: try #require(runner.completeContext))   // next rest
+        coordinator.refresh()
+        #expect(!coordinator.perform(.end, on: target))                      // the previous rest's button
+        #expect(runner.phase == .rest)
+        runner.endSessionEarly()
+    }
+
+    /// 休憩終了 from the Activity after the last set's rest completes the
+    /// workout exactly as the app's own 休憩終了 does.
+    @Test
+    func runnerEndOnTheLastRestCompletesTheWorkout() throws {
+        defer { RunnerPersistence.clear() }
+        let (runner, _, _) = try Self.runnerFixture(sets: 1)
+        let fake = FakeRestActivities()
+        let coordinator = RestLiveActivityCoordinator(activities: fake)
+        let authority = WorkoutScopeAuthority(scope: .guest)              // held weakly by the coordinator
+        coordinator.start(runner: runner, freeWorkout: Self.makeStore(), scope: authority,
+                          lifecycle: NotificationCenter())
+        runner.handle(action: .complete, context: try #require(runner.completeContext))
+        coordinator.refresh()
+        #expect(runner.phase == .rest)
+        let target = RestActivityTarget(try #require(fake.attributes.values.first))
+        #expect(coordinator.perform(.end, on: target))
+        #expect(!runner.isRunning && runner.completion != nil)
+    }
+
+    /// Another account's scope: the Runner's rest is not shown, before the
+    /// Runner itself has heard of the change.
+    @Test
+    func theRunnersRestIsNotShownUnderAScopeThatCannotSeeIt() throws {
+        defer { RunnerPersistence.clear() }
+        let (runner, _, _) = try Self.runnerFixture(sets: 3)
+        runner.handle(action: .complete, context: try #require(runner.completeContext))
+        #expect(runner.liveActivityRest(visibleIn: .guest) != nil)
+        #expect(runner.liveActivityRest(visibleIn: .account(UUID())) == nil)
+        #expect(runner.liveActivityRest(visibleIn: .undetermined) == nil)
+        runner.endSessionEarly()
+    }
+
+    /// The Runner refuses a rest of a session the scope can no longer see.
+    @Test
+    func runnerRefusesAfterItsScopeLetTheSessionGo() throws {
+        defer { RunnerPersistence.clear() }
+        let (runner, _, _) = try Self.runnerFixture(sets: 3)
+        runner.handle(action: .complete, context: try #require(runner.completeContext))
+        let rest = try #require(runner.liveActivityRest)
+        runner.applyScope(.account(UUID()))
+        #expect(!runner.performLiveActivityCommand(.end, sessionId: rest.sessionId, restId: rest.restId))
+        #expect(!runner.performLiveActivityCommand(.adjust(seconds: 15), sessionId: rest.sessionId,
+                                                   restId: UUID()))
     }
 }

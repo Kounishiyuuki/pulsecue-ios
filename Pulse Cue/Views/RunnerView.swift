@@ -450,13 +450,12 @@ struct RunnerView: View {
     }
 
     private var restTimerDial: some View {
-        // The Runner's big clock. Its share is the time left over the step's
-        // rest — or over what is left, after +15 took it past that — so the
-        // arc is never more than full. Display only: the Runner's rest state
-        // machine and its once-a-second `remainingSeconds` are unchanged.
-        let total = max(runnerViewModel.currentStep?.restSeconds ?? 0, runnerViewModel.remainingSeconds, 1)
-        return RestTimerDial(
-            fraction: Double(runnerViewModel.remainingSeconds) / Double(total),
+        // The Runner's big clock. Its share is the time left over the rest as
+        // it now stands (start to the current deadline), as on the Live
+        // Activity. Display only: redrawn by the once-a-second
+        // `remainingSeconds`; the rest state machine is unchanged.
+        RestTimerDial(
+            fraction: runnerViewModel.restFractionRemaining,
             timeText: timerText,
             // Capped smaller at accessibility sizes so the whole clock fits
             // above the action bar; the time inside scales with the dial.
