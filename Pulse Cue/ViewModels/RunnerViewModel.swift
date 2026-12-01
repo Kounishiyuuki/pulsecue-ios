@@ -8,6 +8,7 @@
 import Foundation
 import SwiftData
 import Combine
+import UIKit
 import UserNotifications
 
 @MainActor
@@ -91,19 +92,51 @@ final class RunnerViewModel: ObservableObject {
     private var completeGeneration: UInt = 0
     private let notificationManager: any RunnerNotificationManaging
     private var preferenceObserver: AnyCancellable?
+    private var lifecycleObservers: [AnyCancellable] = []
+    private let now: () -> Date
+    private let expiryFeedback: (() -> Void)?
+    /// When the app last became active; nil while inactive or in the
+    /// background. A rest whose deadline came before this was announced by
+    /// its notification, not by the app.
+    private var activeSince: Date?
+    /// The deadline of the rest the app last sounded for: one sound per rest.
+    private var soundedDeadline: Date?
+    /// The deadline of the rest that ran out naturally, while its request
+    /// may still be the system's to deliver. An add answered late for it is
+    /// left in place rather than taken back.
+    private var naturallyEndedDeadline: Date?
 
     let settings: SettingsStore
 
     init(
         settings: SettingsStore,
-        notificationManager: (any RunnerNotificationManaging)? = nil
+        notificationManager: (any RunnerNotificationManaging)? = nil,
+        now: @escaping () -> Date = Date.init,
+        lifecycle: NotificationCenter = .default,
+        initiallyActive: Bool? = nil,
+        expiryFeedback: (() -> Void)? = nil
     ) {
         self.settings = settings
         self.notificationManager = notificationManager ?? NotificationManager.shared
+        self.now = now
+        self.expiryFeedback = expiryFeedback
+        let active = initiallyActive ?? (UIApplication.shared.applicationState == .active)
+        self.activeSince = active ? now() : nil
         // This model's own settings only, whichever screen is showing.
         preferenceObserver = NotificationCenter.default
             .publisher(for: .restNotificationPreferenceDidChange, object: settings)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.notificationPreferenceDidChange() } }
+        // The same active-across-the-deadline rule as Free Workout's rest.
+        lifecycleObservers = [
+            lifecycle.publisher(for: UIApplication.didBecomeActiveNotification)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.markActive() } },
+            lifecycle.publisher(for: UIApplication.willResignActiveNotification)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.activeSince = nil } },
+        ]
+    }
+
+    private func markActive() {
+        if activeSince == nil { activeSince = now() }
     }
 
     /// The notification setting changed. During a rest, a new generation either way, so an
@@ -113,7 +146,7 @@ final class RunnerViewModel: ObservableObject {
     /// position and deadline are never touched.
     private func notificationPreferenceDidChange() {
         guard phase == .rest, sessionId != nil else { return }
-        if settings.notificationsEnabled, let deadline = restDeadline, deadline > Date() {
+        if settings.notificationsEnabled, let deadline = restDeadline, deadline > now() {
             scheduleRestNotification()
         } else {
             cancelRestNotification()
@@ -415,16 +448,15 @@ final class RunnerViewModel: ObservableObject {
     }
 
     func appDidBecomeActive() {
+        markActive()
         guard phase == .rest else { return }
-        if let deadline = restDeadline, deadline > Date() {
+        if let deadline = restDeadline, deadline > now() {
             startTimer()
             scheduleRestNotification()
         } else {
-            restDeadline = nil
-            phase = .exercise
-            cancelRestNotification()
-            signalAttentionIfNeeded()
-            advanceAfterRest()
+            // It ran out while the app was away: the notification's to
+            // announce, so neither taken back nor sounded late here.
+            onRestFinished()
         }
     }
 
@@ -663,8 +695,20 @@ final class RunnerViewModel: ObservableObject {
 
     private func adjustRest(by adjustment: Int) {
         guard phase == .rest, let deadline = restDeadline else { return }
-        let adjustedRemaining = max(0, deadline.timeIntervalSinceNow + TimeInterval(adjustment))
-        restDeadline = Date().addingTimeInterval(adjustedRemaining)
+        let adjustedRemaining = max(0, deadline.timeIntervalSince(now()) + TimeInterval(adjustment))
+        // −15 to zero is the person ending the rest, not the deadline: its
+        // request is taken back and nothing sounds.
+        guard adjustedRemaining > 0 else {
+            stopTimer()
+            invalidateAttention()
+            cancelRestNotification()
+            phase = .exercise
+            restDeadline = nil
+            remainingSeconds = 0
+            advanceAfterRest()
+            return
+        }
+        restDeadline = now().addingTimeInterval(adjustedRemaining)
         tick()
         guard phase == .rest else { return }
         scheduleRestNotification()
@@ -717,7 +761,8 @@ final class RunnerViewModel: ObservableObject {
             return
         }
         phase = .rest
-        restDeadline = Date().addingTimeInterval(TimeInterval(step.restSeconds))
+        naturallyEndedDeadline = nil
+        restDeadline = now().addingTimeInterval(TimeInterval(step.restSeconds))
         startTimer()
         scheduleRestNotification()
         saveState()
@@ -928,57 +973,57 @@ final class RunnerViewModel: ObservableObject {
         timer = nil
     }
 
-    private func tick() {
+    /// Internal so tests can drive the countdown with their own clock.
+    func tick() {
         guard phase == .rest, let deadline = restDeadline else {
             remainingSeconds = 0
             return
         }
-        let remaining = max(0, Int(ceil(deadline.timeIntervalSinceNow)))
+        let remaining = max(0, Int(ceil(deadline.timeIntervalSince(now()))))
         remainingSeconds = remaining
         if remaining <= 0 {
             onRestFinished()
         }
     }
 
+    /// The natural end: the deadline itself passed. The request is not taken
+    /// back — the system may not have delivered it yet — only late
+    /// authorization and add answers for it are dropped. The app sounds only
+    /// when it was active across the deadline and is on time, since in the
+    /// foreground the system shows nothing (there is no `willPresent`
+    /// delegate). Manual ends go through `cancelRestNotification()` instead.
     private func onRestFinished() {
+        let deadline = restDeadline
         stopTimer()
-        cancelRestNotification()
+        restNotificationGeneration &+= 1
+        naturallyEndedDeadline = deadline
         phase = .exercise
         restDeadline = nil
-        signalAttentionIfNeeded()
+        if let deadline { signalExpiryIfOnTime(deadline: deadline) }
         advanceAfterRest()
     }
 
-    private func signalAttentionIfNeeded() {
-        guard let sessionId else { return }
+    private func signalExpiryIfOnTime(deadline: Date) {
+        let onTime = now().timeIntervalSince(deadline) <= RestTimerStore.expiryFeedbackTolerance
+        let activeAcrossDeadline = activeSince.map { $0 <= deadline } ?? false
+        guard onTime, activeAcrossDeadline, soundedDeadline != deadline, let sessionId else { return }
+        soundedDeadline = deadline
         attentionGeneration &+= 1
         let generation = attentionGeneration
-        notificationManager.getAuthorizationStatus { [weak self] status in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      generation == self.attentionGeneration,
-                      self.phase == .exercise,
-                      self.sessionId == sessionId
-                else { return }
-                let authorized = (status == .authorized || status == .provisional)
-                guard !authorized || !self.settings.notificationsEnabled else { return }
-
-                self.needsAttention = true
-                if self.settings.soundEnabled {
-                    SoundHapticManager.playBeep()
-                }
-                if self.settings.hapticsEnabled {
-                    SoundHapticManager.playHaptic()
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                    guard let self,
-                          generation == self.attentionGeneration,
-                          self.phase == .exercise,
-                          self.sessionId == sessionId
-                    else { return }
-                    self.needsAttention = false
-                }
-            }
+        needsAttention = true
+        if let expiryFeedback {
+            expiryFeedback()
+        } else {
+            if settings.soundEnabled { SoundHapticManager.playBeep() }
+            if settings.hapticsEnabled { SoundHapticManager.playHaptic() }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self,
+                  generation == self.attentionGeneration,
+                  self.phase == .exercise,
+                  self.sessionId == sessionId
+            else { return }
+            self.needsAttention = false
         }
     }
 
@@ -994,7 +1039,7 @@ final class RunnerViewModel: ObservableObject {
                       self.phase == .rest,
                       self.sessionId == sessionId,
                       let deadline = self.restDeadline,
-                      deadline > Date(),
+                      deadline > self.now(),
                       self.settings.notificationsEnabled,
                       status == .authorized || status == .provisional
                 else { return }
@@ -1011,6 +1056,9 @@ final class RunnerViewModel: ObservableObject {
                             self.restDeadline == deadline &&
                             self.settings.notificationsEnabled
                         guard !registrationIsCurrent else { return }
+                        // This rest ran out on its own: its request is the
+                        // system's to deliver, not to take back.
+                        guard !(self.sessionId == sessionId && self.naturallyEndedDeadline == deadline) else { return }
 
                         self.notificationManager.removeNotification(
                             identifier: self.restNotificationIdentifier(for: sessionId)
@@ -1019,7 +1067,7 @@ final class RunnerViewModel: ObservableObject {
                             self.phase == .rest &&
                             self.sessionId == sessionId &&
                             self.settings.notificationsEnabled &&
-                            (self.restDeadline ?? .distantPast) > Date()
+                            (self.restDeadline ?? .distantPast) > self.now()
                         if newerScheduleOwnsIdentifier {
                             self.scheduleRestNotification()
                         }
@@ -1031,6 +1079,8 @@ final class RunnerViewModel: ObservableObject {
 
     private func cancelRestNotification(for sessionId: UUID? = nil) {
         restNotificationGeneration &+= 1
+        // Taking the request back is explicit, so a late add goes too.
+        naturallyEndedDeadline = nil
         guard let sessionId = sessionId ?? self.sessionId else { return }
         notificationManager.removeNotification(identifier: restNotificationIdentifier(for: sessionId))
     }
@@ -1122,13 +1172,15 @@ final class RunnerViewModel: ObservableObject {
         }
 
         if phase == .rest {
-            if let deadline = restDeadline, deadline > Date() {
+            if let deadline = restDeadline, deadline > now() {
                 startTimer()
                 scheduleRestNotification()
             } else {
+                // Ran out before this launch: the notification's, so it is
+                // neither taken back nor sounded now.
                 restDeadline = nil
                 phase = .exercise
-                cancelRestNotification(for: session.id)
+                restNotificationGeneration &+= 1
                 advanceAfterRest()
             }
         }

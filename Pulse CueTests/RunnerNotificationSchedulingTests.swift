@@ -10,7 +10,14 @@ import Foundation
 import SwiftData
 import Testing
 import UserNotifications
+import UIKit
 @testable import Pulse_Cue
+
+/// A clock the test moves by hand.
+@MainActor
+final class TestClock {
+    var now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+}
 
 @MainActor
 private final class RunnerNotificationManagerSpy: RunnerNotificationManaging {
@@ -96,7 +103,11 @@ struct RunnerNotificationSchedulingTests {
         restSeconds: Int = 60,
         stepCount: Int = 1,
         setsPerStep: Int = 3,
-        notificationManager: (any RunnerNotificationManaging)? = nil
+        notificationManager: (any RunnerNotificationManaging)? = nil,
+        clock: TestClock? = nil,
+        lifecycle: NotificationCenter = .default,
+        notificationsEnabled: Bool = true,
+        feedback: (() -> Void)? = nil
     ) throws -> Fixture {
         RunnerPersistence.clear()
 
@@ -129,12 +140,19 @@ struct RunnerNotificationSchedulingTests {
 
         let defaults = UserDefaults(suiteName: "test.runner.notification.\(UUID().uuidString)")!
         let settings = SettingsStore(defaults: defaults)
-        settings.notificationsEnabled = true
+        settings.notificationsEnabled = notificationsEnabled
         settings.soundEnabled = false
         settings.hapticsEnabled = false
 
         let spy = RunnerNotificationManagerSpy()
-        let viewModel = RunnerViewModel(settings: settings, notificationManager: notificationManager ?? spy)
+        let viewModel: RunnerViewModel
+        if let clock {
+            viewModel = RunnerViewModel(settings: settings, notificationManager: notificationManager ?? spy,
+                                        now: { clock.now }, lifecycle: lifecycle, initiallyActive: true,
+                                        expiryFeedback: feedback ?? {})
+        } else {
+            viewModel = RunnerViewModel(settings: settings, notificationManager: notificationManager ?? spy)
+        }
         viewModel.configure(modelContext: context)
         viewModel.start(routine: routine)
 
@@ -382,8 +400,10 @@ struct RunnerNotificationSchedulingTests {
         #expect(fx.spy.activeRequests.count == 1)
     }
 
+    /// −15 to zero is a manual end (#282): no attention check is asked for,
+    /// so nothing is left to reach a new session.
     @Test
-    func staleAttentionAuthorizationCannotMutateANewSession() async throws {
+    func shorteningToZeroAsksNoAttentionCheckAndLeavesANewSessionAlone() async throws {
         let fx = try Self.makeFixture(restSeconds: 5, setsPerStep: 2)
         try Self.complete(fx.viewModel)
         fx.spy.resolveAuthorization()
@@ -391,13 +411,11 @@ struct RunnerNotificationSchedulingTests {
 
         fx.viewModel.shortenRest()
         #expect(fx.viewModel.phase == .exercise)
-        #expect(fx.spy.pendingAuthorizationCount == 1)
+        #expect(fx.spy.pendingAuthorizationCount == 0)
+        #expect(!fx.viewModel.needsAttention)
 
         fx.viewModel.start(routine: fx.routine)
         #expect(fx.viewModel.phase == .exercise)
-        #expect(!fx.viewModel.needsAttention)
-
-        fx.spy.resolveAuthorization(with: .denied)
         await Self.flushMainActorTasks()
 
         #expect(!fx.viewModel.needsAttention)
@@ -450,22 +468,27 @@ struct RunnerNotificationSchedulingTests {
         #expect(fx.spy.activeRequests.count == 1)
     }
 
+    /// The deadline passed while the app was away: the state machine moves
+    /// on, but the request is the system's — not taken back, not re-added.
     @Test
-    func foregroundWithExpiredDeadlineCancelsWithoutRescheduling() throws {
-        let fx = try Self.makeFixture(restSeconds: 1)
+    func foregroundWithExpiredDeadlineAdvancesWithoutCancellingOrRescheduling() throws {
+        let clock = TestClock()
+        let lifecycle = NotificationCenter()
+        var sounds = 0
+        let fx = try Self.makeFixture(restSeconds: 1, clock: clock, lifecycle: lifecycle, feedback: { sounds += 1 })
         try Self.complete(fx.viewModel)
-        // Keep the main actor blocked so the timer cannot consume the expiry
-        // before appDidBecomeActive exercises its foreground reconciliation.
-        Thread.sleep(forTimeInterval: 1.05)
+        lifecycle.post(name: UIApplication.willResignActiveNotification, object: nil)
+        clock.now += 1.05
         fx.spy.clearEvents()
+        lifecycle.post(name: UIApplication.didBecomeActiveNotification, object: nil)
 
         fx.viewModel.appDidBecomeActive()
 
         #expect(fx.viewModel.phase == .exercise)
         #expect(fx.viewModel.restDeadline == nil)
-        #expect(fx.spy.activeRequests.isEmpty)
-        #expect(Self.removedIdentifiers(in: fx.spy.events).count == 1)
+        #expect(Self.removedIdentifiers(in: fx.spy.events).isEmpty)
         #expect(Self.scheduledEvents(in: fx.spy.events).isEmpty)
+        #expect(sounds == 0)
     }
 
     // MARK: - With the production NotificationManager (#272)
@@ -548,9 +571,8 @@ struct RunnerNotificationSchedulingTests {
         #expect(Self.isTrigger(center.pendingDate(id), for: fx.viewModel.restDeadline))
     }
 
-    /// −15 to zero runs the same `onRestFinished` as the countdown reaching
-    /// its deadline. Unlike Free Workout, the Runner takes its notification
-    /// back when the rest ends, naturally or not; that is checked as it is.
+    /// −15 to zero is a manual end: the request is taken back, even an add
+    /// that answers late, and Free Workout's is left alone.
     @Test
     func runnersNaturalEndTakesItsNotificationBackOnceAndLeavesFreeWorkoutsAlone() async throws {
         let center = ControlledNotificationCenter()
@@ -733,5 +755,247 @@ struct RunnerNotificationSchedulingTests {
         settings.notificationsEnabled = true
         settings.notificationsEnabled = false
         #expect(posts == 4)                                                 // each change, none coalesced
+    }
+
+    // MARK: - Natural end vs manual end (#282)
+
+    private final class Counter { var value = 0 }
+
+    /// A rest scheduled and stored with the spy, at its deadline.
+    private static func naturalEndFixture(
+        notificationsEnabled: Bool = true,
+        status: UNAuthorizationStatus = .authorized,
+        clock: TestClock,
+        lifecycle: NotificationCenter,
+        sounds: Counter
+    ) async throws -> (Fixture, Date) {
+        let fx = try makeFixture(restSeconds: 60, clock: clock, lifecycle: lifecycle,
+                                 notificationsEnabled: notificationsEnabled, feedback: { sounds.value += 1 })
+        try complete(fx.viewModel)
+        if notificationsEnabled {
+            fx.spy.resolveAuthorization(with: status)
+            await flushMainActorTasks()
+            if status == .authorized { fx.spy.resolveScheduleCompletion() }
+            await flushMainActorTasks()
+        }
+        let deadline = try #require(fx.viewModel.restDeadline)
+        fx.spy.clearEvents()
+        return (fx, deadline)
+    }
+
+    @Test
+    func aForegroundNaturalEndSoundsOnceAndLeavesTheRequest() async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let (fx, deadline) = try await Self.naturalEndFixture(clock: clock, lifecycle: lifecycle, sounds: sounds)
+        let id = try Self.runnerIdentifier(fx)
+        let setIndex = fx.viewModel.currentSetIndex
+        clock.now = deadline
+        fx.viewModel.tick()
+        fx.viewModel.tick()                                                // the same end again
+        fx.viewModel.appDidBecomeActive()                                  // and a lifecycle callback
+        #expect(sounds.value == 1)
+        #expect(fx.viewModel.phase == .exercise)
+        #expect(fx.viewModel.currentSetIndex == setIndex + 1)
+        #expect(Self.removedIdentifiers(in: fx.spy.events).isEmpty)
+        #expect(fx.spy.activeRequests[id] == deadline)
+    }
+
+    /// The app's sound does not depend on the notification setting or the
+    /// permission: off and denied sound just the same.
+    @Test(arguments: [false, true])
+    func aForegroundNaturalEndSoundsWithNotificationsOffOrDenied(denied: Bool) async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let (fx, deadline) = try await Self.naturalEndFixture(
+            notificationsEnabled: denied, status: .denied, clock: clock, lifecycle: lifecycle, sounds: sounds)
+        clock.now = deadline.addingTimeInterval(0.1)
+        fx.viewModel.tick()
+        #expect(sounds.value == 1)
+        #expect(fx.viewModel.phase == .exercise)
+        #expect(Self.scheduledEvents(in: fx.spy.events).isEmpty)
+    }
+
+    /// Inactive (the timer still runs) or background: the end is the
+    /// notification's. Nothing sounds, nothing is taken back, even when the
+    /// tick and the return to the foreground both see it.
+    @Test(arguments: [false, true])
+    func anEndWhileAwayIsTheNotifications(background: Bool) async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let (fx, deadline) = try await Self.naturalEndFixture(clock: clock, lifecycle: lifecycle, sounds: sounds)
+        let id = try Self.runnerIdentifier(fx)
+        let setIndex = fx.viewModel.currentSetIndex
+        lifecycle.post(name: UIApplication.willResignActiveNotification, object: nil)
+        clock.now = deadline.addingTimeInterval(background ? 600 : 0.5)
+        if !background { fx.viewModel.tick() }                            // inactive: the timer fires
+        lifecycle.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        fx.viewModel.tick()
+        fx.viewModel.appDidBecomeActive()
+        fx.viewModel.tick()
+        #expect(sounds.value == 0)
+        #expect(fx.viewModel.phase == .exercise)
+        #expect(fx.viewModel.currentSetIndex == setIndex + 1)
+        #expect(Self.removedIdentifiers(in: fx.spy.events).isEmpty)
+        #expect(fx.spy.activeRequests[id] == deadline)
+    }
+
+    /// Active all along but the tick came late (main thread busy): past the
+    /// same tolerance as Free Workout, it stays quiet.
+    @Test
+    func aLateTickPastTheToleranceSoundsNothing() async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let (fx, deadline) = try await Self.naturalEndFixture(clock: clock, lifecycle: lifecycle, sounds: sounds)
+        clock.now = deadline.addingTimeInterval(RestTimerStore.expiryFeedbackTolerance + 1)
+        fx.viewModel.tick()
+        #expect(sounds.value == 0)
+        #expect(fx.viewModel.phase == .exercise)
+    }
+
+    enum ManualEnd: CaseIterable { case finishButton, shortenToZero, endSession, skip, scopeChange }
+
+    /// Every manual end takes the request back once and never sounds.
+    @Test(arguments: ManualEnd.allCases)
+    func aManualEndTakesTheRequestBackAndSoundsNothing(end: ManualEnd) async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let (fx, _) = try await Self.naturalEndFixture(clock: clock, lifecycle: lifecycle, sounds: sounds)
+        let id = try Self.runnerIdentifier(fx)
+        clock.now += 50
+        switch end {
+        case .finishButton: try Self.complete(fx.viewModel)
+        case .shortenToZero: fx.viewModel.shortenRest()
+        case .endSession: fx.viewModel.endSessionEarly()
+        case .skip: fx.viewModel.handle(action: .skip)
+        case .scopeChange: fx.viewModel.applyScope(.account(UUID()))
+        }
+        fx.viewModel.tick()
+        #expect(fx.viewModel.phase != .rest)
+        #expect(Set(Self.removedIdentifiers(in: fx.spy.events)) == [id])
+        #expect(fx.spy.activeRequests[id] == nil)
+        #expect(sounds.value == 0)
+    }
+
+    @Test
+    func anAuthorizationAnswerAfterTheNaturalEndSchedulesNothing() async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let fx = try Self.makeFixture(restSeconds: 60, clock: clock, lifecycle: lifecycle, feedback: { sounds.value += 1 })
+        try Self.complete(fx.viewModel)
+        let deadline = try #require(fx.viewModel.restDeadline)
+        clock.now = deadline.addingTimeInterval(-0.5)
+        fx.spy.resolveAuthorization()                                      // just before the deadline...
+        clock.now = deadline
+        fx.viewModel.tick()                                                // ...the end lands first
+        await Self.flushMainActorTasks()
+        #expect(Self.scheduledEvents(in: fx.spy.events).isEmpty)
+        #expect(sounds.value == 1)
+    }
+
+    /// An add on its way at the natural end lands and stays: the system may
+    /// still deliver it.
+    @Test
+    func anAddAnsweredAfterTheNaturalEndIsLeftInPlace() async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let fx = try Self.makeFixture(restSeconds: 60, clock: clock, lifecycle: lifecycle, feedback: { sounds.value += 1 })
+        try Self.complete(fx.viewModel)
+        fx.spy.resolveAuthorization()
+        await Self.flushMainActorTasks()
+        let id = try Self.runnerIdentifier(fx)
+        let deadline = try #require(fx.viewModel.restDeadline)
+        clock.now = deadline
+        fx.viewModel.tick()
+        fx.spy.clearEvents()
+        fx.spy.resolveScheduleCompletion()
+        await Self.flushMainActorTasks()
+        #expect(Self.removedIdentifiers(in: fx.spy.events).isEmpty)
+        #expect(fx.spy.activeRequests[id] == deadline)
+    }
+
+    /// After a natural end, the next rest owns the identifier: the old add's
+    /// late answer cannot take the new request back.
+    @Test
+    func theNextRestKeepsItsRequestWhenTheNaturallyEndedAddAnswersLate() async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let fx = try Self.makeFixture(restSeconds: 60, clock: clock, lifecycle: lifecycle, feedback: { sounds.value += 1 })
+        try Self.complete(fx.viewModel)
+        fx.spy.resolveAuthorization()
+        await Self.flushMainActorTasks()
+        let id = try Self.runnerIdentifier(fx)
+        clock.now = try #require(fx.viewModel.restDeadline)
+        fx.viewModel.tick()                                                // rest 1 ends naturally
+        try Self.complete(fx.viewModel)                                    // rest 2
+        let second = try #require(fx.viewModel.restDeadline)
+        fx.spy.resolveAuthorization()
+        await Self.flushMainActorTasks()
+        fx.spy.resolveScheduleCompletion(at: 1)                            // rest 2's add
+        await Self.flushMainActorTasks()
+        fx.spy.resolveScheduleCompletion()                                 // rest 1's, late
+        await Self.flushMainActorTasks()
+        while fx.spy.pendingAuthorizationCount > 0 {
+            fx.spy.resolveAuthorization()
+            await Self.flushMainActorTasks()
+        }
+        while fx.spy.pendingScheduleCompletionCount > 0 {
+            fx.spy.resolveScheduleCompletion()
+            await Self.flushMainActorTasks()
+        }
+        #expect(fx.spy.activeRequests[id] == second)
+        #expect(fx.viewModel.phase == .rest)
+    }
+
+    /// Off after the natural end does nothing to the Runner (it is not
+    /// resting); on adds nothing for the ended rest.
+    @Test
+    func offAndOnAfterTheNaturalEndChangeNothing() async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let (fx, deadline) = try await Self.naturalEndFixture(clock: clock, lifecycle: lifecycle, sounds: sounds)
+        let id = try Self.runnerIdentifier(fx)
+        clock.now = deadline
+        fx.viewModel.tick()
+        fx.viewModel.settings.notificationsEnabled = false
+        fx.viewModel.settings.notificationsEnabled = true
+        await Self.flushMainActorTasks()
+        #expect(fx.spy.events.isEmpty)
+        #expect(fx.spy.activeRequests[id] == deadline)
+        #expect(sounds.value == 1)
+    }
+
+    /// +15 then −15 lands back on the first deadline (A → B → A): only the
+    /// latest authorization may schedule, and the end at A sounds once.
+    @Test
+    func backToTheSameDeadlineThenTheNaturalEndSchedulesAndSoundsOnce() async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let fx = try Self.makeFixture(restSeconds: 60, clock: clock, lifecycle: lifecycle, feedback: { sounds.value += 1 })
+        try Self.complete(fx.viewModel)
+        let a = try #require(fx.viewModel.restDeadline)
+        fx.viewModel.handle(action: .extend)
+        fx.viewModel.shortenRest()
+        #expect(fx.viewModel.restDeadline == a)
+        #expect(fx.spy.pendingAuthorizationCount == 3)
+        for _ in 0..<3 {
+            fx.spy.resolveAuthorization()
+            await Self.flushMainActorTasks()
+        }
+        #expect(Self.scheduledEvents(in: fx.spy.events).count == 1)
+        clock.now = a
+        fx.viewModel.tick()
+        #expect(sounds.value == 1)
+    }
+
+    /// A saved rest that ran out before the relaunch moves the state machine
+    /// on without taking the request back or sounding.
+    @Test
+    func aRestoredExpiredRestAdvancesQuietlyAndKeepsTheRequest() async throws {
+        let clock = TestClock(), lifecycle = NotificationCenter(), sounds = Counter()
+        let (fx, deadline) = try await Self.naturalEndFixture(clock: clock, lifecycle: lifecycle, sounds: sounds)
+        let setIndex = fx.viewModel.currentSetIndex
+        clock.now = deadline.addingTimeInterval(120)
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.runner.relaunch.\(UUID().uuidString)")!)
+        settings.notificationsEnabled = true
+        let spy = RunnerNotificationManagerSpy()
+        let resumed = RunnerViewModel(settings: settings, notificationManager: spy, now: { clock.now },
+                                      lifecycle: lifecycle, initiallyActive: true, expiryFeedback: { sounds.value += 1 })
+        resumed.configure(modelContext: fx.context)
+        #expect(resumed.phase == .exercise)
+        #expect(resumed.currentSetIndex == setIndex + 1)
+        #expect(spy.events.isEmpty)
+        #expect(sounds.value == 0)
+        RunnerPersistence.clear()
     }
 }
