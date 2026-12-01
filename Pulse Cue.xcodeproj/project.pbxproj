@@ -7,6 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		LA0000000000000000000011 /* PulseCueWidgetsBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000002 /* PulseCueWidgetsBundle.swift */; };
+		LA0000000000000000000012 /* RestLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000003 /* RestLiveActivityWidget.swift */; };
+		LA0000000000000000000013 /* RestActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000005 /* RestActivityAttributes.swift */; };
+		LA0000000000000000000014 /* RestActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000005 /* RestActivityAttributes.swift */; };
+		LA0000000000000000000015 /* RestLiveActivityCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000006 /* RestLiveActivityCoordinator.swift */; };
+		LA0000000000000000000016 /* RestLiveActivityCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000007 /* RestLiveActivityCoordinatorTests.swift */; };
+		LA0000000000000000000017 /* PulseCueWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000001 /* PulseCueWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AAB10C000000000000002015 /* ProviderAuthorizationBridges.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB10C000000000000002014 /* ProviderAuthorizationBridges.swift */; };
 		AAB10C000000000000002013 /* ProviderSignInCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB10C000000000000002012 /* ProviderSignInCoordinator.swift */; };
 		AAB10C000000000000002011 /* ServerAccountSettingsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB10C000000000000002010 /* ServerAccountSettingsSection.swift */; };
@@ -369,6 +376,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		LA0000000000000000000051 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 3F77E6112F35A07D0081D154 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = LA0000000000000000000040;
+			remoteInfo = PulseCueWidgets;
+		};
 		3F77E62B2F35A07F0081D154 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 3F77E6112F35A07D0081D154 /* Project object */;
@@ -385,7 +399,28 @@
 		};
 /* End PBXContainerItemProxy section */
 
+/* Begin PBXCopyFilesBuildPhase section */
+		LA0000000000000000000034 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				LA0000000000000000000017 /* PulseCueWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
+		LA0000000000000000000001 /* PulseCueWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PulseCueWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		LA0000000000000000000002 /* PulseCueWidgetsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PulseCueWidgetsBundle.swift; sourceTree = "<group>"; };
+		LA0000000000000000000003 /* RestLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestLiveActivityWidget.swift; sourceTree = "<group>"; };
+		LA0000000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		LA0000000000000000000005 /* RestActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestActivityAttributes.swift; sourceTree = "<group>"; };
+		LA0000000000000000000006 /* RestLiveActivityCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestLiveActivityCoordinator.swift; sourceTree = "<group>"; };
+		LA0000000000000000000007 /* RestLiveActivityCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestLiveActivityCoordinatorTests.swift; sourceTree = "<group>"; };
 		AAB10C000000000000002014 /* ProviderAuthorizationBridges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderAuthorizationBridges.swift; sourceTree = "<group>"; };
 		AAB10C000000000000002012 /* ProviderSignInCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderSignInCoordinator.swift; sourceTree = "<group>"; };
 		AAB10C000000000000002010 /* ServerAccountSettingsSection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerAccountSettingsSection.swift; sourceTree = "<group>"; };
@@ -752,6 +787,13 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		LA0000000000000000000032 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		3F77E6162F35A07E0081D154 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -777,6 +819,24 @@
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		LA0000000000000000000021 /* PulseCueWidgets */ = {
+			isa = PBXGroup;
+			children = (
+				LA0000000000000000000002 /* PulseCueWidgetsBundle.swift */,
+				LA0000000000000000000003 /* RestLiveActivityWidget.swift */,
+				LA0000000000000000000004 /* Info.plist */,
+			);
+			path = PulseCueWidgets;
+			sourceTree = "<group>";
+		};
+		LA0000000000000000000022 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				LA0000000000000000000005 /* RestActivityAttributes.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
 		0D8204BD8467472493866B8C /* Views */ = {
 			isa = PBXGroup;
 			children = (
@@ -874,6 +934,7 @@
 				D17104DB1A8E4001B0DA1702 /* DayLogStore.swift */,
 				D17104DB1A8E4001B0DA2002 /* HealthKitImporter.swift */,
 				69F02898313644D4B49487AE /* NotificationManager.swift */,
+				LA0000000000000000000006 /* RestLiveActivityCoordinator.swift */,
 				D17104DB1A8E4001B0DA2A02 /* GoalCalculator.swift */,
 				D17104DB1A8E4001B0DA2402 /* NutritionLedger.swift */,
 				D17104DB1A8E4001B0DA2902 /* UserProfileStore.swift */,
@@ -933,6 +994,8 @@
 				901EC8C69F4B4436B498CBD4 /* Pulse CueUITests */,
 				3F77E61A2F35A07E0081D154 /* Products */,
 				8549D5E878074607AEC6AFDE /* Pulse Cue */,
+				LA0000000000000000000022 /* Shared */,
+				LA0000000000000000000021 /* PulseCueWidgets */,
 			);
 			sourceTree = "<group>";
 		};
@@ -942,6 +1005,7 @@
 				3F77E6192F35A07E0081D154 /* Pulse Cue.app */,
 				3F77E62A2F35A07F0081D154 /* Pulse CueTests.xctest */,
 				3F77E6342F35A07F0081D154 /* Pulse CueUITests.xctest */,
+				LA0000000000000000000001 /* PulseCueWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -1124,6 +1188,7 @@
 				D17104DB1A8E4001B0DA1802 /* RunnerStateMachineTests.swift */,
 				77901884BB69413CAD8A26DE /* GoogleSignInPresentationTests.swift */,
 				A14000000000000000000002 /* RunnerNotificationSchedulingTests.swift */,
+				LA0000000000000000000007 /* RestLiveActivityCoordinatorTests.swift */,
 				F7DD274EE0BB40BD8A719368 /* PostStabilizationPresentationTests.swift */,
 				2CA79116DC4E484480DB202A /* SessionHistoryPresentationTests.swift */,
 				B8283A333FDF4C32AECF0AF0 /* AccentContractGuardTests.swift */,
@@ -1263,10 +1328,12 @@
 				3F77E6152F35A07E0081D154 /* Sources */,
 				3F77E6162F35A07E0081D154 /* Frameworks */,
 				3F77E6172F35A07E0081D154 /* Resources */,
+				LA0000000000000000000034 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				LA0000000000000000000052 /* PBXTargetDependency */,
 			);
 			name = "Pulse Cue";
 			packageProductDependencies = (
@@ -1316,6 +1383,25 @@
 			productReference = 3F77E6342F35A07F0081D154 /* Pulse CueUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		LA0000000000000000000040 /* PulseCueWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = LA0000000000000000000041 /* Build configuration list for PBXNativeTarget "PulseCueWidgets" */;
+			buildPhases = (
+				LA0000000000000000000031 /* Sources */,
+				LA0000000000000000000032 /* Frameworks */,
+				LA0000000000000000000033 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PulseCueWidgets;
+			packageProductDependencies = (
+			);
+			productName = PulseCueWidgets;
+			productReference = LA0000000000000000000001 /* PulseCueWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -1336,6 +1422,9 @@
 					3F77E6332F35A07F0081D154 = {
 						CreatedOnToolsVersion = 26.2;
 						TestTargetID = 3F77E6182F35A07E0081D154;
+					};
+					LA0000000000000000000040 = {
+						CreatedOnToolsVersion = 27.0;
 					};
 				};
 			};
@@ -1359,6 +1448,7 @@
 				3F77E6182F35A07E0081D154 /* Pulse Cue */,
 				3F77E6292F35A07F0081D154 /* Pulse CueTests */,
 				3F77E6332F35A07F0081D154 /* Pulse CueUITests */,
+				LA0000000000000000000040 /* PulseCueWidgets */,
 			);
 		};
 /* End PBXProject section */
@@ -1383,6 +1473,13 @@
 /* End XCSwiftPackageProductDependency section */
 
 /* Begin PBXResourcesBuildPhase section */
+		LA0000000000000000000033 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		3F77E6172F35A07E0081D154 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -1409,10 +1506,22 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		LA0000000000000000000031 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				LA0000000000000000000011 /* PulseCueWidgetsBundle.swift in Sources */,
+				LA0000000000000000000012 /* RestLiveActivityWidget.swift in Sources */,
+				LA0000000000000000000013 /* RestActivityAttributes.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		3F77E6152F35A07E0081D154 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				LA0000000000000000000014 /* RestActivityAttributes.swift in Sources */,
+				LA0000000000000000000015 /* RestLiveActivityCoordinator.swift in Sources */,
 				AAB10C000000000000002015 /* ProviderAuthorizationBridges.swift in Sources */,
 				AAB10C000000000000002013 /* ProviderSignInCoordinator.swift in Sources */,
 				AAB10C000000000000002037 /* GoogleSDKSessionOwnership.swift in Sources */,
@@ -1644,6 +1753,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				LA0000000000000000000016 /* RestLiveActivityCoordinatorTests.swift in Sources */,
 				AAB10C00000000000000200F /* ServerAccountSessionTests.swift in Sources */,
 				C0FFEE0000000000000C0004 /* AccountScopedSyncTests.swift in Sources */,
 				C0FFEE0000000000000D0006 /* WorkoutDataScopeTests.swift in Sources */,
@@ -1789,6 +1899,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		LA0000000000000000000052 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = LA0000000000000000000040 /* PulseCueWidgets */;
+			targetProxy = LA0000000000000000000051 /* PBXContainerItemProxy */;
+		};
 		3F77E62C2F35A07F0081D154 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 3F77E6182F35A07E0081D154 /* Pulse Cue */;
@@ -1802,6 +1917,58 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		LA0000000000000000000042 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 58A7G4U27M;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PulseCueWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = PulseCue;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.kounishiyuuki.pulsecue.PulseCueWidgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1";
+			};
+			name = Debug;
+		};
+		LA0000000000000000000043 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 58A7G4U27M;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = PulseCueWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = PulseCue;
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.kounishiyuuki.pulsecue.PulseCueWidgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1";
+			};
+			name = Release;
+		};
 		3F77E63E2F35A07F0081D154 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -1816,6 +1983,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Pulse Cue/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = PulseCue;
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -1851,6 +2019,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Pulse Cue/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = PulseCue;
+				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -2074,6 +2243,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		LA0000000000000000000041 /* Build configuration list for PBXNativeTarget "PulseCueWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				LA0000000000000000000042 /* Debug */,
+				LA0000000000000000000043 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		3F77E6142F35A07D0081D154 /* Build configuration list for PBXProject "Pulse Cue" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

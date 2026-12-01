@@ -92,6 +92,10 @@ struct ContentView: View {
             RestTimerStore.shared.observe(dataScope.authority) { [modelContext] sessionId, ownerAccountID in
                 FreeWorkoutRecovery.canHoldRest(sessionId: sessionId, ownerAccountID: ownerAccountID, in: modelContext)
             }
+            // Mirrors the rest shown (the Runner's first) onto a Live Activity.
+            // Reads the two timers only; nothing waits on it.
+            RestLiveActivityCoordinator.shared.start(runner: runnerViewModel, freeWorkout: .shared,
+                                                     scope: dataScope.authority)
             PulseCueUITestFixtureSeeder.seedIfNeeded(modelContext: modelContext)
             SampleDataSeeder.seedIfNeeded(modelContext: modelContext)
             // `configure` may recover a session persisted from a previous

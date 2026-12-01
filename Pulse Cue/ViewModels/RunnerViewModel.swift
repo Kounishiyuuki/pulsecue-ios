@@ -108,6 +108,13 @@ final class RunnerViewModel: ObservableObject {
     /// True while a natural end advances the Runner. If that completes the
     /// workout, the session's reset leaves the request to the system too.
     private var advancingAfterNaturalEnd = false
+    /// The current rest's identity for its Live Activity: new for every rest,
+    /// kept across ±15 and notification changes. Not saved — a restored rest
+    /// gets a new one, so an Activity from before the relaunch is never taken
+    /// to be this rest's.
+    private var restIdentity = UUID()
+    /// When the current rest's countdown began, for the Live Activity's ring.
+    private var restStartedAt: Date?
 
     let settings: SettingsStore
 
@@ -463,6 +470,15 @@ final class RunnerViewModel: ObservableObject {
         }
     }
 
+    /// The running rest as its Live Activity shows it; nil outside a rest.
+    /// Read only: the Activity never drives the Runner.
+    var liveActivityRest: RestActivitySnapshot? {
+        guard phase == .rest, let sessionId, let deadline = restDeadline else { return nil }
+        return RestActivitySnapshot(kind: .runner, sessionId: sessionId, restId: restIdentity,
+                                    startedAt: restStartedAt ?? deadline, deadline: deadline,
+                                    exerciseTitle: currentStep?.title ?? "")
+    }
+
     func appDidEnterBackground() {
         saveState()
     }
@@ -766,6 +782,8 @@ final class RunnerViewModel: ObservableObject {
         phase = .rest
         naturallyEndedRest = nil
         soundedDeadline = nil
+        restIdentity = UUID()
+        restStartedAt = now()
         restDeadline = now().addingTimeInterval(TimeInterval(step.restSeconds))
         startTimer()
         scheduleRestNotification()
@@ -1192,6 +1210,11 @@ final class RunnerViewModel: ObservableObject {
 
         if phase == .rest {
             if let deadline = restDeadline, deadline > now() {
+                restIdentity = UUID()
+                // The saved state has no start; the step's rest is the best
+                // estimate, and never later than now.
+                let seconds = TimeInterval(currentStep?.restSeconds ?? 0)
+                restStartedAt = min(now(), deadline.addingTimeInterval(-seconds))
                 startTimer()
                 scheduleRestNotification()
             } else {
