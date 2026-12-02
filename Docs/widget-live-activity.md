@@ -145,7 +145,9 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
   - 拒否する: token はあるが通信に失敗、Keychain を読めない（初回 unlock 前を含む）。どちらも `.unreachable` で、scope は最後に確認できた account になる。Workout の表示と復元は従来どおり続くが、外部操作は拒否する。
   - scope 未確定（`.unresolved`、`.restoring`、`.signingIn`、`.localCleanupFailed`、削除待ちの account）は従来どおり拒否する。
   - token 失効と logout は `.guest` になり、guest の scope で判断される（account の保存状態は読まれない）。
-- この判定は process 内の操作にも同じく適用する。offline fallback の間は、アプリが生きていても Activity のボタンは拒否される（アプリ内のボタンは使える）。
+- 判定は process ごとに1回。account の restore は process で1回だけ（single-flight）で、`.authenticated` になったあとは通信が切れても状態は変わらない（`ServerAccountStore` は restore とサインイン以外で `.unreachable` に移らず、`holdsSession` の間は上書きしない）。そのため、この process で確認済みなら、通信切断後も Activity のボタンは使える。毎回の操作に通信は要求しない。
+- 逆に、起動時に offline だった process（`.unreachable`）は、その process の間ずっと拒否する。以前の process の確認結果は持ち越さない。アプリ内のボタンと Workout の復元は通常どおり使える。
+- logout（`.guest`）、account の変更、cleanup の失敗（`.localCleanupFailed`）、削除待ちは、scope の変更として binding を同期的に消すので、変更前の Activity は以後拒否される。token の失効がわかるのは次の restore（次の process）。
 - ネットワーク障害を理由に、Workout、Runner の保存状態、snapshot を削除することはない。
 
 #### 起動時の照合（`reconcileIfPossible`）
@@ -158,6 +160,9 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
    - binding（下記）があり、その kind / sessionId / restId が表示すべき休憩と一致
    - その休憩を指す active な Activity がちょうど1件で、その id と `presentationId` が binding と一致
    - Activity の表示中の deadline が、保存された deadline と 1 秒未満の差
+     - 厳密な一致にしない理由: ActivityKit は content state を自前で serialize して保持し、その精度は文書化されていない。保存側も Runner（UserDefaults の JSON）と Free Workout（snapshot）で経路が違う。端数の丸めで正当な Activity を終了させないための幅。
+     - 1 秒あっても古い状態と取り違えない理由: 調整は 15 秒単位なので、±15 前後の状態は必ず外れる。加えて binding、restId、presentationId、active な候補が1件であることも必要。
+     - 照合は採用の判断にだけ使う。Intent の操作は常に source of truth（Runner / `RestTimerStore`）の現在の deadline に対して行い、Activity の値は使わない。
 5. 採用した Activity 以外はすべて `.immediate` で終了する。採用しなければ binding も消す。
 6. 以降は通常の refresh。採用した Activity はそのまま更新され、ボタンも使える。
 
@@ -187,7 +192,7 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
 | presentation の置き換え途中 | 新旧の Activity が同じ休憩を指せば2件になって採用しない。古い方だけが残れば binding と一致せず採用しない。 |
 | UserDefaults に古い state が残った | deadline か identity が一致しなければ拒否。保存と Activity の両方が古いまま一致する場合は、同じ休憩の同じ表示として採用される。 |
 
-- 限界: binding と Runner の state はどちらも UserDefaults にあり、書き込みを返したあとの耐久性は OS（cfprefsd）に依存する。端末の電源断などで古い binding が残り、かつ snapshot の削除にも失敗している、という複数の障害が重なった場合までは保証しない。
+- 限界: binding と Runner の state はどちらも UserDefaults にある。`set` / `removeObject` はディスクへの書き込み完了を保証しない（cfprefsd が非同期に書く）。電源断に限らず、通常の process 終了や OS の終了の直後でも、binding の削除が永続化されていない可能性は否定できない。その場合に古い Activity が採用されうるのは、さらに Free Workout の snapshot の置き換えと削除の両方に失敗していて、かつ binding・休憩の identity・deadline がすべて一致するときだけ。この組み合わせまでは保証しない（tombstone などの追加はしていない）。
 
 #### OS の状態ごとの扱い
 
@@ -223,7 +228,29 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
   - Lock Screen は「PulseCue 休憩中、種目名、残り …」または「休憩終了」と読む
   - リングは装飾として扱い、情報はテキストでも示す
 
+## Simulator での cold start 検証（実施済み、2026-12-03）
+
+環境: iPhone 17 Pro Simulator（iOS 26）、Debug。commit しない一時的な UI test から操作した。休憩を開始し、Home へ移り、`XCUIApplication.terminate()` で process を終了してから、通知センターに残った Activity のボタンを springboard 経由で押した。
+
+| 操作 | Free Workout | Runner |
+|---|---|---|
+| +15 | 1:44 → 3.7 秒後に 1:55（反映） | 1:46 → 15.8 秒後に 1:45（反映）、アプリを開くと 96 秒 |
+| −15 | 1:34 → 15.7 秒後に 1:03（反映） | 1:23 → 15.8 秒後に 0:52（反映）、アプリを開くと 43 秒 |
+| 終了 | Activity が消え、アプリの休憩もなし | Activity が消え、Runner は次のセット（「このセットを完了して休憩へ」）に戻った |
+
+- ログ: 毎回 `launchd_sim` に `Successfully spawned Pulse Cue[...] because launch job demand`（初期状態は `BG-Interactive`、scene なし）、続いて `Action finished running ... AdjustRestIntent / EndRestIntent`、アプリの process から既存 Activity の id に対する `Updating activity`。`Rest button refused` は出ていない。Activity は作り直されず、既存のものが採用された。
+- 初回だけ Lock Screen に「ライブアクティビティの許可を継続しますか?」が重なり、そのときの +15 は反映を確認できなかった。許可後は上記のとおり。
+- 区別: ここで確かめたのは「simctl / XCTest による process 終了」だけ。App Switcher からの force quit、メモリ負荷による OS の終了、端末の再起動は Simulator では確認していない。実機の force quit とは等価として扱わない。
+- 未確認: Runner の最後の休憩を終了したときの Session 完了（unit test でのみ確認）、offline / Keychain 不可の状態での cold start。
+
 ## 実機 QA 手順（未実施）
+
+準備:
+1. worktree `PulseCue-live-activity`（branch `feature/live-activity-controls`）の `Pulse Cue.xcodeproj` を Xcode で開く（`PulseCue.xcodeproj` ではない）。
+2. scheme `Pulse Cue`、実行先に接続した iPhone を選ぶ。
+3. Signing & Capabilities で、`Pulse Cue` と `PulseCueWidgets` の両 target が同じ Team で Automatic signing になっていることを確認する（設定は変えない）。
+4. ⌘R でインストールして起動する。
+5. Console.app で端末を選び、`subsystem:PulseCue category:RestActivityIntent` と、プロセス `Pulse Cue` の起動ログで絞り込む。拒否時だけ `Rest button refused: ...` が出る。成功時はアプリのログは出ないが、アプリの起動と Activity の更新で確認できる。
 
 前提: Dynamic Island 対応の iPhone（iOS 17 以上）。Xcode から Debug build をインストールする（Automatic signing）。
 
