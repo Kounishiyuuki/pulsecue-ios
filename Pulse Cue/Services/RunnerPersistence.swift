@@ -44,6 +44,13 @@ struct RunnerPersistentState: Codable {
     /// Optional so state saved before it existed still decodes (as none).
     var lastCompletedStepId: UUID? = nil
     var lastCompletedSetIndex: Int? = nil
+    /// The rest's Live Activity identity and its start (#281), so a rest
+    /// restored after a relaunch is still the rest its Activity names.
+    /// Optional so state saved before them still decodes (as none); a rest
+    /// restored without one gets a new identity, and the old Activity's
+    /// buttons are refused.
+    var restIdentity: UUID? = nil
+    var restStartedAt: Date? = nil
 }
 
 struct RunnerPersistence {

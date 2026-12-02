@@ -109,9 +109,10 @@ final class RunnerViewModel: ObservableObject {
     /// workout, the session's reset leaves the request to the system too.
     private var advancingAfterNaturalEnd = false
     /// The current rest's identity for its Live Activity: new for every rest,
-    /// kept across ±15 and notification changes. Not saved — a restored rest
-    /// gets a new one, so an Activity from before the relaunch is never taken
-    /// to be this rest's.
+    /// kept across ±15 and notification changes. Saved with the rest, so the
+    /// same rest restored after a relaunch keeps it; a rest saved without one
+    /// (older state) gets a new one, so an earlier Activity is never taken to
+    /// be this rest's.
     private var restIdentity = UUID()
     /// When the current rest's countdown began, for the Live Activity's ring.
     private var restStartedAt: Date?
@@ -1195,7 +1196,9 @@ final class RunnerViewModel: ObservableObject {
             restDeadline: restDeadline,
             lastUpdatedAt: Date(),
             lastCompletedStepId: lastCompletedSet?.stepId,
-            lastCompletedSetIndex: lastCompletedSet?.setIndex
+            lastCompletedSetIndex: lastCompletedSet?.setIndex,
+            restIdentity: phase == .rest ? restIdentity : nil,
+            restStartedAt: phase == .rest ? restStartedAt : nil
         )
         RunnerPersistence.save(state, scope: scope)
     }
@@ -1254,13 +1257,17 @@ final class RunnerViewModel: ObservableObject {
 
         if phase == .rest {
             if let deadline = restDeadline, deadline > now() {
-                restIdentity = UUID()
-                // The saved state has no start; the step's rest is the best
-                // estimate, and never later than now.
+                // The saved identity only: one is never made up to match an
+                // Activity left by an earlier process.
+                restIdentity = state.restIdentity ?? UUID()
+                // Older state has no start; the step's rest is the best
+                // estimate. Never later than now.
                 let seconds = TimeInterval(currentStep?.restSeconds ?? 0)
-                restStartedAt = min(now(), deadline.addingTimeInterval(-seconds))
+                restStartedAt = min(now(), state.restStartedAt ?? deadline.addingTimeInterval(-seconds))
                 startTimer()
                 scheduleRestNotification()
+                // A new identity is saved before any Activity is asked for it.
+                if state.restIdentity == nil { saveState() }
             } else {
                 // Ran out before this launch: the notification's, so it is
                 // neither taken back nor sounded now.

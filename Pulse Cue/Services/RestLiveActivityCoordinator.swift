@@ -17,9 +17,16 @@
 //    is a new Activity; operations on an Activity are queued per Activity, so
 //    a late answer for an old one can neither reorder its own updates nor
 //    touch the new one.
-//  - A process start ends every Activity it finds: nothing proves which rest
-//    an Activity from the previous process stood for. The rest restored from
-//    the timers' own saved state gets a new one once the scope is known.
+//  - An Activity is bound to its rest durably (`RestActivityBinding`): written
+//    once the Activity exists, cleared the moment it stops being the one
+//    shown — a new rest, an end, any scope change, or a Free Workout snapshot
+//    that may be older than the store. A process start keeps no Activity on
+//    trust: once the scope is known and the timers have restored their own
+//    saved rest, it adopts at most the one Activity that is still active, is
+//    the only one naming that rest, shows its deadline, and is the bound
+//    presentation — under an owner this launch verified. Every other
+//    Activity is ended. Nothing about a rest is ever read back from an
+//    Activity; the timers' saved state stays the source of truth.
 //  - The Activity's buttons (`RestActivityIntents.swift`) come back through
 //    `perform(_:on:)`: refused unless they name the Activity shown now, under
 //    the scope generation it was requested in, for the rest shown now; then
@@ -30,6 +37,7 @@
 import ActivityKit
 import Combine
 import Foundation
+import OSLog
 import UIKit
 
 /// A rest as the Live Activity shows it, read from a timer.
@@ -62,12 +70,84 @@ nonisolated enum RestActivityDismissal: Equatable {
     case after(Date)
 }
 
+/// A rest Activity the system holds for this app, as found at a process start.
+nonisolated struct ExistingRestActivity {
+    var id: String
+    var attributes: RestActivityAttributes
+    /// The deadline its content shows now.
+    var deadline: Date
+    /// Neither ended, dismissed nor stale.
+    var isActive: Bool
+}
+
+/// The Activity the app last showed, kept across a relaunch so a process
+/// start can tell the current presentation from an earlier one that names
+/// the same rest. Ids only: no owner, account, title or time.
+nonisolated struct RestActivityBinding: Codable, Equatable {
+    static let currentVersion = 1
+    var version = Self.currentVersion
+    var activityId: String
+    var presentationId: UUID
+    var kind: RestActivityAttributes.Kind
+    var sessionId: UUID
+    var restId: UUID
+}
+
+@MainActor
+protocol RestActivityBindingStoring: AnyObject {
+    /// Nil when there is none, or it is of another version or unreadable.
+    func load() -> RestActivityBinding?
+    func save(_ binding: RestActivityBinding)
+    func clear()
+}
+
+/// The production store: one UserDefaults key, written synchronously by the
+/// coordinator. Its absence never allows anything; only its presence, naming
+/// the Activity exactly, does.
+@MainActor
+final class UserDefaultsRestActivityBindings: RestActivityBindingStoring {
+    static let key = "liveActivity.rest.binding"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func load() -> RestActivityBinding? {
+        guard let data = defaults.data(forKey: Self.key),
+              let binding = try? JSONDecoder().decode(RestActivityBinding.self, from: data),
+              binding.version == RestActivityBinding.currentVersion else { return nil }
+        return binding
+    }
+
+    func save(_ binding: RestActivityBinding) {
+        guard let data = try? JSONEncoder().encode(binding) else {
+            defaults.removeObject(forKey: Self.key)
+            return
+        }
+        defaults.set(data, forKey: Self.key)
+    }
+
+    func clear() {
+        defaults.removeObject(forKey: Self.key)
+    }
+}
+
+/// Kept for this process only (tests, and any coordinator but the app's).
+@MainActor
+final class InMemoryRestActivityBindings: RestActivityBindingStoring {
+    var binding: RestActivityBinding?
+    func load() -> RestActivityBinding? { binding }
+    func save(_ binding: RestActivityBinding) { self.binding = binding }
+    func clear() { binding = nil }
+}
+
 /// The part that talks to ActivityKit, replaced in tests.
 @MainActor
 protocol RestActivityControlling: AnyObject {
     var areActivitiesEnabled: Bool { get }
-    /// The ids of the rest Activities the system holds for this app.
-    func activityIDs() -> [String]
+    /// The rest Activities the system holds for this app.
+    func existingActivities() -> [ExistingRestActivity]
     /// The id of the new Activity.
     func request(attributes: RestActivityAttributes, state: RestActivityAttributes.ContentState,
                  staleDate: Date?) throws -> String
@@ -79,8 +159,11 @@ protocol RestActivityControlling: AnyObject {
 final class ActivityKitRestActivities: RestActivityControlling {
     var areActivitiesEnabled: Bool { ActivityAuthorizationInfo().areActivitiesEnabled }
 
-    func activityIDs() -> [String] {
-        Activity<RestActivityAttributes>.activities.map(\.id)
+    func existingActivities() -> [ExistingRestActivity] {
+        Activity<RestActivityAttributes>.activities.map {
+            ExistingRestActivity(id: $0.id, attributes: $0.attributes, deadline: $0.content.state.deadline,
+                                 isActive: $0.activityState == .active)
+        }
     }
 
     func request(attributes: RestActivityAttributes, state: RestActivityAttributes.ContentState,
@@ -111,7 +194,7 @@ final class ActivityKitRestActivities: RestActivityControlling {
 
 @MainActor
 final class RestLiveActivityCoordinator {
-    static let shared = RestLiveActivityCoordinator()
+    static let shared = RestLiveActivityCoordinator(bindings: UserDefaultsRestActivityBindings())
 
     /// How long an Activity whose rest ran out stays up, showing it ended.
     static let endedDisplayDuration: TimeInterval = 30
@@ -120,6 +203,16 @@ final class RestLiveActivityCoordinator {
     static let naturalEndTolerance: TimeInterval = 1
     /// Requests per rest: the first, plus one retry on a return to the foreground.
     static let maxRequestAttempts = 2
+    /// How far an Activity's deadline may be from the saved rest's and still
+    /// be showing it: well under one ±15.
+    static let deadlineMatchTolerance: TimeInterval = 1
+    /// How long a process start leaves the previous Activities up while the
+    /// scope is still unknown, before ending them rather than keep showing a
+    /// rest nobody has vouched for. Not a limit on the scope: it may still
+    /// resolve later, and the rest then gets a new Activity.
+    static let unverifiedLeftoverGrace: TimeInterval = 20
+
+    typealias Scheduler = (TimeInterval, @escaping @MainActor () -> Void) -> Void
 
     private struct Shown {
         let id: String
@@ -135,11 +228,14 @@ final class RestLiveActivityCoordinator {
     typealias Control = (RestActivityCommand, _ sessionId: UUID, _ restId: UUID) -> Bool
 
     private let activities: any RestActivityControlling
+    private let bindings: any RestActivityBindingStoring
+    private let schedule: Scheduler
     private let now: () -> Date
     private var runnerRest: () -> RestActivitySnapshot? = { nil }
     private var freeWorkoutRest: () -> RestActivitySnapshot? = { nil }
     private var isScopeResolved: () -> Bool = { false }
     private var scopeGeneration: () -> Int = { 0 }
+    private var isOwnerVerified: () -> Bool = { false }
     private var runnerControl: Control = { _, _, _ in false }
     private var freeWorkoutControl: Control = { _, _, _ in false }
     /// Activities with an end queued: updates still waiting behind it are
@@ -157,15 +253,35 @@ final class RestLiveActivityCoordinator {
     private var operationCount = 0
     private var observers: [AnyCancellable] = []
     private var isStarted = false
+    /// Whether the Activities a previous process left have been dealt with:
+    /// the one still bound adopted, the rest ended. Nothing is requested and
+    /// no button is taken before.
+    private(set) var isReconciled = false
+    /// Leftovers ended while the scope was still unknown.
+    private var endedLeftovers: Set<String> = []
+    private var readinessWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
 
-    init(activities: (any RestActivityControlling)? = nil, now: @escaping () -> Date = Date.init) {
+    init(activities: (any RestActivityControlling)? = nil,
+         bindings: (any RestActivityBindingStoring)? = nil,
+         now: @escaping () -> Date = Date.init,
+         schedule: Scheduler? = nil) {
         self.activities = activities ?? ActivityKitRestActivities()
+        self.bindings = bindings ?? InMemoryRestActivityBindings()
         self.now = now
+        self.schedule = schedule ?? { delay, work in
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+                work()
+            }
+        }
     }
 
-    /// Connects the app's two rest timers. Ends whatever a previous process
-    /// left, then shows the current rest. Once per process.
+    /// Connects the app's two rest timers. Reconciles what a previous process
+    /// left once the scope is known, then shows the current rest. Once per
+    /// process. `isOwnerVerified` has no default on purpose: a button pressed
+    /// outside the app is taken only under an owner this launch confirmed.
     func start(runner: RunnerViewModel, freeWorkout: RestTimerStore, scope: WorkoutScopeAuthority,
+               isOwnerVerified: @escaping () -> Bool,
                lifecycle: NotificationCenter = .default) {
         guard !isStarted else { return }
         let runnerRest = { [weak runner, weak scope] () -> RestActivitySnapshot? in
@@ -176,6 +292,7 @@ final class RestLiveActivityCoordinator {
         start(runnerRest: runnerRest, freeWorkoutRest: freeRest,
               isScopeResolved: { [weak scope] in scope.map { $0.scope != .undetermined } ?? false },
               scopeGeneration: { [weak scope] in scope?.generation ?? -1 },
+              isOwnerVerified: isOwnerVerified,
               runnerControl: { [weak runner] command, sessionId, restId in
                   runner?.performLiveActivityCommand(command, sessionId: sessionId, restId: restId) ?? false
               },
@@ -201,6 +318,7 @@ final class RestLiveActivityCoordinator {
                freeWorkoutRest: @escaping () -> RestActivitySnapshot?,
                isScopeResolved: @escaping () -> Bool,
                scopeGeneration: @escaping () -> Int = { 0 },
+               isOwnerVerified: @escaping () -> Bool = { true },
                runnerControl: @escaping Control = { _, _, _ in false },
                freeWorkoutControl: @escaping Control = { _, _, _ in false }) {
         guard !isStarted else { return }
@@ -209,12 +327,83 @@ final class RestLiveActivityCoordinator {
         self.freeWorkoutRest = freeWorkoutRest
         self.isScopeResolved = isScopeResolved
         self.scopeGeneration = scopeGeneration
+        self.isOwnerVerified = isOwnerVerified
         self.runnerControl = runnerControl
         self.freeWorkoutControl = freeWorkoutControl
-        for id in activities.activityIDs() {
-            enqueue(id) { [activities] in await activities.end(id: id, state: nil, dismissal: .immediate) }
-        }
+        schedule(Self.unverifiedLeftoverGrace) { [weak self] in self?.endLeftoversIfStillUnreconciled() }
         refresh()
+    }
+
+    /// Waits, up to `timeout`, for the process start to be reconciled. False
+    /// when it is not by then; the reconciliation itself carries on. A caller
+    /// that got false must not act later on its own.
+    func waitUntilReconciled(timeout: TimeInterval) async -> Bool {
+        if isReconciled { return true }
+        let id = UUID()
+        return await withCheckedContinuation { continuation in
+            readinessWaiters[id] = continuation
+            schedule(timeout) { [weak self] in
+                self?.readinessWaiters.removeValue(forKey: id)?.resume(returning: false)
+            }
+        }
+    }
+
+    /// The bound presentation of `kind` may no longer match what is saved
+    /// (a Free Workout snapshot that could not be replaced or removed): it
+    /// is never adopted by a later process. The Activity shown now keeps
+    /// working in this one.
+    func revokeBinding(of kind: RestActivityAttributes.Kind) {
+        if bindings.load()?.kind == kind { bindings.clear() }
+    }
+
+    /// Once the scope is known and the timers have restored their saved rest:
+    /// adopts the one Activity still bound to that rest, if every check holds,
+    /// and ends every other.
+    private func reconcileIfPossible() {
+        guard !isReconciled, isScopeResolved() else { return }
+        let wanted = live(runnerRest()) ?? live(freeWorkoutRest())
+        let existing = activities.existingActivities().filter { !endedLeftovers.contains($0.id) }
+        var adopted: ExistingRestActivity?
+        if let wanted, isOwnerVerified(), let binding = bindings.load(),
+           binding.kind == wanted.kind, binding.sessionId == wanted.sessionId, binding.restId == wanted.restId {
+            let candidates = existing.filter { $0.isActive && wanted.names(RestActivityTarget($0.attributes)) }
+            if candidates.count == 1, let candidate = candidates.first,
+               candidate.id == binding.activityId,
+               candidate.attributes.presentationId == binding.presentationId,
+               abs(candidate.deadline.timeIntervalSince(wanted.deadline)) < Self.deadlineMatchTolerance {
+                adopted = candidate
+            }
+        }
+        if let adopted, let wanted {
+            shown = Shown(id: adopted.id, presentationId: adopted.attributes.presentationId,
+                          scopeGeneration: scopeGeneration(), snapshot: wanted)
+        } else {
+            bindings.clear()
+        }
+        for activity in existing where activity.id != adopted?.id {
+            ending.insert(activity.id)
+            enqueue(activity.id) { [activities] in
+                await activities.end(id: activity.id, state: nil, dismissal: .immediate)
+            }
+        }
+        isReconciled = true
+        let waiters = readinessWaiters
+        readinessWaiters = [:]
+        for waiter in waiters.values { waiter.resume(returning: true) }
+    }
+
+    /// The scope is still unknown well after the start: what the previous
+    /// process left is ended rather than shown on the Lock Screen for a rest
+    /// nobody can vouch for.
+    private func endLeftoversIfStillUnreconciled() {
+        guard isStarted, !isReconciled else { return }
+        for activity in activities.existingActivities() where !endedLeftovers.contains(activity.id) {
+            endedLeftovers.insert(activity.id)
+            ending.insert(activity.id)
+            enqueue(activity.id) { [activities] in
+                await activities.end(id: activity.id, state: nil, dismissal: .immediate)
+            }
+        }
     }
 
     /// Back in the foreground: a start that failed may be tried once more.
@@ -231,16 +420,16 @@ final class RestLiveActivityCoordinator {
     /// now, and that rest's own timer accepts it (its session, its token or
     /// identity, its grant, before its deadline). Anything else is dropped
     /// without touching any rest or Activity: a stale button never ends the
-    /// current one. Not started (the app was launched only to run the intent,
-    /// so no scope or rest has been restored): refused.
+    /// current one. Not started or not yet reconciled, or under an owner this
+    /// launch has not confirmed (the offline fallback): refused.
     @discardableResult
     func perform(_ command: RestActivityCommand, on target: RestActivityTarget) -> Bool {
-        guard isStarted, isScopeResolved() else { return false }
+        guard isStarted, isScopeResolved(), isOwnerVerified() else { return false }
         if case .adjust(let seconds) = command,
            abs(seconds) != RestActivityCommand.adjustmentSeconds { return false }
         // The shown Activity must be in line with the timers before it is compared.
         refresh()
-        guard let current = shown, current.presentationId == target.presentationId,
+        guard isReconciled, let current = shown, current.presentationId == target.presentationId,
               current.scopeGeneration == scopeGeneration(), current.snapshot.names(target),
               let wanted = live(runnerRest()) ?? live(freeWorkoutRest()), wanted.names(target)
         else { return false }
@@ -254,6 +443,8 @@ final class RestLiveActivityCoordinator {
     /// idempotent: it is called on every change of either timer.
     func refresh() {
         guard isStarted else { return }
+        reconcileIfPossible()
+        guard isReconciled else { return }
         let runner = isScopeResolved() ? live(runnerRest()) : nil
         let free = isScopeResolved() ? live(freeWorkoutRest()) : nil
         let wanted = runner ?? free
@@ -263,6 +454,7 @@ final class RestLiveActivityCoordinator {
             let stillRunning = current.snapshot.restId == runner?.restId || current.snapshot.restId == free?.restId
             let ranOut = now() >= current.snapshot.deadline.addingTimeInterval(-Self.naturalEndTolerance)
             shown = nil
+            bindings.clear()
             ending.insert(current.id)
             if !stillRunning && ranOut && wanted == nil {
                 // The rest ran out: show it ended for a moment, then go.
@@ -304,6 +496,10 @@ final class RestLiveActivityCoordinator {
                                             state: wanted.state, staleDate: wanted.deadline)
             shown = Shown(id: id, presentationId: presentationId, scopeGeneration: scopeGeneration(),
                           snapshot: wanted)
+            // After the request, never before: a binding always names an
+            // Activity that exists.
+            bindings.save(RestActivityBinding(activityId: id, presentationId: presentationId, kind: wanted.kind,
+                                              sessionId: wanted.sessionId, restId: wanted.restId))
             failedRequest = nil
         } catch {
             // The timer and its notification carry on without it.
@@ -350,10 +546,36 @@ final class RestLiveActivityCoordinator {
 }
 
 /// The app's side of the rest buttons (`RestActivityIntents.swift`): the
-/// system runs a `LiveActivityIntent` in this process.
+/// system runs a `LiveActivityIntent` in this process — possibly one it just
+/// launched for it, with no scene. The app's own start-up is shared
+/// (`AppRuntime`), then the button waits a bounded time for it.
 @MainActor
 enum RestActivityIntentHandler {
+    /// The app's own choice, not a limit the system documents: long enough
+    /// for the account restore of a normal launch, short enough to answer.
+    nonisolated static let readinessTimeout: TimeInterval = 5
+    private static let log = Logger(subsystem: "PulseCue", category: "RestActivityIntent")
+
     static func perform(_ command: RestActivityCommand, on target: RestActivityTarget) async {
-        RestLiveActivityCoordinator.shared.perform(command, on: target)
+        _ = await perform(command, on: target, prepare: { AppRuntime.shared.prepareInBackground() },
+                          coordinator: .shared)
+    }
+
+    /// True when the rest was changed. A wait that times out refuses, and
+    /// leaves the shared start-up running for the app.
+    static func perform(_ command: RestActivityCommand, on target: RestActivityTarget,
+                        prepare: () -> Void, coordinator: RestLiveActivityCoordinator,
+                        timeout: TimeInterval = readinessTimeout) async -> Bool {
+        prepare()
+        guard await coordinator.waitUntilReconciled(timeout: timeout) else {
+            log.notice("Rest button refused: the app was not ready in time")
+            return false
+        }
+        // Checked again here, on the main actor, right before the change.
+        guard coordinator.perform(command, on: target) else {
+            log.notice("Rest button refused: it no longer names the rest shown")
+            return false
+        }
+        return true
     }
 }

@@ -50,8 +50,12 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
 
 - Free Workout: 既存の `Rest.token`（休憩ごとに新しくなる）。
 - Runner: `RunnerViewModel.restIdentity`。`startRest` のたびに新しい UUID を割り当てる。±15 と通知の OFF / ON では変わらない。deadline や notification generation からは導出しない。
-- **再起動をまたがない。** `RunnerPersistentState` に保存しないので、復元した休憩には新しい identity を割り当てる。前の process の Activity をこの休憩のものとみなすことはない。
-- 外部操作（PR-4）で再起動をまたぐ identity が必要になった場合は、そのときに永続化を設計する。
+- **再起動をまたぐ（cold start 対応）。** Runner の identity と開始時刻は `RunnerPersistentState` に optional の `restIdentity` / `restStartedAt` として保存する（休憩中だけ。SwiftData schema は変えない）。
+  - `startRest` で新しい identity を作り、同じ同期処理の中で `saveState()` する。Activity の request はそのあとの refresh で行われるので、保存より前に Activity ができることはない。
+  - ±15 と通知の OFF / ON では identity を変えず、既存の `saveState()` でそのまま保存される。
+  - 手動終了、自然終了、Session の終了・破棄では phase が変わるか state が消えるので、その identity の休憩は復元されない。
+  - 復元では保存された identity だけを使う。旧データ（identity なし）は新しい identity を割り当て、すぐ保存する。古い Activity の identity を推測して補うことはしない。
+  - UserDefaults への書き込みがディスクに耐久的に残るとは仮定しない。古い state が残った場合は、deadline の不一致か binding の不一致で操作を拒否する（下記）。
 
 ## Coordinator の判断
 
@@ -70,8 +74,7 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
   - `.default`（終了後最大4時間残る）は使わない
 - **順序**: 1つの Activity への update と end は、Activity ごとの queue で発行順に実行する。逆順に完了することはない。
   - 古い Activity への操作は Activity の id で行うので、新しい Activity には届かない。
-- **process 起動時**: 前の process が残した Activity はすべて `.immediate` で終了する（どの休憩のものか証明できないため）。
-  - タイマー自身の保存状態から休憩が復元され、scope が確定した時点で、新しい Activity を作る。
+- **process 起動時**: 「起動時の照合」（下記）で、前の process の Activity を最大1件だけ採用し、それ以外を `.immediate` で終了する。照合が終わるまでは何も request せず、ボタンも受け付けない。
   - scope が未確定、または保存状態を読めない間は、何も作らない。Workout とタイマーの保存状態は削除しない。
 - **再評価のきっかけ**: Runner と `RestTimerStore` の変化（`objectWillChange` を受けて次の runloop で読む）、foreground 復帰、scope の変化。
 
@@ -117,20 +120,87 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
 - 手動終了・自然終了した休憩、同じ Session 内の前の休憩、別の Session、破棄済み Workout
 - Runner と Free Workout の取り違え、Runner 優先の表示に切り替わったあとの Free Workout Activity からの操作
 - scope 変更前（A → B → A を含む）の Activity からの操作、作り直された Activity からの操作
-- deadline が偶然一致する別の休憩（deadline は照合に使わない）
+- deadline が偶然一致する別の休憩（休憩の識別に deadline は使わない。cold start の採用では、identity が一致したうえでの追加条件としてだけ使う）
 
-### process の起動と kill / restart
+### process の起動と kill / restart（cold start 対応）
 
-- 休憩の状態、scope の確定、snapshot の復元、coordinator の起動は、すべて `ContentView` の `.task` で行われる。Intent のためにアプリが UI なしで起動された場合、この処理が走る保証はない。
-- そのため、**coordinator が起動していない process では、すべての操作を拒否する。**
-  - アプリが suspend されているだけの場合（通常の使い方）は process に状態が残っているので、操作できる。
-  - kill されたあとに Activity のボタンを押した場合、操作は適用されない。アプリを開くと、起動時の照合で古い Activity は終了し、新しい Activity が作られて、そちらは操作できる。
-- Runner の `restIdentity` は保存しない（`RunnerPersistentState` は変更していない）。再起動後の Runner の休憩と古い Activity を対応付けることはしない。
-- **未実装（#281 に残す）:** kill 後の Activity からの直接操作。実現するには、UI なしでの scope 確定と休憩の復元、Runner の identity の永続化（`RunnerPersistentState` の変更）が必要で、事前の承認が必要。
+#### UI に依存しない共有初期化（`AppRuntime`、`Pulse_CueApp.swift`）
+
+- `AppRuntime.shared` が `ModelContainer`、`SettingsStore`、`RunnerViewModel`、`ServerAccountStore`、`WorkoutDataScopeResolver` を1つずつ持つ。`Pulse_CueApp.init` も Intent もこれを使うので、container や ViewModel が2つできることはない。UI test 用の in-memory 判定もここに移した。
+- `wire()`（同期、process で1回）: Runner の `configure`、`RestTimerStore.observe`、scope の変化に Runner の `applyScope` を登録、`coordinator.start`。登録順により、scope が変わるたびに Free Workout と Runner が自分の保存状態を復元してから coordinator が照合する。
+- `restoreAccount()`: account の restore を1回だけ行う `Task` を、最初に呼んだ側が作り、後から来た側も同じものを待つ（single-flight）。待つのをやめた側が cancel することはない。
+- `ContentView.task` は `wire()` と `restoreAccount()` を呼ぶだけになった。seed と Runner の表示同期、`authSession.restoreLinkedAccount()` は従来どおり `ContentView` に残る。
+
+#### Intent の待機
+
+- `RestActivityIntentHandler` は `AppRuntime.shared.prepareInBackground()`（wire と restore の開始）を呼んだあと、coordinator の照合完了を **最大 5 秒** 待つ。5 秒はアプリが決めた待機時間で、Apple が保証する実行時間の上限ではない。
+- 時間内に照合が終わらなければ拒否して return する。共有の初期化はそのまま続き、通常の起動は普通に完了する。timeout した Intent が後から操作を適用することはない（変更は待機のあとの同期処理だけで行う）。
+- 照合が終わったら、MainActor 上で従来の検証（下記）をすべてやり直してから既存の経路で操作する。
+- 失敗は Intent ごとに独立している。restore の結果がその process で scope を確定できなくても、次の Intent や次の起動は改めて判断する。
+
+#### 認証と offline fallback
+
+- 外部操作は、この起動で owner を確認できた場合だけ受け付ける（`WorkoutDataScopeResolver.isOwnerVerified`）。
+  - 受け付ける: `/me` 成功（`.authenticated`）、token なし（`.guest`）、account 機能なしの build（`.notConfigured`）。
+  - 拒否する: token はあるが通信に失敗、Keychain を読めない（初回 unlock 前を含む）。どちらも `.unreachable` で、scope は最後に確認できた account になる。Workout の表示と復元は従来どおり続くが、外部操作は拒否する。
+  - scope 未確定（`.unresolved`、`.restoring`、`.signingIn`、`.localCleanupFailed`、削除待ちの account）は従来どおり拒否する。
+  - token 失効と logout は `.guest` になり、guest の scope で判断される（account の保存状態は読まれない）。
+- この判定は process 内の操作にも同じく適用する。offline fallback の間は、アプリが生きていても Activity のボタンは拒否される（アプリ内のボタンは使える）。
+- ネットワーク障害を理由に、Workout、Runner の保存状態、snapshot を削除することはない。
+
+#### 起動時の照合（`reconcileIfPossible`）
+
+1. scope が確定するまで待つ。その間は Activity を採用も終了もせず、ボタンは拒否する。
+2. Free Workout と Runner がそれぞれ保存状態から休憩を復元する（`wire()` の登録順）。
+3. 表示すべき休憩（Runner 優先）を決める。
+4. 次の条件をすべて満たす Activity を1件だけ採用する。
+   - owner が確認済み
+   - binding（下記）があり、その kind / sessionId / restId が表示すべき休憩と一致
+   - その休憩を指す active な Activity がちょうど1件で、その id と `presentationId` が binding と一致
+   - Activity の表示中の deadline が、保存された deadline と 1 秒未満の差
+5. 採用した Activity 以外はすべて `.immediate` で終了する。採用しなければ binding も消す。
+6. 以降は通常の refresh。採用した Activity はそのまま更新され、ボタンも使える。
+
+- Activity からは何も復元しない。採用は、保存済みのタイマー状態との照合にだけ使う。
+- scope が 20 秒たっても確定しない場合、前の process の Activity を終了する（種目名が Lock Screen に長く残らないように）。scope があとで確定すれば、休憩には新しい Activity が作られる。この 20 秒は Intent の 5 秒とは別で、Intent の timeout で Activity を終了することはない。
+
+#### presentation binding（`RestActivityBinding`）
+
+- 保存先: UserDefaults の `liveActivity.rest.binding`（新しいファイルではない）。version 1。中身は Activity の id、`presentationId`、kind、sessionId、restId だけ。owner、account ID、種目名、時刻は含めない。
+- 書き込み順: Activity の request が成功した直後に保存する（存在しない Activity を指すことはない）。表示中の Activity が変わる瞬間（新しい休憩、終了、scope の変更、Runner 優先への切り替え）に、end を queue に積む前に同期的に消す。
+- Free Workout の snapshot が置き換えも削除もできなかった場合（`RestTimerStore.onUntrustedSnapshot`）は、Free Workout の binding を同期的に消す。表示中の Activity はその process では使えるが、次の process では採用されない。
+- binding がないことは、操作を許す根拠にならない。採用には binding があることが必要。
+- 再起動をまたぐ A → B → A: B に変わった時点で A の Activity の binding が消え、A に戻ると新しい Activity が binding される。古い Activity の end が届く前に process が終了しても、古い Activity は binding と一致しない（または同じ休憩を指す Activity が2件になる）ので採用されない。owner、restId、deadline が一致していても拒否される。
+
+#### 途中で process が終了した場合
+
+| 終了した時点 | 次の起動での結果 |
+|---|---|
+| identity の保存前 | 休憩自体が保存されていない。Activity も未作成。 |
+| 保存後、Activity の request 前 | 休憩は復元され、新しい Activity が作られる。 |
+| request 後、binding の保存前 | binding がないので採用されず終了し、作り直す。 |
+| deadline 変更の保存前（±15） | 保存も Activity も古いまま一致するので採用される。±15 は失われ、アプリ内でも適用されていない状態。 |
+| deadline 変更の保存後、Activity の update 前 | deadline が一致しないので採用せず、作り直す。 |
+| 手動終了の保存前 | Runner は休憩のまま、Free Workout は snapshot が古いまま残る。binding も残るので採用される（終了は適用されていない状態と一致）。 |
+| snapshot の削除失敗後 | binding が消えているので採用されない。休憩はタイマーとして戻る（#278 の制約）。 |
+| scope 失効後、Activity の end 前 | binding が消えているので採用されない。 |
+| presentation の置き換え途中 | 新旧の Activity が同じ休憩を指せば2件になって採用しない。古い方だけが残れば binding と一致せず採用しない。 |
+| UserDefaults に古い state が残った | deadline か identity が一致しなければ拒否。保存と Activity の両方が古いまま一致する場合は、同じ休憩の同じ表示として採用される。 |
+
+- 限界: binding と Runner の state はどちらも UserDefaults にあり、書き込みを返したあとの耐久性は OS（cfprefsd）に依存する。端末の電源断などで古い binding が残り、かつ snapshot の削除にも失敗している、という複数の障害が重なった場合までは保証しない。
+
+#### OS の状態ごとの扱い
+
+- foreground / background で動作中 / suspend: process に状態が残っているので、照合は済んでいて、そのまま検証して操作する。
+- OS による終了、force quit、端末の再起動: OS が Intent のために process を起動した場合だけ、上記の cold start の経路で動く。OS が Intent を実行するかどうかはアプリ側では保証できない。force quit 後や再起動後の挙動は実機で確認する必要がある。
+- device locked: Keychain（`AfterFirstUnlockThisDeviceOnly`）と snapshot（`completeUntilFirstUserAuthentication`）は初回 unlock 後なら読める。
+- 初回 unlock 前（protected data が使えない）: Keychain を読めないので owner を確認できず、拒否する。snapshot も読めない。
+- ログには拒否の理由の種類だけを出し、account ID、token、種目名は出さない。
 
 ### coordinator の変更
 
 - Activity ごとの `presentationId` と、request したときの scope generation を保持する。
+- 表示中の Activity を `RestActivityBinding` として保存し、cold start で照合する（上記）。
 - end を queue に積んだ Activity について、まだ始まっていない update は送らない。実行中の update は待つので、順序は崩れない。
 
 ## 表示（PR-4 で仕上げ）
@@ -160,7 +230,10 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
 1. Free Workout で休憩を開始し、ホームに戻る。Dynamic Island を長押しして展開し、−15 / +15 / 終了を順に押す。アプリに戻り、残り時間と休憩の有無が一致していること。
 2. 同じ操作を Lock Screen で行う。
 3. Runner でも 1、2 を行う。最後のセットのあとの休憩で終了を押すと、Workout Completion になること。
-4. 休憩中にアプリを kill し、Activity のボタンを押す。何も変わらないこと。アプリを開くと Activity が作り直され、新しい Activity では操作できること。
+4. 休憩中にアプリを kill し（App Switcher からの force quit と、メモリ負荷による OS の終了の両方）、Activity のボタンを押す。
+   - OS が Intent を実行した場合: 操作が反映され、アプリを開くと同じ休憩と残り時間が表示されること。Activity は作り直されないこと。
+   - Console で `RestActivityIntent` のログを見て、「OS が Intent を実行しなかった」と「アプリが拒否した」を区別する。
+   - 機内モード（account を設定した build）、初回 unlock 前、端末の再起動後でも試し、拒否される場合は状態が壊れないこと。
 5. 通知 OFF / ON、Live Activity を設定で無効にした場合、OS の通知と音・触覚が重複しないこと。
 6. staleDate に達したあとの表示（ボタンが消えること）、StandBy、minimal（別のアプリの Live Activity と同時に表示）、VoiceOver、Dynamic Type を確認する。
 
@@ -168,7 +241,7 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
 
 - Live Activity 対応端末、Dynamic Island 対応端末、iOS 17 の端末
 - ロック画面、ホーム画面、StandBy
-- background への移行、kill と再起動
+- background への移行、kill と再起動、force quit 後と端末再起動後のボタン操作
 - 休憩中の ±15、自然終了、手動終了、scope 変更
 - 通知の OFF / ON、権限の拒否 / 再許可
 - OS の通知と foreground の音・触覚の重複

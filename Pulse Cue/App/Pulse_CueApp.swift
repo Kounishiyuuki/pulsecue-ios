@@ -32,68 +32,16 @@ struct Pulse_CueApp: App {
 
     let sharedModelContainer: ModelContainer
 
-    private static func makeSharedModelContainer() -> ModelContainer {
-        // In-memory (never opening the user's persistent V4 store) for the
-        // deterministic UI-test / QA fixtures. These are ALL DEBUG-only launch
-        // arguments: Release never honours them, so a production build always
-        // opens the real persistent store regardless of any argument.
-        var inMemory = false
-        #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains(PulseCueUITestSupport.customMachineFlowArgument)
-            || ProcessInfo.processInfo.arguments.contains(PulseCueUITestSupport.completionFlowArgument)
-            || PulseCueUITestSupport.requestedTrainingRoutineCount() != nil
-            || PulseCueUITestSupport.isFormGuideDebugRoute()
-            || PulseCueUITestSupport.requestedGlassUIRoute() != nil
-            || PulseCueUITestSupport.isProfileOnboardingFixture()
-            || PulseCueUITestSupport.isGuestFirstLaunchFixture() {
-            inMemory = true
-        }
-        #endif
-        let modelConfiguration = ModelConfiguration(
-            schema: Schema(versionedSchema: PulseCueSchemaV17.self),
-            isStoredInMemoryOnly: inMemory
-        )
-
-        do {
-            let container = try ModelContainer(
-                for: Schema(versionedSchema: PulseCueSchemaV17.self),
-                migrationPlan: PulseCueMigrationPlan.self,
-                configurations: modelConfiguration
-            )
-            try PulseCueSchemaV8.backfillScopedDayKeys(in: ModelContext(container))
-            return container
-        } catch {
-            fatalError("Could not create ModelContainer: \(error)")
-        }
-    }
-
     init() {
-        // Built first: the account store needs it to record a confirmed
-        // deletion before it can delete the session.
-        let container = Self.makeSharedModelContainer()
-        sharedModelContainer = container
-        let settings = SettingsStore()
-        if PulseCueUITestSupport.shouldCompleteCustomMachineOnboarding() {
-            // Custom-machine UI fixture skips onboarding. The Form Guide debug
-            // route does NOT write onboarding — it uses a separate root.
-            settings.completeOnboarding()
-        }
-        _settings = StateObject(wrappedValue: settings)
-        _runnerViewModel = StateObject(wrappedValue: RunnerViewModel(settings: settings))
-        let account = ServerAccountStore(
-            api: PulseCueAccountAPIClient(configuration: .fromMainBundle()),
-            tokenStore: KeychainServerSessionTokenStore(),
-            deviceName: UIDevice.current.name,
-            recordConfirmedDeletion: { try AccountLocalDataCleanup(container: container).recordConfirmedDeletion(of: $0) }
-        )
-        _serverAccount = StateObject(wrappedValue: account)
-        _dataScope = StateObject(wrappedValue: WorkoutDataScopeResolver(
-            account: account,
-            isPendingDeletion: { AccountLocalDataCleanup(container: container).isPending($0) }
-        ))
-        // A deleted account's cleanup that a crash or failed save interrupted.
-        // Its rows are already out of every scope; this finishes removing them.
-        AccountLocalDataCleanup(container: container).resumePending()
+        // The one runtime, shared with a Live Activity button that may have
+        // launched this process before any scene (#281): one container, one
+        // Runner, one account store.
+        let runtime = AppRuntime.shared
+        sharedModelContainer = runtime.container
+        _settings = StateObject(wrappedValue: runtime.settings)
+        _runnerViewModel = StateObject(wrappedValue: runtime.runner)
+        _serverAccount = StateObject(wrappedValue: runtime.serverAccount)
+        _dataScope = StateObject(wrappedValue: runtime.dataScope)
     }
 
     var body: some Scene {
@@ -151,6 +99,152 @@ struct Pulse_CueApp: App {
         #if canImport(GoogleSignIn)
         GIDSignIn.sharedInstance.handle(url)
         #endif
+    }
+}
+
+/// What the app needs to know whose rest is running, built once per process
+/// and shared by the scene and by a Live Activity button (#281).
+///
+/// A `LiveActivityIntent` runs in the app's process, which the system may
+/// launch just for it, with no scene and so no `ContentView.task`. Both
+/// paths come here instead: the same container, stores and Runner, wired
+/// once (`wire()`), and one account restore however many ask for it.
+@MainActor
+final class AppRuntime {
+    static let shared = AppRuntime()
+
+    let container: ModelContainer
+    let settings: SettingsStore
+    let runner: RunnerViewModel
+    let serverAccount: ServerAccountStore
+    let dataScope: WorkoutDataScopeResolver
+    let restTimers: RestTimerStore
+    let coordinator: RestLiveActivityCoordinator
+    private var isWired = false
+    private var restoring: Task<Void, Never>?
+
+    private convenience init() {
+        // Built first: the account store needs it to record a confirmed
+        // deletion before it can delete the session.
+        let container = Self.makeSharedModelContainer()
+        let settings = SettingsStore()
+        if PulseCueUITestSupport.shouldCompleteCustomMachineOnboarding() {
+            // Custom-machine UI fixture skips onboarding. The Form Guide debug
+            // route does NOT write onboarding — it uses a separate root.
+            settings.completeOnboarding()
+        }
+        let account = ServerAccountStore(
+            api: PulseCueAccountAPIClient(configuration: .fromMainBundle()),
+            tokenStore: KeychainServerSessionTokenStore(),
+            deviceName: UIDevice.current.name,
+            recordConfirmedDeletion: { try AccountLocalDataCleanup(container: container).recordConfirmedDeletion(of: $0) }
+        )
+        let dataScope = WorkoutDataScopeResolver(
+            account: account,
+            isPendingDeletion: { AccountLocalDataCleanup(container: container).isPending($0) }
+        )
+        self.init(container: container, settings: settings, runner: RunnerViewModel(settings: settings),
+                  serverAccount: account, dataScope: dataScope,
+                  restTimers: .shared, coordinator: .shared)
+        // A deleted account's cleanup that a crash or failed save interrupted.
+        // Its rows are already out of every scope; this finishes removing them.
+        AccountLocalDataCleanup(container: container).resumePending()
+    }
+
+    init(container: ModelContainer, settings: SettingsStore, runner: RunnerViewModel,
+         serverAccount: ServerAccountStore, dataScope: WorkoutDataScopeResolver,
+         restTimers: RestTimerStore, coordinator: RestLiveActivityCoordinator) {
+        self.container = container
+        self.settings = settings
+        self.runner = runner
+        self.serverAccount = serverAccount
+        self.dataScope = dataScope
+        self.restTimers = restTimers
+        self.coordinator = coordinator
+    }
+
+    private static func makeSharedModelContainer() -> ModelContainer {
+        // In-memory (never opening the user's persistent V4 store) for the
+        // deterministic UI-test / QA fixtures. These are ALL DEBUG-only launch
+        // arguments: Release never honours them, so a production build always
+        // opens the real persistent store regardless of any argument.
+        var inMemory = false
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains(PulseCueUITestSupport.customMachineFlowArgument)
+            || ProcessInfo.processInfo.arguments.contains(PulseCueUITestSupport.completionFlowArgument)
+            || PulseCueUITestSupport.requestedTrainingRoutineCount() != nil
+            || PulseCueUITestSupport.isFormGuideDebugRoute()
+            || PulseCueUITestSupport.requestedGlassUIRoute() != nil
+            || PulseCueUITestSupport.isProfileOnboardingFixture()
+            || PulseCueUITestSupport.isGuestFirstLaunchFixture() {
+            inMemory = true
+        }
+        #endif
+        let modelConfiguration = ModelConfiguration(
+            schema: Schema(versionedSchema: PulseCueSchemaV17.self),
+            isStoredInMemoryOnly: inMemory
+        )
+
+        do {
+            let container = try ModelContainer(
+                for: Schema(versionedSchema: PulseCueSchemaV17.self),
+                migrationPlan: PulseCueMigrationPlan.self,
+                configurations: modelConfiguration
+            )
+            try PulseCueSchemaV8.backfillScopedDayKeys(in: ModelContext(container))
+            return container
+        } catch {
+            fatalError("Could not create ModelContainer: \(error)")
+        }
+    }
+
+    /// Connects the Runner, the Free Workout rest and the Live Activity to
+    /// the scope. Synchronous and once per process, whoever calls first.
+    ///
+    /// Order matters on each scope change: the Free Workout store and the
+    /// Runner restore their own saved rest before the coordinator looks, so
+    /// it reconciles Activities against the rest that is really there.
+    func wire() {
+        guard !isWired else { return }
+        isWired = true
+        let context = container.mainContext
+        runner.configure(modelContext: context, scope: dataScope.scope)
+        // The Free Workout rest is not any screen's: it follows every
+        // scope generation from the authority itself, so it ends — entry,
+        // notification, token — with no workout screen, card or History
+        // list on hand, and even for an A → B → A SwiftUI never shows (#273).
+        // A rest saved by the previous launch comes back here, once the
+        // scope is known, and only for a workout that can still hold it.
+        restTimers.observe(dataScope.authority) { [context] sessionId, ownerAccountID in
+            FreeWorkoutRecovery.canHoldRest(sessionId: sessionId, ownerAccountID: ownerAccountID, in: context)
+        }
+        // The Runner follows the scope here too, not only from a view: a
+        // process with no scene still has to restore (or let go of) its rest.
+        dataScope.authority.addObserver { [weak runner] scope in runner?.applyScope(scope) }
+        let coordinator = coordinator
+        restTimers.onUntrustedSnapshot = { [weak coordinator] in coordinator?.revokeBinding(of: .freeWorkout) }
+        // Mirrors the rest shown (the Runner's first) onto a Live Activity.
+        // Reads the two timers only; nothing waits on it.
+        coordinator.start(runner: runner, freeWorkout: restTimers, scope: dataScope.authority,
+                          isOwnerVerified: { [weak dataScope] in dataScope?.isOwnerVerified ?? false })
+    }
+
+    /// The launch's one account restore, started by whoever asks first and
+    /// awaited by anyone. Never cancelled by a caller that stops waiting.
+    @discardableResult
+    func restoreAccount() -> Task<Void, Never> {
+        if let restoring { return restoring }
+        let account = serverAccount
+        let task = Task { @MainActor in await account.restore() }
+        restoring = task
+        return task
+    }
+
+    /// For a Live Activity button: wires and starts the restore, without
+    /// waiting (the button waits on the coordinator, with its own timeout).
+    func prepareInBackground() {
+        wire()
+        restoreAccount()
     }
 }
 

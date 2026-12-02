@@ -27,15 +27,29 @@ private final class FakeRestActivities: RestActivityControlling {
     var holdOperations = false
     var existing: [String] = []
     private(set) var events: [Event] = []
-    /// What each requested Activity was drawn with: its buttons name these.
-    private(set) var attributes: [String: RestActivityAttributes] = [:]
+    /// What each Activity was drawn with: its buttons name these. Set by a
+    /// request, or by a test for an Activity a previous process left.
+    var attributes: [String: RestActivityAttributes] = [:]
+    /// The deadline each Activity's content shows now.
+    var deadlines: [String: Date] = [:]
+    /// Activities the system holds but no longer shows as active.
+    var inactive: Set<String> = []
     private(set) var started: [Event] = []
     private var held: [CheckedContinuation<Void, Never>] = []
     private var nextId = 0
 
     var heldCount: Int { held.count }
 
-    func activityIDs() -> [String] { existing }
+    func existingActivities() -> [ExistingRestActivity] {
+        existing.map { id in
+            ExistingRestActivity(
+                id: id,
+                attributes: attributes[id] ?? RestActivityAttributes(kind: .freeWorkout, sessionId: UUID(),
+                                                                     restId: UUID(), presentationId: UUID()),
+                deadline: deadlines[id] ?? .distantPast,
+                isActive: !inactive.contains(id))
+        }
+    }
 
     func request(attributes: RestActivityAttributes, state: RestActivityAttributes.ContentState,
                  staleDate: Date?) throws -> String {
@@ -45,6 +59,7 @@ private final class FakeRestActivities: RestActivityControlling {
         let id = "activity-\(nextId)"
         existing.append(id)
         self.attributes[id] = attributes
+        deadlines[id] = state.deadline
         events.append(.request(id: id, restId: attributes.restId, kind: attributes.kind, deadline: state.deadline))
         return id
     }
@@ -52,6 +67,7 @@ private final class FakeRestActivities: RestActivityControlling {
     func update(id: String, state: RestActivityAttributes.ContentState, staleDate: Date?) async {
         started.append(.update(id: id, deadline: state.deadline))
         await wait()
+        deadlines[id] = state.deadline
         events.append(.update(id: id, deadline: state.deadline))
     }
 
@@ -487,8 +503,9 @@ struct RestLiveActivityCoordinatorTests {
 
     // MARK: - Process start
 
-    /// Activities left by the previous process are all ended: nothing proves
-    /// which rest they were. The current rest gets its own.
+    /// Activities left by the previous process with no binding are all
+    /// ended: nothing proves which rest they were. The current rest gets its
+    /// own. (Adoption of a bound one: `RestActivityColdStartTests`.)
     @Test
     func aProcessStartEndsWhatWasLeftAndShowsTheCurrentRest() async {
         let fx = Self.make(existing: ["old-1", "old-2"])
@@ -499,17 +516,19 @@ struct RestLiveActivityCoordinatorTests {
         #expect(fx.fake.existing == ["activity-1"])
     }
 
-    /// Before the scope is known (or the saved rest could not be read) the
-    /// leftovers still go, and nothing new starts.
+    /// Before the scope is known nothing is decided: the leftovers are
+    /// neither adopted nor ended yet (that waits for the scope, or for the
+    /// grace in `RestActivityColdStartTests`), and nothing new starts.
     @Test
-    func aProcessStartWithTheScopeUnknownEndsLeftoversAndStartsNothing() async {
+    func aProcessStartWithTheScopeUnknownDecidesNothingAndStartsNothing() async {
         let fx = Self.make(existing: ["old-1"])
         fx.sources.free = Self.rest(.freeWorkout, fx.clock)
         fx.sources.resolved = false
         Self.start(fx)
         await fx.coordinator.settle()
-        #expect(fx.fake.ends.map(Self.id) == ["old-1"])
+        #expect(fx.fake.ends.isEmpty)
         #expect(fx.fake.requests.isEmpty)
+        #expect(!fx.coordinator.isReconciled)
     }
 
     // MARK: - With the real timers
@@ -794,7 +813,7 @@ struct RestActivityIntentTests {
         store.observe(authority)
         let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.la.\(UUID().uuidString)")!)
         let runner = RunnerViewModel(settings: settings, initiallyActive: true, expiryFeedback: {})
-        coordinator.start(runner: runner, freeWorkout: store, scope: authority, lifecycle: NotificationCenter())
+        coordinator.start(runner: runner, freeWorkout: store, scope: authority, isOwnerVerified: { true }, lifecycle: NotificationCenter())
         let session = UUID()
         let token = try #require(store.start(sessionId: session, ownerAccountID: nil,
                                              grant: authority.grant(forOwner: nil), seconds: 60, exerciseTitle: "Row"))
@@ -829,7 +848,7 @@ struct RestActivityIntentTests {
         store.observe(authority)
         let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.la.\(UUID().uuidString)")!)
         coordinator.start(runner: RunnerViewModel(settings: settings, initiallyActive: true, expiryFeedback: {}),
-                          freeWorkout: store, scope: authority, lifecycle: NotificationCenter())
+                          freeWorkout: store, scope: authority, isOwnerVerified: { true }, lifecycle: NotificationCenter())
         _ = store.start(sessionId: UUID(), ownerAccountID: nil, grant: authority.grant(forOwner: nil), seconds: 10)
         coordinator.refresh()
         let target = RestActivityTarget(try #require(fake.attributes.values.first))
@@ -848,7 +867,7 @@ struct RestActivityIntentTests {
         store.observe(authority)
         let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.la.\(UUID().uuidString)")!)
         coordinator.start(runner: RunnerViewModel(settings: settings, initiallyActive: true, expiryFeedback: {}),
-                          freeWorkout: store, scope: authority, lifecycle: NotificationCenter())
+                          freeWorkout: store, scope: authority, isOwnerVerified: { true }, lifecycle: NotificationCenter())
         _ = store.start(sessionId: UUID(), ownerAccountID: nil, grant: authority.grant(forOwner: nil), seconds: 60)
         coordinator.refresh()
         let target = RestActivityTarget(try #require(fake.attributes.values.first))
@@ -886,7 +905,7 @@ struct RestActivityIntentTests {
         let fake = FakeRestActivities()
         let coordinator = RestLiveActivityCoordinator(activities: fake)
         let authority = WorkoutScopeAuthority(scope: .guest)
-        coordinator.start(runner: runner, freeWorkout: Self.makeStore(), scope: authority,
+        coordinator.start(runner: runner, freeWorkout: Self.makeStore(), scope: authority, isOwnerVerified: { true },
                           lifecycle: NotificationCenter())
         runner.handle(action: .complete, context: try #require(runner.completeContext))
         coordinator.refresh()
@@ -921,7 +940,7 @@ struct RestActivityIntentTests {
         let fake = FakeRestActivities()
         let coordinator = RestLiveActivityCoordinator(activities: fake)
         let authority = WorkoutScopeAuthority(scope: .guest)              // held weakly by the coordinator
-        coordinator.start(runner: runner, freeWorkout: Self.makeStore(), scope: authority,
+        coordinator.start(runner: runner, freeWorkout: Self.makeStore(), scope: authority, isOwnerVerified: { true },
                           lifecycle: NotificationCenter())
         runner.handle(action: .complete, context: try #require(runner.completeContext))
         coordinator.refresh()
@@ -955,5 +974,717 @@ struct RestActivityIntentTests {
         #expect(!runner.performLiveActivityCommand(.end, sessionId: rest.sessionId, restId: rest.restId))
         #expect(!runner.performLiveActivityCommand(.adjust(seconds: 15), sessionId: rest.sessionId,
                                                    restId: UUID()))
+    }
+}
+
+// MARK: - Cold start (#281)
+
+/// A Live Activity button reaching a process that has just started. A new
+/// coordinator (and new timers) over the same fake ActivityKit, binding store
+/// and saved state stands in for the process restart: these prove what a new
+/// process adopts, refuses and ends. They do not kill a real process or run
+/// the system's intent delivery.
+@MainActor
+@Suite(.serialized)
+struct RestActivityColdStartTests {
+    @MainActor
+    final class Timers {
+        var pending: [(delay: TimeInterval, work: @MainActor () -> Void)] = []
+        func schedule(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) {
+            pending.append((delay, work))
+        }
+        func fire(_ delay: TimeInterval) {
+            let due = pending.filter { $0.delay == delay }
+            pending.removeAll { $0.delay == delay }
+            for item in due { item.work() }
+        }
+    }
+
+    final class MemorySnapshotStorage: RestSnapshotStorage {
+        struct Failure: Error {}
+        var data: Data?
+        var failWrites = false
+        var failRemoves = false
+        func read() throws -> Data? { data }
+        func write(_ data: Data) throws {
+            if failWrites { throw Failure() }
+            self.data = data
+        }
+        func remove() throws {
+            if failRemoves { throw Failure() }
+            data = nil
+        }
+    }
+
+    final class Readers {
+        var runner: RestActivitySnapshot?
+        var free: RestActivitySnapshot?
+        var resolved = true
+        var verified = true
+        var generation = 0
+        var calls: [(RestActivityCommand, UUID, UUID)] = []
+    }
+
+    /// What survives a process: the system's Activities and the binding.
+    @MainActor
+    fileprivate struct Device {
+        let fake = FakeRestActivities()
+        let bindings = InMemoryRestActivityBindings()
+    }
+
+    struct Process {
+        let coordinator: RestLiveActivityCoordinator
+        let readers: Readers
+        let timers: Timers
+    }
+
+    private static let clockStart = Date(timeIntervalSinceReferenceDate: 800_000_000)
+
+    fileprivate static func launch(on device: Device, readers: Readers = Readers(),
+                               now: @escaping () -> Date = { clockStart }) -> Process {
+        let timers = Timers()
+        let coordinator = RestLiveActivityCoordinator(activities: device.fake, bindings: device.bindings, now: now,
+                                                      schedule: { timers.schedule($0, $1) })
+        coordinator.start(runnerRest: { readers.runner }, freeWorkoutRest: { readers.free },
+                          isScopeResolved: { readers.resolved }, scopeGeneration: { readers.generation },
+                          isOwnerVerified: { readers.verified },
+                          runnerControl: { readers.calls.append(($0, $1, $2)); return true },
+                          freeWorkoutControl: { readers.calls.append(($0, $1, $2)); return true })
+        return Process(coordinator: coordinator, readers: readers, timers: timers)
+    }
+
+    private static func rest(_ kind: RestActivityAttributes.Kind, restId: UUID = UUID(), sessionId: UUID = UUID(),
+                             deadlineOffset: TimeInterval = 90) -> RestActivitySnapshot {
+        RestActivitySnapshot(kind: kind, sessionId: sessionId, restId: restId, startedAt: clockStart,
+                             deadline: clockStart.addingTimeInterval(deadlineOffset), exerciseTitle: "Bench")
+    }
+
+    fileprivate static func target(_ device: Device, _ id: String) throws -> RestActivityTarget {
+        RestActivityTarget(try #require(device.fake.attributes[id]))
+    }
+
+    private static func waitUntil(_ condition: () -> Bool) async {
+        for _ in 0..<300 where !condition() {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+    }
+
+    // MARK: Adoption
+
+    /// The bound Activity of the rest restored from saved state is kept, not
+    /// ended or requested again, and its buttons work in the new process.
+    @Test(arguments: [RestActivityAttributes.Kind.runner, .freeWorkout])
+    func theBoundActivityOfTheRestoredRestIsAdopted(kind: RestActivityAttributes.Kind) async throws {
+        let device = Device()
+        let saved = Self.rest(kind)
+        let first = Self.launch(on: device)
+        if kind == .runner { first.readers.runner = saved } else { first.readers.free = saved }
+        first.coordinator.refresh()
+        let target = try Self.target(device, "activity-1")
+
+        // Restored by the timers before the coordinator starts, as `AppRuntime.wire()` orders it.
+        let readers = Readers()
+        if kind == .runner { readers.runner = saved } else { readers.free = saved }
+        let second = Self.launch(on: device, readers: readers)
+        await second.coordinator.settle()
+        #expect(device.fake.requests.count == 1)
+        #expect(device.fake.ends.isEmpty)
+        #expect(second.coordinator.perform(.adjust(seconds: 15), on: target))
+        #expect(second.coordinator.perform(.adjust(seconds: -15), on: target))
+        #expect(second.coordinator.perform(.end, on: target))
+        #expect(second.readers.calls.map(\.0) == [.adjust(seconds: 15), .adjust(seconds: -15), .end])
+    }
+
+    /// No binding (cleared, never written, or a build before it): nothing is
+    /// adopted, every leftover is ended, and the rest gets a new Activity.
+    @Test
+    func withoutABindingNothingIsAdopted() async throws {
+        let device = Device()
+        let saved = Self.rest(.runner)
+        let first = Self.launch(on: device)
+        first.readers.runner = saved
+        first.coordinator.refresh()
+        let old = try Self.target(device, "activity-1")
+        device.bindings.clear()
+
+        let readers = Readers()
+        readers.runner = saved
+        let second = Self.launch(on: device, readers: readers)
+        await second.coordinator.settle()
+        #expect(device.fake.ends.map(Self.id) == ["activity-1"])
+        #expect(device.fake.existing == ["activity-2"])
+        #expect(!second.coordinator.perform(.adjust(seconds: 15), on: old))
+        #expect(second.readers.calls.isEmpty)
+        #expect(device.bindings.binding?.activityId == "activity-2")
+    }
+
+    /// Anything that differs between the saved rest and the bound Activity —
+    /// a new identity (legacy Runner state), a deadline the Activity does
+    /// not show, an Activity no longer active — refuses adoption.
+    @Test(arguments: ["identity", "deadline", "inactive", "unverified"])
+    func aMismatchRefusesAdoption(_ mismatch: String) async throws {
+        let device = Device()
+        let saved = Self.rest(.runner)
+        let first = Self.launch(on: device)
+        first.readers.runner = saved
+        first.coordinator.refresh()
+        let old = try Self.target(device, "activity-1")
+
+        let readers = Readers()
+        switch mismatch {
+        case "identity": readers.runner = Self.rest(.runner, sessionId: saved.sessionId)
+        case "deadline": readers.runner = Self.rest(.runner, restId: saved.restId, sessionId: saved.sessionId,
+                                                    deadlineOffset: 105)
+        case "inactive": readers.runner = saved; device.fake.inactive = ["activity-1"]
+        default: readers.runner = saved; readers.verified = false
+        }
+        let second = Self.launch(on: device, readers: readers)
+        await second.coordinator.settle()
+        #expect(device.fake.ends.map(Self.id) == ["activity-1"])
+        #expect(!second.coordinator.perform(.adjust(seconds: 15), on: old))
+        #expect(!second.coordinator.perform(.end, on: old))
+        #expect(second.readers.calls.isEmpty)
+    }
+
+    /// Two Activities naming the same rest: neither is trusted.
+    @Test
+    func twoActivitiesForTheRestAreNeitherAdopted() async throws {
+        let device = Device()
+        let saved = Self.rest(.freeWorkout)
+        let first = Self.launch(on: device)
+        first.readers.free = saved
+        first.coordinator.refresh()
+        let bound = try Self.target(device, "activity-1")
+        device.fake.existing.append("copy")
+        device.fake.attributes["copy"] = RestActivityAttributes(kind: .freeWorkout, sessionId: saved.sessionId,
+                                                                restId: saved.restId, presentationId: UUID())
+        device.fake.deadlines["copy"] = saved.deadline
+
+        let readers = Readers()
+        readers.free = saved
+        let second = Self.launch(on: device, readers: readers)
+        await second.coordinator.settle()
+        #expect(Set(device.fake.ends.map(Self.id)) == ["activity-1", "copy"])
+        #expect(!second.coordinator.perform(.adjust(seconds: 15), on: bound))
+    }
+
+    /// An earlier presentation of the same rest (replaced in that process)
+    /// is never taken for the current one, even with the same rest id and
+    /// deadline.
+    @Test
+    func anEarlierPresentationOfTheSameRestIsRefused() async throws {
+        let device = Device()
+        let saved = Self.rest(.freeWorkout)
+        let runnerRest = Self.rest(.runner)
+        let first = Self.launch(on: device)
+        device.fake.holdOperations = true
+        first.readers.free = saved
+        first.coordinator.refresh()                       // activity-1: the Free Workout rest
+        let earlier = try Self.target(device, "activity-1")
+        first.readers.runner = runnerRest
+        first.coordinator.refresh()                       // activity-2: the Runner's, first
+        first.readers.runner = nil
+        first.coordinator.refresh()                       // activity-3: the same Free Workout rest again
+        #expect(device.bindings.binding?.activityId == "activity-3")
+        // The process goes before the ends land: all three are left.
+        #expect(device.fake.existing == ["activity-1", "activity-2", "activity-3"])
+        device.fake.existing = ["activity-1"]             // only the earlier one survives
+
+        device.fake.holdOperations = false
+        let readers = Readers()
+        readers.free = saved
+        let second = Self.launch(on: device, readers: readers)
+        await second.coordinator.settle()
+        // (The first process's queued ends may still run here; a real kill
+        // would have stopped them. What matters is the second's decision.)
+        #expect(device.fake.ends.map(Self.id).contains("activity-1"))
+        #expect(!device.fake.existing.contains("activity-1"))
+        #expect(device.bindings.binding?.activityId == "activity-4")     // a new presentation, not the earlier one
+        #expect(!second.coordinator.perform(.adjust(seconds: 15), on: earlier))
+        #expect(second.readers.calls.isEmpty)
+    }
+
+    /// A → B → A across a restart. The Activity requested under A is unbound
+    /// the moment the scope leaves A; returning to A binds a new one. A
+    /// process that ends with the first one's end still pending finds two
+    /// Activities for the rest, or none bound, and adopts nothing — the
+    /// matching owner, rest id and deadline are not enough.
+    @Test(arguments: [true, false])
+    func aToBToAAcrossARestartRefusesTheRevokedActivity(returnedToA: Bool) async throws {
+        let device = Device()
+        let saved = Self.rest(.runner)
+        let first = Self.launch(on: device)
+        device.fake.holdOperations = true
+        first.readers.runner = saved
+        first.coordinator.refresh()
+        let revoked = try Self.target(device, "activity-1")
+        first.readers.generation = 1                      // B: the rest is not visible
+        first.readers.runner = nil
+        first.coordinator.refresh()
+        #expect(device.bindings.binding == nil)
+        if returnedToA {
+            first.readers.generation = 2                  // A again: the same saved rest
+            first.readers.runner = saved
+            first.coordinator.refresh()
+            #expect(device.bindings.binding?.activityId == "activity-2")
+        }
+        // Killed with every end still pending.
+        device.fake.holdOperations = false
+
+        let readers = Readers()
+        readers.runner = saved
+        let second = Self.launch(on: device, readers: readers)
+        await second.coordinator.settle()
+        #expect(!second.coordinator.perform(.adjust(seconds: 15), on: revoked))
+        #expect(!second.coordinator.perform(.end, on: revoked))
+        #expect(second.readers.calls.isEmpty)
+        #expect(device.fake.ends.map(Self.id).contains("activity-1"))
+    }
+
+    // MARK: Before the scope is known
+
+    /// While the scope is unknown nothing is adopted, ended or requested,
+    /// and a button is refused. After the grace the leftovers go; a scope
+    /// known later still gives the rest a new Activity, not the old one.
+    @Test
+    func anUnknownScopeHoldsThenEndsTheLeftovers() async throws {
+        let device = Device()
+        let saved = Self.rest(.freeWorkout)
+        let first = Self.launch(on: device)
+        first.readers.free = saved
+        first.coordinator.refresh()
+        let old = try Self.target(device, "activity-1")
+
+        let readers = Readers()
+        readers.free = saved
+        readers.resolved = false
+        let second = Self.launch(on: device, readers: readers)
+        second.coordinator.refresh()
+        await second.coordinator.settle()
+        #expect(device.fake.ends.isEmpty && device.fake.requests.count == 1)
+        #expect(!second.coordinator.perform(.adjust(seconds: 15), on: old))
+
+        second.timers.fire(RestLiveActivityCoordinator.unverifiedLeftoverGrace)
+        await second.coordinator.settle()
+        #expect(device.fake.ends.map(Self.id) == ["activity-1"])
+
+        readers.resolved = true
+        second.coordinator.refresh()
+        await second.coordinator.settle()
+        #expect(device.fake.existing == ["activity-2"])
+        #expect(!second.coordinator.perform(.adjust(seconds: 15), on: old))
+        #expect(readers.calls.isEmpty)
+    }
+
+    // MARK: The intent's wait
+
+    /// A button that times out is refused, and stays refused: the start-up it
+    /// waited on finishes later without it applying anything.
+    @Test
+    func aButtonThatTimesOutNeverAppliesLater() async throws {
+        let device = Device()
+        let saved = Self.rest(.runner)
+        let first = Self.launch(on: device)
+        first.readers.runner = saved
+        first.coordinator.refresh()
+        let target = try Self.target(device, "activity-1")
+
+        let readers = Readers()
+        readers.runner = saved
+        readers.resolved = false
+        let second = Self.launch(on: device, readers: readers)
+        var prepared = 0
+        let pending = Task { @MainActor in
+            await RestActivityIntentHandler.perform(.adjust(seconds: 15), on: target, prepare: { prepared += 1 },
+                                                    coordinator: second.coordinator, timeout: 5)
+        }
+        await Self.waitUntil { second.timers.pending.contains { $0.delay == 5 } }
+        second.timers.fire(5)
+        let applied = await pending.value
+        #expect(applied == false)
+        #expect(prepared == 1)
+
+        readers.resolved = true
+        second.coordinator.refresh()                      // the start-up completes after the timeout
+        await second.coordinator.settle()
+        #expect(second.coordinator.isReconciled)
+        #expect(readers.calls.isEmpty)
+        // The Activity itself survived the timeout and is adopted.
+        #expect(device.fake.ends.isEmpty)
+    }
+
+    /// Two buttons during one start-up share it: both wait, both are applied
+    /// once it is reconciled, in the order they came.
+    @Test
+    func buttonsDuringOneStartUpShareItAndApplyInOrder() async throws {
+        let device = Device()
+        let saved = Self.rest(.freeWorkout)
+        let first = Self.launch(on: device)
+        first.readers.free = saved
+        first.coordinator.refresh()
+        let target = try Self.target(device, "activity-1")
+
+        let readers = Readers()
+        readers.free = saved
+        readers.resolved = false
+        let second = Self.launch(on: device, readers: readers)
+        let a = Task { @MainActor in
+            await RestActivityIntentHandler.perform(.adjust(seconds: 15), on: target, prepare: {},
+                                                    coordinator: second.coordinator)
+        }
+        await Self.waitUntil { second.timers.pending.filter { $0.delay == 5 }.count == 1 }
+        let b = Task { @MainActor in
+            await RestActivityIntentHandler.perform(.adjust(seconds: 15), on: target, prepare: {},
+                                                    coordinator: second.coordinator)
+        }
+        await Self.waitUntil { second.timers.pending.filter { $0.delay == 5 }.count == 2 }
+        readers.resolved = true
+        second.coordinator.refresh()
+        let appliedA = await a.value
+        let appliedB = await b.value
+        #expect(appliedA && appliedB)
+        #expect(readers.calls.map(\.0) == [.adjust(seconds: 15), .adjust(seconds: 15)])
+    }
+
+    // MARK: With the real timers
+
+    private static func makeStore(storage: MemorySnapshotStorage) -> RestTimerStore {
+        RestTimerStore(notifications: nil, notificationsEnabled: { false }, now: Date.init,
+                       lifecycle: NotificationCenter(), initiallyActive: true, expiryFeedback: {},
+                       scheduleExpiry: { _, _ in }, storage: storage)
+    }
+
+    private static func makeRunner() -> RunnerViewModel {
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.la.\(UUID().uuidString)")!)
+        settings.notificationsEnabled = false
+        return RunnerViewModel(settings: settings, initiallyActive: true, expiryFeedback: {})
+    }
+
+    /// Free Workout from a cold start: the store restores its saved rest and
+    /// token, the bound Activity is adopted, and +15 / 終了 go through the
+    /// store; a +15 after the end is refused.
+    @Test
+    func freeWorkoutColdStartChangesTheRestoredRest() async throws {
+        let device = Device()
+        let storage = MemorySnapshotStorage()
+        let authority1 = WorkoutScopeAuthority(scope: .guest)
+        let store1 = Self.makeStore(storage: storage)
+        store1.observe(authority1) { _, _ in true }
+        let first = RestLiveActivityCoordinator(activities: device.fake, bindings: device.bindings)
+        first.start(runner: Self.makeRunner(), freeWorkout: store1, scope: authority1, isOwnerVerified: { true },
+                    lifecycle: NotificationCenter())
+        let session = UUID()
+        let token = try #require(store1.start(sessionId: session, ownerAccountID: nil,
+                                              grant: authority1.grant(forOwner: nil), seconds: 60, exerciseTitle: "Row"))
+        first.refresh()
+        let target = try Self.target(device, "activity-1")
+        #expect(target.restId == token)
+
+        let authority2 = WorkoutScopeAuthority(scope: .guest)
+        let store2 = Self.makeStore(storage: storage)
+        store2.observe(authority2) { _, _ in true }
+        #expect(store2.rest?.token == token)
+        let timers = Timers()
+        let second = RestLiveActivityCoordinator(activities: device.fake, bindings: device.bindings,
+                                                 schedule: { timers.schedule($0, $1) })
+        second.start(runner: Self.makeRunner(), freeWorkout: store2, scope: authority2, isOwnerVerified: { true },
+                     lifecycle: NotificationCenter())
+        let before = try #require(store2.rest).countdown.deadline
+        let applied = await RestActivityIntentHandler.perform(.adjust(seconds: 15), on: target, prepare: {},
+                                                              coordinator: second)
+        #expect(applied)
+        #expect(try #require(store2.rest).countdown.deadline.timeIntervalSince(before) > 14)
+        let ended = await RestActivityIntentHandler.perform(.end, on: target, prepare: {}, coordinator: second)
+        #expect(ended)
+        #expect(store2.rest == nil)
+        let late = await RestActivityIntentHandler.perform(.adjust(seconds: 15), on: target, prepare: {},
+                                                           coordinator: second)
+        #expect(!late)
+        await second.settle()
+        #expect(device.fake.requests.count == 1)
+        #expect(device.bindings.binding == nil)
+    }
+
+    /// The Free Workout end whose snapshot could be neither replaced nor
+    /// removed, with the process gone before the Activity's end: the next
+    /// process restores the stale rest as a timer (#278), but the Activity's
+    /// binding went with the failure, so its buttons are refused.
+    @Test
+    func aSnapshotThatOutlivesItsEndCannotBeOperatedFromTheOldActivity() async throws {
+        let device = Device()
+        let storage = MemorySnapshotStorage()
+        let authority1 = WorkoutScopeAuthority(scope: .guest)
+        let store1 = Self.makeStore(storage: storage)
+        store1.observe(authority1) { _, _ in true }
+        let first = RestLiveActivityCoordinator(activities: device.fake, bindings: device.bindings)
+        store1.onUntrustedSnapshot = { [weak first] in first?.revokeBinding(of: .freeWorkout) }
+        first.start(runner: Self.makeRunner(), freeWorkout: store1, scope: authority1, isOwnerVerified: { true },
+                    lifecycle: NotificationCenter())
+        let session = UUID()
+        let token = try #require(store1.start(sessionId: session, ownerAccountID: nil,
+                                              grant: authority1.grant(forOwner: nil), seconds: 60))
+        first.refresh()
+        let target = try Self.target(device, "activity-1")
+        storage.failWrites = true
+        storage.failRemoves = true
+        #expect(store1.finish(sessionId: session, token: token))
+        #expect(device.bindings.binding == nil)           // gone synchronously, before any refresh
+        // Killed here: the Activity's end was never sent, the snapshot is the old one.
+        storage.failWrites = false
+        storage.failRemoves = false
+
+        let authority2 = WorkoutScopeAuthority(scope: .guest)
+        let store2 = Self.makeStore(storage: storage)
+        store2.observe(authority2) { _, _ in true }
+        #expect(store2.rest?.token == token)              // the stale rest is back as a timer
+        let second = RestLiveActivityCoordinator(activities: device.fake, bindings: device.bindings)
+        second.start(runner: Self.makeRunner(), freeWorkout: store2, scope: authority2, isOwnerVerified: { true },
+                     lifecycle: NotificationCenter())
+        await second.settle()
+        // The first process's own late refresh may end it too; nothing else is touched.
+        #expect(Set(device.fake.ends.map(Self.id)) == ["activity-1"])
+        #expect(!second.perform(.adjust(seconds: 15), on: target))
+        #expect(!second.perform(.end, on: target))
+        #expect(store2.rest?.token == token)
+    }
+
+    // MARK: Through the runtime
+
+    fileprivate struct RunnerWorld {
+        let container: ModelContainer
+        let routine: Routine
+        let account: UUID
+    }
+
+    fileprivate static func makeRunnerWorld() throws -> RunnerWorld {
+        let schema = Schema([Routine.self, Step.self, Session.self, StepResult.self, DayLog.self])
+        let container = try ModelContainer(for: schema,
+                                           configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+        let routine = Routine(name: "LA")
+        container.mainContext.insert(routine)
+        container.mainContext.insert(Step(routineId: routine.id, order: 0, title: "Squat", sets: 3, repsTarget: 5,
+                                          restSeconds: 90))
+        try container.mainContext.save()
+        return RunnerWorld(container: container, routine: routine, account: UUID())
+    }
+
+    private static func profile(_ id: UUID) -> ServerAccountProfile {
+        ServerAccountProfile(user: .init(id: id.uuidString, state: "active", displayName: nil, createdAt: 1),
+                             linkedProviders: [], session: .init(expiresAt: 1_800_000_000))
+    }
+
+    /// The first process: the account's Runner in a rest, with its Activity.
+    fileprivate static func startRunnerRest(in world: RunnerWorld, device: Device) throws -> (RunnerViewModel, RestActivityTarget) {
+        let runner = Self.makeRunner()
+        runner.configure(modelContext: world.container.mainContext, scope: .account(world.account))
+        runner.start(routine: world.routine)
+        runner.handle(action: .complete, context: try #require(runner.completeContext))
+        let authority = WorkoutScopeAuthority(scope: .account(world.account))
+        let coordinator = RestLiveActivityCoordinator(activities: device.fake, bindings: device.bindings)
+        coordinator.start(runner: runner, freeWorkout: Self.makeStore(storage: MemorySnapshotStorage()),
+                          scope: authority, isOwnerVerified: { true }, lifecycle: NotificationCenter())
+        coordinator.refresh()
+        return (runner, try Self.target(device, "activity-1"))
+    }
+
+    /// A new process for the same account, built and wired as the app does.
+    fileprivate static func runtime(for world: RunnerWorld, device: Device, api: StubAccountAPI,
+                                tokens: InMemoryServerSessionTokenStore, timers: Timers) -> AppRuntime {
+        let account = ServerAccountStore(api: api, tokenStore: tokens)
+        let defaults = UserDefaults(suiteName: "test.la.\(UUID().uuidString)")!
+        defaults.set(world.account.uuidString, forKey: WorkoutDataScopeResolver.lastConfirmedAccountKey)
+        let scope = WorkoutDataScopeResolver(account: account, defaults: defaults, isPendingDeletion: { _ in false })
+        let runner = Self.makeRunner()
+        return AppRuntime(container: world.container, settings: runner.settings, runner: runner,
+                          serverAccount: account, dataScope: scope,
+                          restTimers: Self.makeStore(storage: MemorySnapshotStorage()),
+                          coordinator: RestLiveActivityCoordinator(activities: device.fake, bindings: device.bindings,
+                                                                   schedule: { timers.schedule($0, $1) }))
+    }
+
+    /// The Runner from a cold start, end to end through the runtime: the
+    /// button starts the shared start-up, the account is confirmed, the
+    /// Runner restores its saved rest with its saved identity before the
+    /// coordinator looks, the Activity is adopted and +15 lands on the rest.
+    @Test
+    func runnerColdStartThroughTheRuntimeAdjustsTheRestoredRest() async throws {
+        let world = try Self.makeRunnerWorld()
+        defer { RunnerPersistence.clear(scope: .account(world.account)) }
+        let device = Device()
+        let (runner1, target) = try Self.startRunnerRest(in: world, device: device)
+        let saved = try #require(runner1.liveActivityRest)
+
+        let api = StubAccountAPI()
+        api.profileResult = .success(Self.profile(world.account))
+        let timers = Timers()
+        let runtime = Self.runtime(for: world, device: device, api: api,
+                                   tokens: InMemoryServerSessionTokenStore(token: "t"), timers: timers)
+        let applied = await RestActivityIntentHandler.perform(.adjust(seconds: 15), on: target,
+                                                              prepare: { runtime.prepareInBackground() },
+                                                              coordinator: runtime.coordinator)
+        #expect(applied)
+        let restored = try #require(runtime.runner.liveActivityRest)
+        #expect(restored.restId == saved.restId)
+        #expect(restored.deadline.timeIntervalSince(saved.deadline) > 14)
+        #expect(device.fake.requests.count == 1)
+        #expect(device.fake.ends.isEmpty)
+        // The normal launch arriving now shares it: one restore, one wiring.
+        runtime.wire()
+        await runtime.restoreAccount().value
+        #expect(api.profileTokens.count == 1)
+    }
+
+    /// The same, when this launch cannot confirm the owner: the Keychain
+    /// cannot be read (before the first unlock), or the server cannot be
+    /// reached. The workout is restored for the offline fallback as before,
+    /// but the button is refused and nothing saved is deleted.
+    @Test(arguments: ["keychain", "offline"])
+    func anUnconfirmedOwnerRefusesTheButtonButKeepsTheWorkout(_ failure: String) async throws {
+        let world = try Self.makeRunnerWorld()
+        defer { RunnerPersistence.clear(scope: .account(world.account)) }
+        let device = Device()
+        let (_, target) = try Self.startRunnerRest(in: world, device: device)
+
+        let api = StubAccountAPI()
+        let tokens = InMemoryServerSessionTokenStore(token: "t")
+        if failure == "keychain" { tokens.readFailure = -25308 } else { api.profileResult = .failure(AccountAPIError.unavailable) }
+        let timers = Timers()
+        let runtime = Self.runtime(for: world, device: device, api: api, tokens: tokens, timers: timers)
+        let applied = await RestActivityIntentHandler.perform(.adjust(seconds: 15), on: target,
+                                                              prepare: { runtime.prepareInBackground() },
+                                                              coordinator: runtime.coordinator)
+        #expect(!applied)
+        #expect(runtime.dataScope.scope == .account(world.account))
+        #expect(!runtime.dataScope.isOwnerVerified)
+        #expect(runtime.runner.liveActivityRest != nil)                     // still resumable offline
+        #expect(RunnerPersistence.load(scope: .account(world.account)) != nil)
+        #expect(device.fake.ends.map(Self.id).contains("activity-1"))
+    }
+
+    /// Runner state saved by a build before the identity: it still decodes
+    /// and restores, with a new identity, so the old Activity is refused.
+    @Test
+    func legacyRunnerStateRestoresWithANewIdentityAndRefusesTheOldActivity() async throws {
+        let world = try Self.makeRunnerWorld()
+        let scope = WorkoutDataScope.account(world.account)
+        defer { RunnerPersistence.clear(scope: scope) }
+        let device = Device()
+        let (runner1, target) = try Self.startRunnerRest(in: world, device: device)
+        let saved = try #require(runner1.liveActivityRest)
+        let key = try #require(RunnerPersistence.key(for: scope))
+        let stored = try #require(UserDefaults.standard.data(forKey: key))
+        var json = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
+        #expect(json["restIdentity"] != nil)
+        json["restIdentity"] = nil
+        json["restStartedAt"] = nil
+        UserDefaults.standard.set(try JSONSerialization.data(withJSONObject: json), forKey: key)
+        let legacy = try #require(RunnerPersistence.load(scope: scope))
+        #expect(legacy.restIdentity == nil && legacy.phase == .rest)
+
+        let api = StubAccountAPI()
+        api.profileResult = .success(Self.profile(world.account))
+        let runtime = Self.runtime(for: world, device: device, api: api,
+                                   tokens: InMemoryServerSessionTokenStore(token: "t"), timers: Timers())
+        let applied = await RestActivityIntentHandler.perform(.adjust(seconds: 15), on: target,
+                                                              prepare: { runtime.prepareInBackground() },
+                                                              coordinator: runtime.coordinator)
+        #expect(!applied)
+        let restored = try #require(runtime.runner.liveActivityRest)
+        #expect(restored.restId != saved.restId)
+        #expect(restored.deadline == saved.deadline)
+        // The new identity is saved before any Activity is asked for it.
+        #expect(RunnerPersistence.load(scope: scope)?.restIdentity == restored.restId)
+        #expect(device.fake.ends.map(Self.id) == ["activity-1"])
+    }
+
+    /// Saved state older than the Activity (a ±15 whose save did not stick):
+    /// the deadlines differ, so the Activity is not adopted.
+    @Test
+    func savedStateOlderThanTheActivityRefusesAdoption() async throws {
+        let world = try Self.makeRunnerWorld()
+        let scope = WorkoutDataScope.account(world.account)
+        defer { RunnerPersistence.clear(scope: scope) }
+        let device = Device()
+        let (runner1, target) = try Self.startRunnerRest(in: world, device: device)
+        let key = try #require(RunnerPersistence.key(for: scope))
+        let older = try #require(UserDefaults.standard.data(forKey: key))
+        #expect(runner1.performLiveActivityCommand(.adjust(seconds: 15), sessionId: target.sessionId,
+                                                   restId: target.restId))
+        // The Activity shows the new deadline; the saved state goes back.
+        device.fake.deadlines["activity-1"] = try #require(runner1.liveActivityRest).deadline
+        UserDefaults.standard.set(older, forKey: key)
+
+        let api = StubAccountAPI()
+        api.profileResult = .success(Self.profile(world.account))
+        let runtime = Self.runtime(for: world, device: device, api: api,
+                                   tokens: InMemoryServerSessionTokenStore(token: "t"), timers: Timers())
+        let applied = await RestActivityIntentHandler.perform(.end, on: target,
+                                                              prepare: { runtime.prepareInBackground() },
+                                                              coordinator: runtime.coordinator)
+        #expect(!applied)
+        #expect(runtime.runner.liveActivityRest?.restId == target.restId)  // the rest itself is untouched
+    }
+
+    private static func id(of event: FakeRestActivities.Event?) -> String? {
+        switch event {
+        case .request(let id, _, _, _), .update(let id, _), .end(let id, _, _): return id
+        case nil: return nil
+        }
+    }
+}
+
+/// Whether the scope's owner was confirmed this launch (#281).
+@MainActor
+@Suite(.serialized)
+struct WorkoutScopeOwnerVerificationTests {
+    private static func resolver(api: StubAccountAPI, tokens: InMemoryServerSessionTokenStore,
+                                 lastConfirmed: UUID?) async -> WorkoutDataScopeResolver {
+        let defaults = UserDefaults(suiteName: "test.scope.\(UUID().uuidString)")!
+        if let lastConfirmed { defaults.set(lastConfirmed.uuidString, forKey: WorkoutDataScopeResolver.lastConfirmedAccountKey) }
+        let account = ServerAccountStore(api: api, tokenStore: tokens)
+        let resolver = WorkoutDataScopeResolver(account: account, defaults: defaults, isPendingDeletion: { _ in false })
+        // Before the restore, only a build with no account feature knows.
+        #expect(resolver.isOwnerVerified == !api.isConfigured)
+        await account.restore()
+        for _ in 0..<300 where resolver.scope == .undetermined {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        return resolver
+    }
+
+    @Test
+    func onlyAConfirmedOwnerIsVerified() async {
+        let a = UUID()
+        let confirmed = StubAccountAPI()
+        confirmed.profileResult = .success(ServerAccountProfile(
+            user: .init(id: a.uuidString, state: "active", displayName: nil, createdAt: 1),
+            linkedProviders: [], session: .init(expiresAt: 1_800_000_000)))
+        let signedIn = await Self.resolver(api: confirmed, tokens: InMemoryServerSessionTokenStore(token: "t"),
+                                           lastConfirmed: nil)
+        #expect(signedIn.scope == .account(a) && signedIn.isOwnerVerified)
+
+        let guest = await Self.resolver(api: StubAccountAPI(), tokens: InMemoryServerSessionTokenStore(),
+                                        lastConfirmed: nil)
+        #expect(guest.scope == .guest && guest.isOwnerVerified)
+
+        let unconfigured = StubAccountAPI()
+        unconfigured.configured = false
+        let local = await Self.resolver(api: unconfigured, tokens: InMemoryServerSessionTokenStore(), lastConfirmed: nil)
+        #expect(local.scope == .guest && local.isOwnerVerified)
+
+        let offline = await Self.resolver(api: StubAccountAPI(), tokens: InMemoryServerSessionTokenStore(token: "t"),
+                                          lastConfirmed: a)
+        #expect(offline.scope == .account(a) && !offline.isOwnerVerified)
+
+        let locked = InMemoryServerSessionTokenStore(token: "t")
+        locked.readFailure = -25308
+        let beforeUnlock = await Self.resolver(api: StubAccountAPI(), tokens: locked, lastConfirmed: a)
+        #expect(beforeUnlock.scope == .account(a) && !beforeUnlock.isOwnerVerified)
+
+        let expired = StubAccountAPI()
+        expired.profileResult = .failure(AccountAPIError.invalidCredentials)
+        let signedOut = await Self.resolver(api: expired, tokens: InMemoryServerSessionTokenStore(token: "t"),
+                                            lastConfirmed: a)
+        #expect(signedOut.scope == .guest && signedOut.isOwnerVerified)
     }
 }

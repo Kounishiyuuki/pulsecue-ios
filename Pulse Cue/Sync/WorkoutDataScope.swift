@@ -270,6 +270,13 @@ final class WorkoutDataScopeResolver: ObservableObject {
     /// Revokes what was opened under an earlier scope (see
     /// `WorkoutScopeAuthority`). Updated in step with `scope`.
     let authority = WorkoutScopeAuthority(scope: .undetermined)
+    /// Whether this launch confirmed whose data the scope is: the server
+    /// answered for the account, or there is no session (guest, or no account
+    /// feature in this build). False for the offline fallback to the last
+    /// confirmed account — fine for showing and resuming a workout, not enough
+    /// for a button pressed outside the app (#281). Set before `scope`, so an
+    /// observer of the new scope reads the matching value.
+    private(set) var isOwnerVerified = false
 
     private let defaults: UserDefaults
     private var cancellable: AnyCancellable?
@@ -300,6 +307,7 @@ final class WorkoutDataScopeResolver: ObservableObject {
     init(fixed scope: WorkoutDataScope, defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.isPendingDeletion = { _ in false }
+        self.isOwnerVerified = scope != .undetermined
         self.scope = scope
         authority.update(scope)
     }
@@ -328,11 +336,19 @@ final class WorkoutDataScopeResolver: ObservableObject {
         // store is treated as pending. Its cleanup may have failed and left
         // the account's rows and remembered id behind; the scope, not the
         // cleanup, is what keeps them out of sight.
+        let next: WorkoutDataScope
         if case let .account(id) = resolved, isPendingDeletion(id) != false {
-            scope = .undetermined
+            next = .undetermined
         } else {
-            scope = resolved
+            next = resolved
         }
+        switch state {
+        case .authenticated, .guest, .notConfigured:
+            isOwnerVerified = next != .undetermined
+        case .unresolved, .restoring, .signingIn, .unreachable, .localCleanupFailed:
+            isOwnerVerified = false
+        }
+        scope = next
     }
 
     private var lastConfirmedAccountID: UUID? {

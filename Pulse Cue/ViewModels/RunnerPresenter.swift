@@ -463,6 +463,11 @@ final class RestTimerStore: ObservableObject {
     private weak var observedAuthority: WorkoutScopeAuthority?
     /// Nil: nothing is kept across a relaunch (tests, previews).
     private let storage: (any RestSnapshotStorage)?
+    /// Called, synchronously, when the snapshot on disk may now be older than
+    /// this store: a remove failed, or a write and the stale removal after it
+    /// both did. The timer itself still comes back from it as before (#278);
+    /// what may not is a Live Activity button bound to it (#281).
+    var onUntrustedSnapshot: (() -> Void)?
     /// Read at launch, applied once when the scope is first known.
     private var savedSnapshot: FreeWorkoutRestSnapshot?
     /// Sessions named by a saved snapshot that could not be trusted: their
@@ -763,6 +768,7 @@ final class RestTimerStore: ObservableObject {
             }
         } catch {
             Self.log.error("Removing the rest failed: \(String(describing: type(of: error)), privacy: .public)")
+            onUntrustedSnapshot?()
             return
         }
         let data: Data
@@ -790,6 +796,7 @@ final class RestTimerStore: ObservableObject {
             try storage.remove()
         } catch {
             Self.log.error("Removing the stale rest failed: \(String(describing: type(of: error)), privacy: .public)")
+            onUntrustedSnapshot?()
         }
     }
 

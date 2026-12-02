@@ -82,20 +82,9 @@ struct ContentView: View {
         .toolbarBackground(.visible, for: .tabBar)
         .preferredColorScheme(.dark)
         .task {
-            runnerViewModel.configure(modelContext: modelContext, scope: dataScope.scope)
-            // The Free Workout rest is not any screen's: it follows every
-            // scope generation from the authority itself, so it ends — entry,
-            // notification, token — with no workout screen, card or History
-            // list on hand, and even for an A → B → A SwiftUI never shows (#273).
-            // A rest saved by the previous launch comes back here, once the
-            // scope is known, and only for a workout that can still hold it.
-            RestTimerStore.shared.observe(dataScope.authority) { [modelContext] sessionId, ownerAccountID in
-                FreeWorkoutRecovery.canHoldRest(sessionId: sessionId, ownerAccountID: ownerAccountID, in: modelContext)
-            }
-            // Mirrors the rest shown (the Runner's first) onto a Live Activity.
-            // Reads the two timers only; nothing waits on it.
-            RestLiveActivityCoordinator.shared.start(runner: runnerViewModel, freeWorkout: .shared,
-                                                     scope: dataScope.authority)
+            // Shared with a Live Activity button that may have started this
+            // process first (#281): wired once, whichever comes first.
+            AppRuntime.shared.wire()
             PulseCueUITestFixtureSeeder.seedIfNeeded(modelContext: modelContext)
             SampleDataSeeder.seedIfNeeded(modelContext: modelContext)
             // `configure` may recover a session persisted from a previous
@@ -112,7 +101,7 @@ struct ContentView: View {
             // session is discarded; a network failure keeps it and leaves the
             // account state unknown rather than signing the user out for
             // being offline. Neither outcome affects local features.
-            await serverAccount.restore()
+            await AppRuntime.shared.restoreAccount().value
         }
         // Keep the cover's presentation in lock-step with the authoritative
         // workout state: a workout becoming active presents it; a finished one
