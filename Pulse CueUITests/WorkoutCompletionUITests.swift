@@ -397,6 +397,124 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         XCTAssertFalse(rest.waitForExistence(timeout: 2))
     }
 
+    // MARK: Swipe to resize — one responsibility per test, so a failure
+    // says which one broke. Each discards its workout so the next starts clean.
+
+    /// Opens the bench workout with a running rest, compact.
+    private func openRestingWorkout() -> XCUIApplication {
+        let app = openBenchWorkout()
+        addTeardownBlock { [weak self] in self?.discardFreeWorkout(app, asserting: false) }
+        app.buttons["セット1を完了"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["freeWorkout.restTime"].waitForExistence(timeout: 5))
+        return app
+    }
+
+    /// A slow vertical-or-sideways drag from `element`'s normalized point.
+    private func drag(_ element: XCUIElement, at point: CGVector, dx: CGFloat = 0, dy: CGFloat = 0) {
+        let from = element.coordinate(withNormalizedOffset: point)
+        from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: dx, dy: dy)),
+                   withVelocity: .slow, thenHoldForDuration: 0.1)
+    }
+
+    private func restBar(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["freeWorkout.restBar"].firstMatch
+    }
+
+    /// The ring, clear of −15 / +15 / 終了.
+    private let ring = CGVector(dx: 0.1, dy: 0.3)
+
+    @MainActor
+    func testSwipeUpExpandsAndSwipeDownCollapsesTheRest() throws {
+        let app = openRestingWorkout()
+        let collapse = app.buttons["タイマーを小さく表示"]
+        for round in 1...2 {
+            drag(restBar(app), at: ring, dy: -160)
+            XCTAssertTrue(collapse.waitForExistence(timeout: 3), "swipe up did not expand (round \(round))")
+            drag(restBar(app), at: CGVector(dx: 0.5, dy: 0.05), dy: 240)
+            XCTAssertFalse(collapse.waitForExistence(timeout: 2), "swipe down did not collapse (round \(round))")
+            XCTAssertTrue(app.descendants(matching: .any)["freeWorkout.restTime"].exists, "resizing ended the rest")
+        }
+        // The buttons still open and close it.
+        app.descendants(matching: .any)["freeWorkout.restTime"].tap()
+        XCTAssertTrue(collapse.waitForExistence(timeout: 3), "the tap no longer expands")
+        XCTAssertTrue(app.descendants(matching: .any)["freeWorkout.restBar"].exists)
+        snapshot(app, "freeWorkout-expandedWithHandle")
+        collapse.tap()
+        XCTAssertFalse(collapse.waitForExistence(timeout: 2), "the chevron no longer collapses")
+    }
+
+    /// A short drag on the ring is neither a tap nor a resize; nor is a
+    /// sideways one, either way round.
+    @MainActor
+    func testShortAndSidewaysDragsChangeNothing() throws {
+        let app = openRestingWorkout()
+        let collapse = app.buttons["タイマーを小さく表示"]
+        drag(restBar(app), at: ring, dy: -25)
+        XCTAssertFalse(collapse.waitForExistence(timeout: 1.5), "a short drag on the ring expanded the timer")
+        drag(restBar(app), at: ring, dx: 120, dy: -50)
+        XCTAssertFalse(collapse.waitForExistence(timeout: 1.5), "a sideways drag expanded the timer")
+
+        app.descendants(matching: .any)["freeWorkout.restTime"].tap()
+        XCTAssertTrue(collapse.waitForExistence(timeout: 3))
+        drag(restBar(app), at: CGVector(dx: 0.5, dy: 0.05), dy: 40)
+        XCTAssertTrue(collapse.waitForExistence(timeout: 1.5), "a short drag collapsed the timer")
+        drag(restBar(app), at: CGVector(dx: 0.5, dy: 0.05), dx: -150, dy: 90)
+        XCTAssertTrue(collapse.waitForExistence(timeout: 1.5), "a sideways drag collapsed the timer")
+        XCTAssertEqual(element(app, labelBeginsWith: "この休憩").label, "この休憩 02:00", "a drag changed the rest")
+    }
+
+    /// A drag that starts on −15 / +15 / 終了 is not a press of it.
+    @MainActor
+    func testDragsStartingOnTheButtonsDoNotPressThem() throws {
+        let app = openRestingWorkout()
+        let rest = app.descendants(matching: .any)["freeWorkout.restTime"]
+        let center = CGVector(dx: 0.5, dy: 0.5)
+        // Compact: off the end of the bar's own drags (short, or sideways).
+        drag(app.buttons["休憩を終了"], at: center, dy: -25)
+        drag(app.buttons["休憩を終了"], at: center, dx: -60)
+        XCTAssertTrue(rest.exists, "a drag from 終了 ended the rest")
+
+        rest.tap()
+        let collapse = app.buttons["タイマーを小さく表示"]
+        XCTAssertTrue(collapse.waitForExistence(timeout: 3))
+        drag(app.buttons["休憩を15秒短縮"], at: center, dy: -30)
+        drag(app.buttons["休憩を15秒延長"], at: center, dy: 30)
+        drag(app.buttons["休憩を15秒延長"], at: center, dx: 60)
+        drag(app.buttons["休憩を終了"], at: center, dy: -30)
+        XCTAssertTrue(rest.exists, "a drag from 終了 ended the rest")
+        XCTAssertTrue(collapse.exists, "a short drag from a button collapsed the timer")
+        XCTAssertEqual(element(app, labelBeginsWith: "この休憩").label, "この休憩 02:00",
+                       "a drag from −15 / +15 changed the rest")
+    }
+
+    /// After resizing, ±15 still move this rest by exactly 15 s each (the
+    /// summary is the deadline's offset, so time passing does not blur it),
+    /// and 終了 still ends it.
+    @MainActor
+    func testTheRestAdjustsNormallyAfterResizing() throws {
+        let app = openRestingWorkout()
+        let collapse = app.buttons["タイマーを小さく表示"]
+        drag(restBar(app), at: ring, dy: -160)
+        XCTAssertTrue(collapse.waitForExistence(timeout: 3))
+        drag(restBar(app), at: CGVector(dx: 0.5, dy: 0.05), dy: 240)
+        XCTAssertFalse(collapse.waitForExistence(timeout: 2))
+        drag(restBar(app), at: ring, dy: -160)
+        XCTAssertTrue(collapse.waitForExistence(timeout: 3))
+
+        func summary(_ text: String) -> Bool {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", text)).firstMatch
+                .waitForExistence(timeout: 3)
+        }
+        app.buttons["休憩を15秒延長"].tap()
+        XCTAssertTrue(summary("この休憩 02:00（+15秒）"), "+15 did not add 15 s")
+        app.buttons["休憩を15秒短縮"].tap()
+        app.buttons["休憩を15秒短縮"].tap()
+        XCTAssertTrue(summary("この休憩 02:00（−15秒）"), "−15 did not take 15 s off")
+        app.buttons["休憩を終了"].tap()
+        XCTAssertFalse(app.descendants(matching: .any)["freeWorkout.restTime"].waitForExistence(timeout: 2),
+                       "終了 after resizing did not end the rest")
+    }
+
     /// A real process exit and relaunch (terminate, not uninstall: the
     /// store and the rest snapshot stay). The quick-plan fixture keeps the
     /// persistent store, unlike the completion fixture, so the workout is
