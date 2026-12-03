@@ -203,8 +203,8 @@ struct FreeWorkoutView: View {
     @State private var showFinish = false
     @State private var showUnsavedDuration = false
     @State private var isReordering = false
-    @State private var weightEntry: FreeWorkoutViewModel.RowKey?
-    @State private var repsEntry: FreeWorkoutViewModel.RowKey?
+    @State private var weightEntry: FreeWorkoutViewModel.RowRef?
+    @State private var repsEntry: FreeWorkoutViewModel.RowRef?
     @State private var entryText = ""
 
     var body: some View {
@@ -498,7 +498,7 @@ struct FreeWorkoutView: View {
                                 .font(.body.monospacedDigit())
                         }
                         if model.acceptsRepsInReserve(row.key) {
-                            SetRIRPicker(value: row.repsInReserve) { model.setRepsInReserve($0, for: row.key) }
+                            SetRIRPicker(value: row.repsInReserve) { model.setRepsInReserve($0, for: row.ref) }
                         }
                     }
                     Spacer(minLength: 4)
@@ -516,20 +516,20 @@ struct FreeWorkoutView: View {
         .contentShape(Rectangle())
         .onTapGesture { model.select(row.key) }
         .contextMenu {
-            Button("スキップ") { model.skip(row.key) }
-            Button("セットを削除", role: .destructive) { model.removeSet(row.key) }
+            Button("スキップ") { model.skip(row.ref) }
+            Button("セットを削除", role: .destructive) { model.removeSet(row.ref) }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(rowLabel(row, card: card))
         .accessibilityAction(named: "編集") { model.select(row.key) }
-        .accessibilityAction(named: "スキップ") { model.skip(row.key) }
-        .accessibilityAction(named: "セットを削除") { model.removeSet(row.key) }
+        .accessibilityAction(named: "スキップ") { model.skip(row.ref) }
+        .accessibilityAction(named: "セットを削除") { model.removeSet(row.ref) }
         .accessibilityActions {
             // The row reads as one element, so the picker inside it is
             // reached through these actions instead.
             if model.acceptsRepsInReserve(row.key) {
                 ForEach(SetRIRPicker.options, id: \.self) { value in
-                    Button(SetRIRPicker.spokenText(value)) { model.setRepsInReserve(value, for: row.key) }
+                    Button(SetRIRPicker.spokenText(value)) { model.setRepsInReserve(value, for: row.ref) }
                 }
             }
             if model.acceptsSetType(row.key) {
@@ -598,7 +598,7 @@ struct FreeWorkoutView: View {
             if row.state == .done || row.durationIssue(tracksReps: card.tracksReps) != nil {
                 if model.selected != row.key { model.select(row.key) }
             } else {
-                model.complete(row.key)
+                model.complete(row.ref)
             }
         } label: {
             Image(systemName: icon(for: row.state))
@@ -631,7 +631,7 @@ struct FreeWorkoutView: View {
             }
             if card.tracksReps {
                 if model.acceptsRepsInReserve(row.key) {
-                    SetRIRPicker(value: row.repsInReserve) { model.setRepsInReserve($0, for: row.key) }
+                    SetRIRPicker(value: row.repsInReserve) { model.setRepsInReserve($0, for: row.ref) }
                         .frame(width: SetRIRPicker.width)
                 } else {
                     Color.clear.frame(width: SetRIRPicker.width, height: 1)
@@ -670,29 +670,29 @@ struct FreeWorkoutView: View {
             if card.acceptsWeight {
                 stepper(
                     value: row.weightKg.map { "\(SetWeight.number($0)) kg" } ?? "重量なし",
-                    minus: ("−2.5", "2.5キログラム減らす", { model.adjustWeight(by: -2.5, for: row.key) }),
-                    plus: ("+2.5", "2.5キログラム増やす", { model.adjustWeight(by: 2.5, for: row.key) }),
+                    minus: ("−2.5", "2.5キログラム減らす", { model.adjustWeight(by: -2.5, for: row.ref) }),
+                    plus: ("+2.5", "2.5キログラム増やす", { model.adjustWeight(by: 2.5, for: row.ref) }),
                     valueLabel: "重量 \(row.weightKg.map(SetWeight.number) ?? "未入力")キログラム",
                     onTapValue: {
                         entryText = row.weightKg.map(SetWeight.number) ?? ""
-                        weightEntry = row.key
+                        weightEntry = row.ref
                     }
                 )
             }
             if card.tracksReps {
                 stepper(
                     value: "\(row.reps) 回",
-                    minus: ("−1", "1回減らす", { model.adjustReps(by: -1, for: row.key) }),
-                    plus: ("+1", "1回増やす", { model.adjustReps(by: 1, for: row.key) }),
+                    minus: ("−1", "1回減らす", { model.adjustReps(by: -1, for: row.ref) }),
+                    plus: ("+1", "1回増やす", { model.adjustReps(by: 1, for: row.ref) }),
                     valueLabel: "回数 \(row.reps)回",
                     onTapValue: {
                         entryText = "\(row.reps)"
-                        repsEntry = row.key
+                        repsEntry = row.ref
                     }
                 )
             }
             if !card.tracksReps {
-                SetDurationEditor(entry: row.duration) { model.setDuration($0, for: row.key) }
+                SetDurationEditor(entry: row.duration) { model.setDuration($0, for: row.ref) }
             }
             let actions = stacks
                 ? AnyLayout(VStackLayout(spacing: 8))
@@ -700,7 +700,7 @@ struct FreeWorkoutView: View {
             actions {
                 if row.state != .done {
                     Button {
-                        model.complete(row.key)
+                        model.complete(row.ref)
                     } label: {
                         Label("完了", systemImage: "checkmark")
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -712,14 +712,14 @@ struct FreeWorkoutView: View {
                 }
                 if row.state == .draft {
                     Button {
-                        model.skip(row.key)
+                        model.skip(row.ref)
                     } label: {
                         Text("スキップ").frame(maxWidth: stacks ? .infinity : nil, minHeight: 44)
                     }
                     .buttonStyle(.bordered)
                 }
                 Button(role: .destructive) {
-                    model.removeSet(row.key)
+                    model.removeSet(row.ref)
                 } label: {
                     Group {
                         if stacks { Label("セットを削除", systemImage: "trash") } else { Image(systemName: "trash") }
@@ -810,7 +810,7 @@ struct FreeWorkoutView: View {
         return parts.joined(separator: "、")
     }
 
-    private func entryBinding(_ key: Binding<FreeWorkoutViewModel.RowKey?>) -> Binding<Bool> {
+    private func entryBinding(_ key: Binding<FreeWorkoutViewModel.RowRef?>) -> Binding<Bool> {
         Binding(get: { key.wrappedValue != nil }, set: { if !$0 { key.wrappedValue = nil } })
     }
 }

@@ -1283,6 +1283,16 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         case result(UUID)
     }
 
+    /// A row as an action saw it when it was rendered: which row (`identity`)
+    /// and where it was (`key`). Every row action takes one and does nothing
+    /// unless that same row is still at that key (#269) — a removed row, the
+    /// row that moved into its place, a new row added there, or an open row
+    /// since logged (its identity is then its result's) are all refused.
+    struct RowRef: Hashable {
+        let identity: RowIdentity
+        let key: RowKey
+    }
+
     struct SetRow: Identifiable, Equatable {
         enum State: Equatable { case draft, done, skipped }
         let key: RowKey
@@ -1290,6 +1300,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         var number: Int { key.setIndex + 1 }
         let state: State
         var identity: RowIdentity
+        var ref: RowRef { RowRef(identity: identity, key: key) }
         /// The kind it was logged as, or will be. Timed rows are working.
         var setType: WorkoutSetType = .working
         /// "W" or its number among the working sets (`SetTypeNumbering`).
@@ -1409,8 +1420,9 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         saveAndRebuild(select: RowKey(stepId: stepId, setIndex: step.sets - 1))
     }
 
-    func removeSet(_ key: RowKey) {
-        guard let step = step(key.stepId), session.removeSet(at: key.setIndex, from: step) else { return }
+    func removeSet(_ ref: RowRef) {
+        let key = ref.key
+        guard current(ref) != nil, let step = step(key.stepId), session.removeSet(at: key.setIndex, from: step) else { return }
         // Later rows shifted down one; so do their drafts.
         var shifted: [RowKey: Draft] = [:]
         for (rowKey, draft) in drafts {
@@ -1429,34 +1441,34 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         selected = selected == key ? nil : key
     }
 
-    func adjustWeight(by delta: Double, for key: RowKey) {
-        let current = row(key)?.weightKg ?? 0
-        setWeight(current + delta, for: key)
+    func adjustWeight(by delta: Double, for ref: RowRef) {
+        guard let row = current(ref) else { return }
+        setWeight((row.weightKg ?? 0) + delta, for: ref)
     }
 
     /// Invalid values (negative, over the maximum) are ignored; nil clears.
-    func setWeight(_ kg: Double?, for key: RowKey) {
-        guard let row = row(key) else { return }
+    func setWeight(_ kg: Double?, for ref: RowRef) {
+        guard let row = current(ref) else { return }
         if let kg, SetWeight.validated(kg) == nil { return }
         let value = kg.flatMap(SetWeight.validated)
-        edit(key, row: row) { $0.weightKg = value; $0.weightEdited = true }
+        edit(ref.key, row: row) { $0.weightKg = value; $0.weightEdited = true }
     }
 
-    func adjustReps(by delta: Int, for key: RowKey) {
-        guard let row = row(key) else { return }
-        setReps(row.reps + delta, for: key)
+    func adjustReps(by delta: Int, for ref: RowRef) {
+        guard let row = current(ref) else { return }
+        setReps(row.reps + delta, for: ref)
     }
 
-    func setReps(_ reps: Int, for key: RowKey) {
-        guard let row = row(key) else { return }
-        edit(key, row: row) { $0.reps = max(0, reps); $0.repsEdited = true }
+    func setReps(_ reps: Int, for ref: RowRef) {
+        guard let row = current(ref) else { return }
+        edit(ref.key, row: row) { $0.reps = max(0, reps); $0.repsEdited = true }
     }
 
     /// Kept as typed — an invalid value shows its reason on the row and the
     /// set cannot be completed until it is fixed.
-    func setDuration(_ entry: DurationEntry, for key: RowKey) {
-        guard let row = row(key), let step = step(key.stepId), !tracksReps(step) else { return }
-        edit(key, row: row) { $0.duration = entry }
+    func setDuration(_ entry: DurationEntry, for ref: RowRef) {
+        guard let row = current(ref), let step = step(ref.key.stepId), !tracksReps(step) else { return }
+        edit(ref.key, row: row) { $0.duration = entry }
     }
 
     /// A logged row is re-recorded at once — the writer overwrites in place,
@@ -1494,8 +1506,9 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         }
     }
 
-    func complete(_ key: RowKey) {
-        guard let step = step(key.stepId), let row = row(key) else { return }
+    func complete(_ ref: RowRef) {
+        let key = ref.key
+        guard let step = step(key.stepId), let row = current(ref) else { return }
         // A set completed for the first time starts a rest; re-recording a
         // done set does not. Read before writing, since the write makes it done.
         let firstCompletion = row.state != .done
@@ -1526,8 +1539,9 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     /// Sets or clears (`nil`) the reps in reserve of done row `key`. Written
     /// at once through the domain, which keeps every other value; a refused
     /// write leaves the row showing what is stored.
-    func setRepsInReserve(_ value: Int?, for key: RowKey) {
-        guard acceptsRepsInReserve(key), let step = step(key.stepId),
+    func setRepsInReserve(_ value: Int?, for ref: RowRef) {
+        let key = ref.key
+        guard current(ref) != nil, acceptsRepsInReserve(key), let step = step(key.stepId),
               session.recordRepsInReserve(value, at: key.setIndex, of: step) != nil else { return }
         try? context.save()
         rebuild()
@@ -1574,9 +1588,10 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         return drafts[row.key]?.setType ?? .working
     }
 
-    func skip(_ key: RowKey) {
-        guard let step = step(key.stepId),
-              session.skipSet(at: key.setIndex, of: step, setType: row(key).flatMap { loggedSetType($0, step: step) }) != nil
+    func skip(_ ref: RowRef) {
+        let key = ref.key
+        guard let row = current(ref), let step = step(key.stepId),
+              session.skipSet(at: key.setIndex, of: step, setType: loggedSetType(row, step: step)) != nil
         else { return }
         drafts[key] = nil
         saveAndRebuild(select: nextOpenRow(after: key))
@@ -1652,6 +1667,13 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
 
     func row(_ key: RowKey) -> SetRow? {
         cards.first { $0.id == key.stepId }?.rows.first { $0.key == key }
+    }
+
+    /// The row `ref` was made for, if it is still that row at that key.
+    /// Never another row in its place.
+    private func current(_ ref: RowRef) -> SetRow? {
+        guard let row = row(ref.key), row.identity == ref.identity else { return nil }
+        return row
     }
 
     private func rebuild() {
