@@ -79,6 +79,11 @@ struct TodayTrainingCard: View {
     /// Start or resume. Owned by `TodayView`; this view never touches the
     /// Runner or creates a Session.
     let onPrimaryAction: () -> Void
+    /// Starts a Free Workout. When set, the card offers it beside the
+    /// routine start as an equal choice; `TodayView` passes it only while
+    /// nothing is in progress, so a resume always wins.
+    var onStartFreeWorkout: (() -> Void)? = nil
+    var isFreeWorkoutBusy = false
 
     @State private var showsPlanOptions = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -90,6 +95,95 @@ struct TodayTrainingCard: View {
 
             statusLine
 
+            if let onStartFreeWorkout, !summary.isRunning {
+                startChoices(onStartFreeWorkout)
+            } else {
+                primaryButton
+            }
+
+            // With nothing to start, the primary CTA *is* the create action,
+            // so the secondary row would repeat it under the same name and
+            // send the user somewhere else. One label, one destination.
+            if Self.showsPlanDisclosure(for: summary, expanded: showsPlanOptions) {
+                planOptions
+            }
+        }
+        .padding(16)
+        .pulseCard()
+        .accessibilityElement(children: .contain)
+    }
+
+    /// 「トレーニングを開始」: the routine start and Free Workout as two
+    /// equal tiles — same size, type, color and tap area. Side by side when
+    /// they fit, stacked otherwise (large text).
+    private func startChoices(_ startFree: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("トレーニングを開始")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+            let routine = startTile(
+                title: summary.hasRoutines ? "ワークアウト" : "メニューを作る",
+                caption: summary.hasRoutines ? "ルーティンから開始" : "ルーティンを用意",
+                systemImage: "list.bullet.rectangle",
+                accessibilityLabel: primaryAccessibilityLabel,
+                action: primaryAction
+            )
+            let free = startTile(
+                title: "フリーワークアウト",
+                caption: "自由に種目を追加",
+                systemImage: "square.and.pencil",
+                accessibilityLabel: "フリーワークアウトを開始",
+                action: startFree
+            )
+            .disabled(isFreeWorkoutBusy)
+            if isAccessibilitySize {
+                VStack(spacing: 10) { routine; free }
+            } else {
+                // Equal heights: the taller tile sets both.
+                HStack(spacing: 10) { routine; free }
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func startTile(
+        title: String,
+        caption: String,
+        systemImage: String,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 17, weight: .bold))
+                Text(title)
+                    .font(.headline)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(caption)
+                    .font(.caption)
+                    .opacity(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(.white)
+            .padding(14)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(AppTheme.accentFilled)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var primaryButton: some View {
             Button(action: primaryAction) {
                 HStack(spacing: 10) {
                     if !isAccessibilitySize {
@@ -120,17 +214,6 @@ struct TodayTrainingCard: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(primaryAccessibilityLabel)
-
-            // With nothing to start, the primary CTA *is* the create action,
-            // so the secondary row would repeat it under the same name and
-            // send the user somewhere else. One label, one destination.
-            if Self.showsPlanDisclosure(for: summary, expanded: showsPlanOptions) {
-                planOptions
-            }
-        }
-        .padding(16)
-        .pulseCard()
-        .accessibilityElement(children: .contain)
     }
 
     /// True from the first accessibility size upward.

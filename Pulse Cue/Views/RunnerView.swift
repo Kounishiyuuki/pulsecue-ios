@@ -467,13 +467,13 @@ struct RunnerView: View {
     }
 
     private var shortenRestButton: some View {
-        adjustmentButton(label: "休憩を15秒短縮", systemImage: "minus") {
+        restAdjustmentButton(label: "休憩を15秒短縮", title: "−15秒") {
             runnerViewModel.shortenRest()
         }
     }
 
     private var extendRestButton: some View {
-        adjustmentButton(label: "休憩を15秒延長", systemImage: "plus") {
+        restAdjustmentButton(label: "休憩を15秒延長", title: "+15秒") {
             runnerViewModel.handle(action: .extend)
         }
     }
@@ -494,6 +494,23 @@ struct RunnerView: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .accessibilityLabel(label)
+    }
+
+    /// ±15秒 for the rest, with the amount written on the button.
+    private func restAdjustmentButton(label: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 12)
+                .frame(minWidth: 64, minHeight: 52)
+                .foregroundStyle(AppTheme.accent)
+                .background(Capsule().fill(Color.white.opacity(0.055)))
+                .overlay(Capsule().strokeBorder(AppTheme.separator.opacity(0.45), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 

@@ -54,12 +54,20 @@ struct FreeWorkoutEntryCard: View {
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
     @ObservedObject var launcher: FreeWorkoutLauncher
+    /// False where another control offers the start (Home's start tiles).
+    var showsStartButton = true
     @State private var pendingDiscard: FreeWorkoutRecovery.Candidate?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if launcher.candidates.isEmpty {
-                startButton
+                if showsStartButton {
+                    startButton
+                } else {
+                    // Keeps the card in the tree: it hosts the workout's
+                    // screen and configures the launcher.
+                    Color.clear.frame(height: 0).accessibilityHidden(true)
+                }
             } else {
                 ForEach(launcher.candidates) { candidate in
                     activeCard(candidate)
@@ -1095,8 +1103,8 @@ struct FreeWorkoutRestBar: View {
             .accessibilityIdentifier("freeWorkout.restTime")
             if !stacks { Spacer(minLength: 4) }
             HStack(spacing: 8) {
-                button("−15", label: "休憩を15秒短縮") { onAdjust(-15, rest.token) }
-                button("+15", label: "休憩を15秒延長") { onAdjust(15, rest.token) }
+                button("−15秒", label: "休憩を15秒短縮") { onAdjust(-15, rest.token) }
+                button("+15秒", label: "休憩を15秒延長") { onAdjust(15, rest.token) }
                 button("終了", label: "休憩を終了") { onFinish(rest.token) }
             }
         }
@@ -1152,8 +1160,8 @@ struct FreeWorkoutRestBar: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             HStack(spacing: 12) {
-                button("−15", label: "休憩を15秒短縮") { onAdjust(-15, rest.token) }
-                button("+15", label: "休憩を15秒延長") { onAdjust(15, rest.token) }
+                button("−15秒", label: "休憩を15秒短縮") { onAdjust(-15, rest.token) }
+                button("+15秒", label: "休憩を15秒延長") { onAdjust(15, rest.token) }
                 button("終了", label: "休憩を終了") { onFinish(rest.token) }
             }
         }
@@ -1180,6 +1188,9 @@ struct FreeWorkoutRestBar: View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 10)
                 .frame(minWidth: 52, minHeight: 44)
                 .foregroundStyle(AppTheme.iceLight)
                 .background(Capsule().fill(Color.white.opacity(0.06)))

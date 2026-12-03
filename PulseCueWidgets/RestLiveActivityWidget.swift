@@ -73,7 +73,7 @@ struct RestLiveActivityWidget: Widget {
     }
 }
 
-/// −15, +15 and 終了. 終了 stands apart, with its word, so it is not hit
+/// −15秒, +15秒 and 終了. 終了 stands apart, with its word, so it is not hit
 /// for an adjustment.
 private struct RestControls: View {
     let target: RestActivityTarget
@@ -81,12 +81,12 @@ private struct RestControls: View {
     var body: some View {
         HStack(spacing: 8) {
             Button(intent: AdjustRestIntent(target: target, seconds: -RestActivityCommand.adjustmentSeconds)) {
-                Text(verbatim: "−15")
+                Text(verbatim: "−15秒")
                     .frame(minWidth: 52, minHeight: 34)
             }
             .accessibilityLabel(Text("休憩を15秒短縮"))
             Button(intent: AdjustRestIntent(target: target, seconds: RestActivityCommand.adjustmentSeconds)) {
-                Text(verbatim: "+15")
+                Text(verbatim: "+15秒")
                     .frame(minWidth: 52, minHeight: 34)
             }
             .accessibilityLabel(Text("休憩を15秒延長"))
@@ -149,6 +149,10 @@ private struct RestRing: View {
                 }
                 .progressViewStyle(.circular)
                 .tint(RestPalette.ice)
+                // The system ring shrinks back counterclockwise. Mirrored, the
+                // used part grows clockwise from twelve instead, like the
+                // app's clock. Only the ring: it carries no text.
+                .scaleEffect(x: -1, y: 1)
             }
         }
         .accessibilityHidden(true)

@@ -218,6 +218,8 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
   - minimal：小さな円形 progress
   - expanded：円形時計、残り時間、休憩中と種目名、−15 / +15 / 終了
 - 終了ボタンは右端に離して置き、文字付きで調整ボタンと区別する。
+- 調整ボタンは「−15秒」「+15秒」と単位まで表示する（アプリ内の Runner / Free Workout も同じ）。VoiceOver は「休憩を15秒短縮」「休憩を15秒延長」。
+- リングの向き: 12時を起点に、消化済みの部分が時計回りに広がる（残りの青い弧は12時で終わる）。システムの `ProgressView(timerInterval:countsDown:)` は終端が反時計回りに戻るため、リングだけを `scaleEffect(x: -1)` で左右反転している。テキストやボタンは反転しない。毎秒の update はしない。アプリ内の `RestTimerDial` は `trim(from: 1 - fraction, to: 1)` で同じ向き。
 - ボタンは休憩中だけ表示する。`isEnded`（アプリが自然終了を反映済み）と `isStale`（deadline を過ぎたが、アプリがまだ反映していない）のどちらでも隠す。
 - 0:00 のとき:
   - `isEnded`: 空のリング、「0:00」、「休憩終了」
@@ -242,6 +244,20 @@ ContentState(startedAt: Date, deadline: Date, exerciseTitle: String, isEnded: Bo
 - 初回だけ Lock Screen に「ライブアクティビティの許可を継続しますか?」が重なり、そのときの +15 は反映を確認できなかった。許可後は上記のとおり。
 - 区別: ここで確かめたのは「simctl / XCTest による process 終了」だけ。App Switcher からの force quit、メモリ負荷による OS の終了、端末の再起動は Simulator では確認していない。実機の force quit とは等価として扱わない。
 - 未確認: Runner の最後の休憩を終了したときの Session 完了（unit test でのみ確認）、offline / Keychain 不可の状態での cold start。
+
+## 休憩終了の音・通知（実機 QA の調査結果）
+
+- OS の休憩終了通知は「設定 → 休憩終了の通知」が ON で、通知が許可されている場合だけ予約される。`settings.notificationsEnabled` の初期値は OFF（新規 install では未設定 = OFF）。
+- 2026-12-03 の実機（新規 install）の UserDefaults を読むと `settings.notificationsEnabled` は未設定だった。background で通知が来なかったのはこのため（実装の不具合ではない）。
+- アプリ内の音・触覚（`settings.soundEnabled` / `hapticsEnabled`、初期値 ON）は、アプリが deadline をまたいで foreground にいた場合だけ一度鳴る。background で迎えた終了は通知の役目。
+- 音は `AudioServicesPlaySystemSound(1104)`（短いクリック音）で、消音モードでは鳴らない。触覚は `UINotificationFeedbackGenerator`。
+- 自然終了では予約済み通知を取り消さない（#283）。手動終了と −15 で 0 になった場合は取り消す。外部操作（cold start を含む）で deadline が変わると、通知が ON なら再予約する。
+
+実機での確認手順:
+1. アプリの「設定」で休憩終了の通知を ON にし、許可ダイアログで許可する。
+2. iOS の 設定 → 通知 → PulseCue で「通知を許可」がオン、ロック画面とバナーが有効なことを確認する。
+3. 集中モードがオフ（または PulseCue を許可）で、消音スイッチがオフであることを確認する。
+4. 休憩を開始してホームに戻り、自然終了まで待つ → 通知が届く。foreground のまま待つ → 音と触覚が一度。
 
 ## 実機 QA 手順（未実施）
 
