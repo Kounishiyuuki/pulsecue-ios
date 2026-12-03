@@ -215,11 +215,14 @@ struct TodayView: View {
 
                     TodayTrainingCard(
                         summary: trainingSummary,
-                        onPrimaryAction: workoutAction
+                        onPrimaryAction: workoutAction,
+                        onStartFreeWorkout: offersFreeWorkoutTile ? { freeWorkout.start() } : nil,
+                        isFreeWorkoutBusy: freeWorkout.isBusy
                     )
 
-                    // Start, or resume / discard one left in progress.
-                    FreeWorkoutEntryCard(launcher: freeWorkout)
+                    // Resume / discard one left in progress; its own start
+                    // button only while the card above does not offer it.
+                    FreeWorkoutEntryCard(launcher: freeWorkout, showsStartButton: !offersFreeWorkoutTile)
 
                     TodayNutritionCard(
                         summary: nutritionSummary,
@@ -436,6 +439,13 @@ struct TodayView: View {
         pendingNextField = nil
         visitedInSequence.insert(next)
         activeField = next
+    }
+
+    /// Both starts sit side by side only while nothing is in progress: a
+    /// running Runner shows 続ける, a Free Workout left open shows its resume
+    /// card, as before.
+    private var offersFreeWorkoutTile: Bool {
+        !trainingSummary.isRunning && freeWorkout.candidates.isEmpty
     }
 
     private func workoutAction() {

@@ -176,7 +176,9 @@ struct RestTimerDial: View {
                 .stroke(Color.white.opacity(0.08), lineWidth: ringWidth)
                 .padding(ringInset)
             Circle()
-                .trim(from: 0, to: clamped)
+                // The used part grows clockwise from twelve; the arc left
+                // ends at twelve, as on the Live Activity.
+                .trim(from: 1 - clamped, to: 1)
                 // One color: a gradient along the arc leaves a hard seam at
                 // twelve o'clock when the arc is nearly full.
                 .stroke(AppTheme.restIce, style: StrokeStyle(lineWidth: ringWidth, lineCap: .round))

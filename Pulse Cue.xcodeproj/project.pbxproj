@@ -13,6 +13,9 @@
 		LA0000000000000000000014 /* RestActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000005 /* RestActivityAttributes.swift */; };
 		LA0000000000000000000015 /* RestLiveActivityCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000006 /* RestLiveActivityCoordinator.swift */; };
 		LA0000000000000000000016 /* RestLiveActivityCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000007 /* RestLiveActivityCoordinatorTests.swift */; };
+		LA0000000000000000000018 /* RestActivityIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000008 /* RestActivityIntents.swift */; };
+		LA0000000000000000000019 /* RestActivityIntents.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000008 /* RestActivityIntents.swift */; };
+		LA000000000000000000001A /* RestActivityIntentHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000009 /* RestActivityIntentHandler.swift */; };
 		LA0000000000000000000017 /* PulseCueWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000001 /* PulseCueWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AAB10C000000000000002015 /* ProviderAuthorizationBridges.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB10C000000000000002014 /* ProviderAuthorizationBridges.swift */; };
 		AAB10C000000000000002013 /* ProviderSignInCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB10C000000000000002012 /* ProviderSignInCoordinator.swift */; };
@@ -420,6 +423,8 @@
 		LA0000000000000000000004 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		LA0000000000000000000005 /* RestActivityAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestActivityAttributes.swift; sourceTree = "<group>"; };
 		LA0000000000000000000006 /* RestLiveActivityCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestLiveActivityCoordinator.swift; sourceTree = "<group>"; };
+		LA0000000000000000000008 /* RestActivityIntents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestActivityIntents.swift; sourceTree = "<group>"; };
+		LA0000000000000000000009 /* RestActivityIntentHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestActivityIntentHandler.swift; sourceTree = "<group>"; };
 		LA0000000000000000000007 /* RestLiveActivityCoordinatorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestLiveActivityCoordinatorTests.swift; sourceTree = "<group>"; };
 		AAB10C000000000000002014 /* ProviderAuthorizationBridges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderAuthorizationBridges.swift; sourceTree = "<group>"; };
 		AAB10C000000000000002012 /* ProviderSignInCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderSignInCoordinator.swift; sourceTree = "<group>"; };
@@ -824,6 +829,7 @@
 			children = (
 				LA0000000000000000000002 /* PulseCueWidgetsBundle.swift */,
 				LA0000000000000000000003 /* RestLiveActivityWidget.swift */,
+				LA0000000000000000000009 /* RestActivityIntentHandler.swift */,
 				LA0000000000000000000004 /* Info.plist */,
 			);
 			path = PulseCueWidgets;
@@ -833,6 +839,7 @@
 			isa = PBXGroup;
 			children = (
 				LA0000000000000000000005 /* RestActivityAttributes.swift */,
+				LA0000000000000000000008 /* RestActivityIntents.swift */,
 			);
 			path = Shared;
 			sourceTree = "<group>";
@@ -1513,6 +1520,8 @@
 				LA0000000000000000000011 /* PulseCueWidgetsBundle.swift in Sources */,
 				LA0000000000000000000012 /* RestLiveActivityWidget.swift in Sources */,
 				LA0000000000000000000013 /* RestActivityAttributes.swift in Sources */,
+				LA0000000000000000000018 /* RestActivityIntents.swift in Sources */,
+				LA000000000000000000001A /* RestActivityIntentHandler.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1521,6 +1530,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				LA0000000000000000000014 /* RestActivityAttributes.swift in Sources */,
+				LA0000000000000000000019 /* RestActivityIntents.swift in Sources */,
 				LA0000000000000000000015 /* RestLiveActivityCoordinator.swift in Sources */,
 				AAB10C000000000000002015 /* ProviderAuthorizationBridges.swift in Sources */,
 				AAB10C000000000000002013 /* ProviderSignInCoordinator.swift in Sources */,

@@ -450,13 +450,12 @@ struct RunnerView: View {
     }
 
     private var restTimerDial: some View {
-        // The Runner's big clock. Its share is the time left over the step's
-        // rest — or over what is left, after +15 took it past that — so the
-        // arc is never more than full. Display only: the Runner's rest state
-        // machine and its once-a-second `remainingSeconds` are unchanged.
-        let total = max(runnerViewModel.currentStep?.restSeconds ?? 0, runnerViewModel.remainingSeconds, 1)
-        return RestTimerDial(
-            fraction: Double(runnerViewModel.remainingSeconds) / Double(total),
+        // The Runner's big clock. Its share is the time left over the rest as
+        // it now stands (start to the current deadline), as on the Live
+        // Activity. Display only: redrawn by the once-a-second
+        // `remainingSeconds`; the rest state machine is unchanged.
+        RestTimerDial(
+            fraction: runnerViewModel.restFractionRemaining,
             timeText: timerText,
             // Capped smaller at accessibility sizes so the whole clock fits
             // above the action bar; the time inside scales with the dial.
@@ -468,13 +467,13 @@ struct RunnerView: View {
     }
 
     private var shortenRestButton: some View {
-        adjustmentButton(label: "休憩を15秒短縮", systemImage: "minus") {
+        restAdjustmentButton(label: "休憩を15秒短縮", title: "−15秒") {
             runnerViewModel.shortenRest()
         }
     }
 
     private var extendRestButton: some View {
-        adjustmentButton(label: "休憩を15秒延長", systemImage: "plus") {
+        restAdjustmentButton(label: "休憩を15秒延長", title: "+15秒") {
             runnerViewModel.handle(action: .extend)
         }
     }
@@ -495,6 +494,23 @@ struct RunnerView: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .accessibilityLabel(label)
+    }
+
+    /// ±15秒 for the rest, with the amount written on the button.
+    private func restAdjustmentButton(label: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 12)
+                .frame(minWidth: 64, minHeight: 52)
+                .foregroundStyle(AppTheme.accent)
+                .background(Capsule().fill(Color.white.opacity(0.055)))
+                .overlay(Capsule().strokeBorder(AppTheme.separator.opacity(0.45), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 

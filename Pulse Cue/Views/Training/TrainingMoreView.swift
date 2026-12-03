@@ -54,12 +54,20 @@ struct FreeWorkoutEntryCard: View {
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
     @ObservedObject var launcher: FreeWorkoutLauncher
+    /// False where another control offers the start (Home's start tiles).
+    var showsStartButton = true
     @State private var pendingDiscard: FreeWorkoutRecovery.Candidate?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if launcher.candidates.isEmpty {
-                startButton
+                if showsStartButton {
+                    startButton
+                } else {
+                    // Keeps the card in the tree: it hosts the workout's
+                    // screen and configures the launcher.
+                    Color.clear.frame(height: 0).accessibilityHidden(true)
+                }
             } else {
                 ForEach(launcher.candidates) { candidate in
                     activeCard(candidate)
@@ -1046,6 +1054,13 @@ struct FreeWorkoutRestBar: View {
     let onFinish: (UUID) -> Void
 
     @State private var expanded = false
+    /// How far the finger has pulled the bar; display only, never the rest.
+    @State private var dragOffset: CGFloat = 0
+    /// Set once a touch has moved far enough to be a drag. Every button here
+    /// checks it, so a drag that began on one is never also a tap.
+    @State private var isDragging = false
+    @State private var lastDragEnd = Date.distantPast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -1061,19 +1076,74 @@ struct FreeWorkoutRestBar: View {
                         }
                     }
                 }
+                .offset(y: dragOffset)
+                // Simultaneous, so the buttons keep their own taps and
+                // accessibility; `tap(_:)` drops a tap that was really a drag.
+                .simultaneousGesture(resizeDrag)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         // A new rest opens compact again.
-        .onChange(of: store.rest?.token) { _, _ in expanded = false }
+        .onChange(of: store.rest?.token) { _, _ in
+            expanded = false
+            dragOffset = 0
+            isDragging = false
+        }
+    }
+
+    /// A button's action, skipped when its touch turned into a drag: the
+    /// drag's end and the button's release can arrive in either order.
+    private func tap(_ action: @escaping () -> Void) -> () -> Void {
+        {
+            guard !isDragging, Date().timeIntervalSince(lastDragEnd) > 0.3 else { return }
+            action()
+        }
+    }
+
+    private func setExpanded(_ value: Bool) {
+        withAnimation(reduceMotion ? nil : .snappy) {
+            expanded = value
+            dragOffset = 0
+        }
+    }
+
+    /// Down collapses the dial, up expands the bar; only the size changes.
+    /// Mostly-horizontal drags are ignored, and a short or slow one springs back.
+    private var resizeDrag: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                isDragging = true
+                let t = value.translation
+                guard !reduceMotion, abs(t.height) > abs(t.width) else {
+                    dragOffset = 0
+                    return
+                }
+                // Follow toward the allowed direction; resist the other way.
+                dragOffset = expanded
+                    ? (t.height > 0 ? t.height : t.height * 0.15)
+                    : (t.height < 0 ? t.height * 0.35 : t.height * 0.15)
+            }
+            .onEnded { value in
+                let t = value.translation
+                let predicted = value.predictedEndTranslation.height
+                isDragging = false
+                lastDragEnd = Date()
+                let vertical = abs(t.height) > abs(t.width)
+                // A flick counts only once the finger has really moved.
+                if vertical, expanded, t.height > 80 || (t.height > 24 && predicted > 180) {
+                    setExpanded(false)
+                } else if vertical, !expanded, t.height < -40 || (t.height < -24 && predicted < -120) {
+                    setExpanded(true)
+                } else {
+                    setExpanded(expanded)
+                }
+            }
     }
 
     private func content(rest: RestTimerStore.Rest, seconds: Int, fraction: Double) -> some View {
         let layout = stacks ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         return layout {
-            Button {
-                withAnimation(.snappy) { expanded = true }
-            } label: {
+            Button(action: tap { setExpanded(true) }) {
                 HStack(spacing: 10) {
                     RestTimerDial(fraction: fraction, timeText: "", diameter: 34, compact: true)
                     VStack(alignment: .leading, spacing: 0) {
@@ -1095,8 +1165,8 @@ struct FreeWorkoutRestBar: View {
             .accessibilityIdentifier("freeWorkout.restTime")
             if !stacks { Spacer(minLength: 4) }
             HStack(spacing: 8) {
-                button("−15", label: "休憩を15秒短縮") { onAdjust(-15, rest.token) }
-                button("+15", label: "休憩を15秒延長") { onAdjust(15, rest.token) }
+                button("−15秒", label: "休憩を15秒短縮") { onAdjust(-15, rest.token) }
+                button("+15秒", label: "休憩を15秒延長") { onAdjust(15, rest.token) }
                 button("終了", label: "休憩を終了") { onFinish(rest.token) }
             }
         }
@@ -1114,6 +1184,12 @@ struct FreeWorkoutRestBar: View {
     /// The full dial, still above 「種目を追加」 and still not modal.
     private func expandedContent(rest: RestTimerStore.Rest, seconds: Int, fraction: Double) -> some View {
         VStack(spacing: 14) {
+            // Shows the dial can be pulled down; the chevron stays for VoiceOver.
+            Capsule()
+                .fill(Color.white.opacity(0.3))
+                .frame(width: 36, height: 5)
+                .padding(.bottom, -8)
+                .accessibilityHidden(true)
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("休憩中")
@@ -1126,9 +1202,7 @@ struct FreeWorkoutRestBar: View {
                     }
                 }
                 Spacer()
-                Button {
-                    withAnimation(.snappy) { expanded = false }
-                } label: {
+                Button(action: tap { setExpanded(false) }) {
                     Image(systemName: "chevron.down")
                         .font(.body.weight(.semibold))
                         .frame(width: 44, height: 44)
@@ -1152,12 +1226,14 @@ struct FreeWorkoutRestBar: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             HStack(spacing: 12) {
-                button("−15", label: "休憩を15秒短縮") { onAdjust(-15, rest.token) }
-                button("+15", label: "休憩を15秒延長") { onAdjust(15, rest.token) }
+                button("−15秒", label: "休憩を15秒短縮") { onAdjust(-15, rest.token) }
+                button("+15秒", label: "休憩を15秒延長") { onAdjust(15, rest.token) }
                 button("終了", label: "休憩を終了") { onFinish(rest.token) }
             }
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 16)
         // Opaque: the rows scrolled behind must not show through the dial.
         .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.black))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(AppTheme.restIce.opacity(0.3), lineWidth: 1))
@@ -1177,9 +1253,12 @@ struct FreeWorkoutRestBar: View {
     }
 
     private func button(_ title: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button(action: tap(action)) {
             Text(title)
                 .font(.subheadline.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 10)
                 .frame(minWidth: 52, minHeight: 44)
                 .foregroundStyle(AppTheme.iceLight)
                 .background(Capsule().fill(Color.white.opacity(0.06)))
