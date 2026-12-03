@@ -6677,3 +6677,226 @@ extension DurableRestTimerTests {
         #expect(device.center.pending.count == 1)
     }
 }
+
+/// The tests above predate `RowRef` (#269) and act on "the row at this key
+/// now", which is what they test. These overloads keep that meaning: the row
+/// is looked up when the call is made, never held across another action.
+@MainActor
+extension FreeWorkoutViewModel {
+    private func now(_ key: RowKey) -> RowRef? { row(key)?.ref }
+    func setWeight(_ kg: Double?, for key: RowKey) { now(key).map { setWeight(kg, for: $0) } }
+    func adjustWeight(by delta: Double, for key: RowKey) { now(key).map { adjustWeight(by: delta, for: $0) } }
+    func setReps(_ reps: Int, for key: RowKey) { now(key).map { setReps(reps, for: $0) } }
+    func adjustReps(by delta: Int, for key: RowKey) { now(key).map { adjustReps(by: delta, for: $0) } }
+    func setDuration(_ entry: DurationEntry, for key: RowKey) { now(key).map { setDuration(entry, for: $0) } }
+    func setRepsInReserve(_ value: Int?, for key: RowKey) { now(key).map { setRepsInReserve(value, for: $0) } }
+    func complete(_ key: RowKey) { now(key).map { complete($0) } }
+    func skip(_ key: RowKey) { now(key).map { skip($0) } }
+    func removeSet(_ key: RowKey) { now(key).map { removeSet($0) } }
+}
+
+/// #269: every row action carries the row it was made for (`RowRef`) and
+/// does nothing unless that same row is still at its key — after a removal,
+/// a re-add, a completion, a removed exercise, a finish or a scope change.
+/// The ones marked RED fail on the index-only code: the action landed on the
+/// row that moved into the removed row's place.
+@MainActor
+struct FreeWorkoutRowIdentityTests {
+    private func makeContext() throws -> ModelContext {
+        let schema = Schema([Routine.self, Step.self, Session.self, StepResult.self, DayLog.self])
+        return ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+    }
+
+    private func results(_ context: ModelContext) -> [StepResult] {
+        ((try? context.fetch(FetchDescriptor<StepResult>())) ?? []).sorted { $0.setIndex < $1.setIndex }
+    }
+
+    private func launcher(_ context: ModelContext, scope: WorkoutDataScope = .guest,
+                          authority: WorkoutScopeAuthority? = nil) -> FreeWorkoutLauncher {
+        let launcher = FreeWorkoutLauncher(drafts: FreeWorkoutDraftStore())
+        launcher.configure(context: context, scope: scope, authority: authority)
+        return launcher
+    }
+
+    private func benchWorkout(_ launcher: FreeWorkoutLauncher, sets: Int) throws -> (FreeWorkoutViewModel, UUID) {
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        let bench = try #require(model.cards.first?.id)
+        for _ in 1..<sets { model.addSet(to: bench) }
+        return (model, bench)
+    }
+
+    private func rows(_ model: FreeWorkoutViewModel, _ stepId: UUID) -> [FreeWorkoutViewModel.SetRow] {
+        model.cards.first { $0.id == stepId }?.rows ?? []
+    }
+
+    /// Open rows A, B, C weighing 50, 70, 90.
+    private func threeOpenRows(_ context: ModelContext) throws -> (FreeWorkoutViewModel, UUID) {
+        let (model, bench) = try benchWorkout(launcher(context), sets: 3)
+        for (index, kg) in [50.0, 70, 90].enumerated() { model.setWeight(kg, for: rows(model, bench)[index].ref) }
+        return (model, bench)
+    }
+
+    /// Every row action, all made for `ref`.
+    private func everyAction(_ model: FreeWorkoutViewModel, _ ref: FreeWorkoutViewModel.RowRef) {
+        model.setWeight(11, for: ref)
+        model.adjustWeight(by: 2.5, for: ref)
+        model.setReps(3, for: ref)
+        model.adjustReps(by: 1, for: ref)
+        model.setRepsInReserve(4, for: ref)
+        model.setSetType(.warmup, for: ref.identity, at: ref.key)
+        model.complete(ref)
+        model.skip(ref)
+        model.removeSet(ref)
+    }
+
+    @Test func rowsHaveDistinctIdentitiesThatSurviveEditsAndAdds() throws {
+        let context = try makeContext()
+        let (model, bench) = try benchWorkout(launcher(context), sets: 3)
+        let before = rows(model, bench).map(\.identity)
+        #expect(Set(before).count == 3)
+        let a = rows(model, bench)[0].ref
+        model.setWeight(60, for: a)
+        model.setReps(8, for: a)
+        model.setSetType(.warmup, for: a.identity, at: a.key)
+        model.addSet(to: bench)
+        let after = rows(model, bench).map(\.identity)
+        #expect(Array(after.prefix(3)) == before)
+        #expect(Set(after).count == 4)
+        // Same values, still different rows.
+        model.setWeight(60, for: rows(model, bench)[1].ref)
+        model.setReps(8, for: rows(model, bench)[1].ref)
+        #expect(rows(model, bench)[0].identity != rows(model, bench)[1].identity)
+    }
+
+    @Test func aRowKeepsItsIdentityWhenARowAboveIsRemoved() throws {
+        let context = try makeContext()
+        let (model, bench) = try threeOpenRows(context)
+        let c = rows(model, bench)[2]
+        model.removeSet(rows(model, bench)[0].ref)
+        let moved = rows(model, bench)[1]
+        #expect(moved.identity == c.identity && moved.key != c.key && moved.weightKg == 90)
+        // Acting for the row where it is now works.
+        model.setWeight(95, for: moved.ref)
+        #expect(rows(model, bench)[1].weightKg == 95)
+    }
+
+    /// RED on the index-only code: B's actions landed on C.
+    @Test func everyActionForARemovedOpenRowIsRefused() throws {
+        let context = try makeContext()
+        let (model, bench) = try threeOpenRows(context)
+        let b = rows(model, bench)[1].ref
+        model.removeSet(b)
+        let before = rows(model, bench)
+        everyAction(model, b)
+        #expect(rows(model, bench) == before)
+        #expect(rows(model, bench).map(\.weightKg) == [50, 90])
+        #expect(results(context).isEmpty)
+    }
+
+    @Test func aRowAddedWhereARemovedOneWasTakesNoneOfItsActions() throws {
+        let context = try makeContext()
+        let (model, bench) = try benchWorkout(launcher(context), sets: 2)
+        let b = rows(model, bench)[1].ref
+        model.removeSet(b)
+        model.addSet(to: bench)
+        let d = rows(model, bench)[1]
+        #expect(d.key == b.key && d.identity != b.identity)
+        everyAction(model, b)
+        #expect(rows(model, bench)[1] == d)
+        #expect(results(context).isEmpty)
+    }
+
+    /// RED on the index-only code: done B's RIR, weight and skip reached done C.
+    @Test func everyActionForARemovedLoggedSetIsRefused() throws {
+        let context = try makeContext()
+        let (model, bench) = try threeOpenRows(context)
+        for index in 0..<3 { model.complete(rows(model, bench)[index].ref) }
+        let b = rows(model, bench)[1].ref
+        model.setRepsInReserve(1, for: rows(model, bench)[2].ref)
+        model.removeSet(b)
+        let before = rows(model, bench)
+        let recorded = results(context).map { [$0.weightKg, $0.repsInReserve.map(Double.init), $0.done ? 1.0 : 0.0] as [Double?] }
+        everyAction(model, b)
+        #expect(rows(model, bench) == before)
+        #expect(results(context).map { [$0.weightKg, $0.repsInReserve.map(Double.init), $0.done ? 1.0 : 0.0] as [Double?] } == recorded)
+        #expect(results(context).map(\.weightKg) == [50, 90])
+        #expect(results(context).allSatisfy { $0.setType == .working })
+    }
+
+    @Test func actionsLandOnTheirOwnRowAfterAShift() throws {
+        let context = try makeContext()
+        let (model, bench) = try threeOpenRows(context)
+        model.removeSet(rows(model, bench)[0].ref)                       // B, C move up
+        let b = rows(model, bench)[0], c = rows(model, bench)[1]
+        model.complete(c.ref)
+        model.setRepsInReserve(2, for: rows(model, bench)[1].ref)
+        model.setSetType(.warmup, for: b.identity, at: b.key)
+        model.skip(rows(model, bench)[0].ref)
+        let logged = results(context)
+        #expect(logged.count == 2)
+        #expect(logged[0].setIndex == 0 && !logged[0].done && logged[0].setType == .warmup)
+        #expect(logged[1].setIndex == 1 && logged[1].done && logged[1].weightKg == 90 && logged[1].repsInReserve == 2)
+    }
+
+    /// An open row once logged is a result: input still carrying its draft
+    /// identity changes nothing, and a second ✓ does not log it again.
+    @Test func inputMadeForAnOpenRowIsRefusedOnceItIsLogged() throws {
+        let context = try makeContext()
+        let (model, bench) = try threeOpenRows(context)
+        let a = rows(model, bench)[0].ref
+        model.complete(a)
+        let token = model.activeRest?.token
+        model.setWeight(99, for: a)
+        model.setReps(1, for: a)
+        model.complete(a)
+        model.skip(a)
+        #expect(results(context).count == 1 && results(context)[0].weightKg == 50 && results(context)[0].done)
+        #expect(model.activeRest?.token == token)
+        // The logged row takes edits made for it as it is now.
+        model.setWeight(52.5, for: rows(model, bench)[0].ref)
+        #expect(results(context)[0].weightKg == 52.5)
+    }
+
+    @Test func aRemovedExercisesRowsTakeNoAction() throws {
+        let context = try makeContext()
+        let (model, bench) = try threeOpenRows(context)
+        let refs = rows(model, bench).map(\.ref)
+        model.removeExercise(bench)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        let next = try #require(model.cards.first)
+        refs.forEach { everyAction(model, $0) }
+        #expect(model.cards == [next])
+        #expect(results(context).isEmpty)
+    }
+
+    @Test func aFinishedWorkoutTakesNoRowAction() throws {
+        let context = try makeContext()
+        let (model, bench) = try threeOpenRows(context)
+        model.complete(rows(model, bench)[0].ref)
+        let refs = rows(model, bench).map(\.ref)
+        model.finish()
+        let recorded = results(context).map { [$0.setIndex, $0.done ? 1 : 0] }
+        refs.forEach { everyAction(model, $0) }
+        #expect(results(context).map { [$0.setIndex, $0.done ? 1 : 0] } == recorded)
+    }
+
+    @Test func aScopeChangeRefusesEveryRowAction() throws {
+        let context = try makeContext()
+        let a = UUID()
+        let resolver = WorkoutDataScopeResolver(fixed: .account(a))
+        let launcher = launcher(context, scope: resolver.scope, authority: resolver.authority)
+        let (model, bench) = try benchWorkout(launcher, sets: 2)
+        model.complete(rows(model, bench)[0].ref)
+        let refs = rows(model, bench).map(\.ref)
+        let before = rows(model, bench)
+        let recorded = results(context).map { [$0.weightKg, $0.done ? 1.0 : 0.0] }
+        for scope in [WorkoutDataScope.account(UUID()), .guest, .undetermined, .account(a)] {
+            resolver.authority.update(scope)
+            refs.forEach { everyAction(model, $0) }
+        }
+        #expect(rows(model, bench) == before)
+        #expect(results(context).map { [$0.weightKg, $0.done ? 1.0 : 0.0] } == recorded)
+    }
+}
