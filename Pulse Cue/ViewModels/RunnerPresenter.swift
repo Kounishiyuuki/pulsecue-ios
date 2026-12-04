@@ -608,6 +608,27 @@ final class RestTimerStore: ObservableObject {
             end()
             return nil
         }
+        return begin(sessionId: sessionId, ownerAccountID: ownerAccountID, grant: grant, countdown: countdown,
+                     exerciseTitle: exerciseTitle)
+    }
+
+    /// Brings back a rest the workout set aside (a drop added after the set,
+    /// then removed): the same deadline, so the time left is not restarted,
+    /// under a new token — nothing made for the ended rest (its notification,
+    /// its Activity's buttons) acts on this one. Nil, and nothing changes,
+    /// unless `grant` is still valid, no rest is running anywhere and the
+    /// deadline is still ahead.
+    @discardableResult
+    func resume(sessionId: UUID, ownerAccountID: UUID?, grant: WorkoutScopeAuthority.Grant?, countdown: RestCountdown,
+                exerciseTitle: String) -> UUID? {
+        if let grant, !grant.authority.isValid(grant, forOwner: ownerAccountID) { return nil }
+        guard rest == nil, !countdown.isExpired(now: now()) else { return nil }
+        return begin(sessionId: sessionId, ownerAccountID: ownerAccountID, grant: grant, countdown: countdown,
+                     exerciseTitle: exerciseTitle)
+    }
+
+    private func begin(sessionId: UUID, ownerAccountID: UUID?, grant: WorkoutScopeAuthority.Grant?,
+                       countdown: RestCountdown, exerciseTitle: String) -> UUID {
         let old = rest
         // The new rest's notification takes the identifier over.
         lingering[sessionId] = nil
@@ -1393,6 +1414,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     }
 
     func removeExercise(_ stepId: UUID) {
+        heldRest = nil
         guard let step = step(stepId), session.removeExercise(step) else { return }
         drafts = drafts.filter { $0.key.stepId != stepId }
         saveAndRebuild(select: selected?.stepId == stepId ? nil : selected)
@@ -1417,6 +1439,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
 
     func addSet(to stepId: UUID) {
         guard let step = step(stepId), session.addSet(to: step) else { return }
+        heldRest = nil
         saveAndRebuild(select: RowKey(stepId: stepId, setIndex: step.sets - 1))
     }
 
@@ -1438,8 +1461,37 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         guard session.addSet(to: step) else { return }
         let key = RowKey(stepId: stepId, setIndex: step.sets - 1)
         drafts[key] = Draft(weightKg: nil, reps: step.repsTarget, edited: false, setType: .drop)
-        if lastWasDone, activeRest != nil { restTimers.endRest(of: id) }
+        if lastWasDone, let rest = activeRest {
+            // Set aside, not forgotten: removing the drop again brings it back.
+            heldRest = HeldRest(stepId: stepId, countdown: rest.countdown, exerciseTitle: rest.exerciseTitle)
+            restTimers.endRest(of: id)
+        }
         saveAndRebuild(select: key)
+    }
+
+    /// The rest a drop added after its set ended, kept until the drop is
+    /// removed (it comes back, `resumeHeldRest`) or anything else happens to
+    /// the workout's sets or rest (it is dropped). In memory only.
+    private struct HeldRest {
+        let stepId: UUID
+        let countdown: RestCountdown
+        let exerciseTitle: String
+    }
+    private var heldRest: HeldRest?
+
+    /// After a removal: the held rest comes back, with the time it has left,
+    /// once its exercise ends on a done set again — every drop added after
+    /// it removed — while the workout is active, nothing else is resting and
+    /// the deadline is still ahead (`RestTimerStore.resume`). Otherwise it is
+    /// dropped for good.
+    private func resumeHeldRest() {
+        guard let held = heldRest else { return }
+        guard let last = cards.first(where: { $0.id == held.stepId })?.rows.last else { heldRest = nil; return }
+        if last.setType == .drop, last.state == .draft { return }      // a drop is still open: keep holding
+        heldRest = nil
+        guard session.isActive, last.state == .done else { return }
+        restTimers.resume(sessionId: id, ownerAccountID: session.session.ownerAccountID, grant: session.scopeGrant,
+                          countdown: held.countdown, exerciseTitle: held.exerciseTitle)
     }
 
     /// How many drops removing `ref`'s row would also remove: the drops right
@@ -1460,6 +1512,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         }
         guard removeRow(ref.key) else { return }
         saveAndRebuild(select: nil)
+        resumeHeldRest()
     }
 
     private func removeRow(_ key: RowKey) -> Bool {
@@ -1560,6 +1613,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
                                   setType: loggedSetType(row, step: step))
             : session.completeTimedSet(at: key.setIndex, of: step, durationSeconds: row.duration.totalSeconds)
         guard recorded != nil else { return }
+        heldRest = nil
         // Mid-group no rest: an open drop below still belongs to this set.
         if firstCompletion, !openDropFollows(key) { startRest(after: step) }
         drafts[key] = nil
@@ -1636,6 +1690,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         guard let row = current(ref), let step = step(key.stepId),
               session.skipSet(at: key.setIndex, of: step, setType: loggedSetType(row, step: step)) != nil
         else { return }
+        heldRest = nil
         // Skipping a group's last open drop ends the group: its rest starts
         // now if a set of it was done — the done set held it back.
         if row.setType == .drop, row.state == .draft, !openDropFollows(key), groupHasDoneSet(endingAt: key) {
@@ -1695,6 +1750,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     /// Ends the workout. Saved → a completion summary to show; nothing
     /// performed → discarded by the domain.
     func finish(now: Date = Date()) {
+        heldRest = nil
         // A revoked workout is left exactly as it is, drafts included.
         guard session.isAuthorized else { return }
         let outcome = session.finish(now: now)
@@ -1715,6 +1771,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     }
 
     func discard() {
+        heldRest = nil
         guard session.isAuthorized else { return }
         if session.discard() {
             finishOutcome = .discarded

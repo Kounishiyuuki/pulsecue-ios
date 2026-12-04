@@ -7159,3 +7159,93 @@ struct FreeWorkoutDropSetTests {
         #expect(rows(reopened, bench)[1].identity == drop.identity)
     }
 }
+
+/// Removing a drop added after a done set brings that set's rest back with
+/// the time it had left — never restarted, never after its deadline, never
+/// over another rest, and under a new token.
+@MainActor
+struct FreeWorkoutHeldRestTests {
+    private func fixture() throws -> (FreeWorkoutLauncher, RestClock, ModelContext) {
+        let schema = Schema([Routine.self, Step.self, Session.self, StepResult.self, DayLog.self])
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let clock = RestClock(), expiry = RestExpiryQueue()
+        let store = RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
+                                   lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                                   scheduleExpiry: { expiry.schedule($0, $1) })
+        let launcher = FreeWorkoutLauncher(drafts: FreeWorkoutDraftStore(), restTimers: store)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        return (launcher, clock, context)
+    }
+
+    private func bench(_ launcher: FreeWorkoutLauncher) throws -> (FreeWorkoutViewModel, UUID) {
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        return (model, try #require(model.cards.first?.id))
+    }
+
+    private func ref(_ model: FreeWorkoutViewModel, _ stepId: UUID, _ index: Int) -> FreeWorkoutViewModel.RowRef {
+        model.cards.first { $0.id == stepId }!.rows[index].ref
+    }
+
+    @Test func removingTheDropBringsTheRestBackWithItsTimeLeft() throws {
+        let (launcher, clock, _) = try fixture()
+        let (model, bench) = try bench(launcher)
+        model.complete(ref(model, bench, 0))
+        let first = try #require(model.activeRest)
+        clock.now = clock.now.addingTimeInterval(30)
+        model.addDrop(to: bench)
+        #expect(model.activeRest == nil)
+        clock.now = clock.now.addingTimeInterval(10)
+        model.removeSet(ref(model, bench, 1))
+        let back = try #require(model.activeRest)
+        #expect(back.countdown.deadline == first.countdown.deadline)
+        #expect(back.countdown.remainingSeconds(now: clock.now) == 120 - 40)
+        #expect(back.token != first.token)
+        model.finishRest(token: first.token)                              // the ended rest's token acts on nothing
+        #expect(model.activeRest?.token == back.token)
+    }
+
+    @Test func noRestComesBackAfterItsDeadline() throws {
+        let (launcher, clock, _) = try fixture()
+        let (model, bench) = try bench(launcher)
+        model.complete(ref(model, bench, 0))
+        model.addDrop(to: bench)
+        clock.now = clock.now.addingTimeInterval(121)
+        model.removeSet(ref(model, bench, 1))
+        #expect(model.activeRest == nil)
+    }
+
+    @Test func noRestComesBackOnceAnythingElseHappened() throws {
+        let (launcher, _, _) = try fixture()
+        let (model, bench) = try bench(launcher)
+        // The drop was done or skipped: its own rest rules apply instead.
+        model.complete(ref(model, bench, 0))
+        model.addDrop(to: bench)
+        model.skip(ref(model, bench, 1))
+        let afterSkip = model.activeRest?.token
+        model.removeSet(ref(model, bench, 1))
+        #expect(model.activeRest?.token == afterSkip)
+        // Two drops: removing one keeps holding, removing both brings it back.
+        model.addSet(to: bench)
+        model.complete(ref(model, bench, 1))
+        model.addDrop(to: bench)
+        model.addDrop(to: bench)
+        model.removeSet(ref(model, bench, 3))
+        #expect(model.activeRest == nil)
+        model.removeSet(ref(model, bench, 2))
+        #expect(model.activeRest != nil)
+    }
+
+    @Test func noRestComesBackAfterTheWorkoutEnds() throws {
+        let (launcher, _, context) = try fixture()
+        let (model, bench) = try bench(launcher)
+        model.complete(ref(model, bench, 0))
+        model.addDrop(to: bench)
+        let drop = ref(model, bench, 1)
+        model.finish()
+        model.removeSet(drop)
+        #expect(model.activeRest == nil)
+        #expect(((try? context.fetch(FetchDescriptor<StepResult>())) ?? []).count == 1)
+    }
+}
