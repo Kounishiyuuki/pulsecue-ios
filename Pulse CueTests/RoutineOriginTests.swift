@@ -6957,8 +6957,8 @@ struct FreeWorkoutDropSetTests {
         model.addDrop(to: bench)
         let r = rows(model, bench)
         #expect(r.map(\.setType) == [.working, .drop, .drop])
-        #expect(r.map(\.label.shortText) == ["1", "D", "D"])
-        #expect(r[1].label.spokenText == "セット 1のドロップ")
+        #expect(r.map(\.label.shortText) == ["1", "D1", "D2"])
+        #expect(r[1].label.spokenText == "セット 1のドロップ1" && r[2].label.spokenText == "セット 1のドロップ2")
         #expect(r[1].weightKg == 100 && r[1].reps == 8 && r[1].state == .draft)
         #expect(Set(r.map(\.identity)).count == 3)
         // The next working set keeps its own number and defaults.
@@ -6987,6 +6987,59 @@ struct FreeWorkoutDropSetTests {
         #expect(model.activeRest == nil, "a rest started mid-group")
         model.complete(ref(model, bench, 1))
         #expect(model.activeRest != nil, "no rest once the drop was done")
+    }
+
+    @Test func onlyTheGroupsLastDropStartsTheRestAndOnlyOnce() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        model.addDrop(to: bench)
+        model.complete(ref(model, bench, 0))
+        model.complete(ref(model, bench, 1))
+        #expect(model.activeRest == nil, "a rest started at a middle drop")
+        let last = ref(model, bench, 2)
+        model.complete(last)
+        let token = try #require(model.activeRest?.token)
+        model.complete(last)                                              // stale: now a result
+        model.complete(ref(model, bench, 2))                              // re-record: no new rest
+        #expect(model.activeRest?.token == token)
+    }
+
+    @Test func skippingTheGroupsDropsStartsTheRestTheDoneSetHeldBack() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        model.addDrop(to: bench)
+        model.complete(ref(model, bench, 0))
+        model.skip(ref(model, bench, 1))
+        #expect(model.activeRest == nil)
+        model.skip(ref(model, bench, 2))
+        #expect(model.activeRest != nil, "all drops skipped and still no rest")
+        // A group with nothing done starts no rest when its drops are skipped.
+        model.finishRest(token: try #require(model.activeRest?.token))
+        model.addSet(to: bench)
+        model.addDrop(to: bench)
+        model.skip(ref(model, bench, 3))
+        model.skip(ref(model, bench, 4))
+        #expect(model.activeRest == nil)
+    }
+
+    @Test func theDropCountNamesWhatARemovalTakes() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        #expect(model.dropCount(after: ref(model, bench, 0)) == 0)
+        model.complete(ref(model, bench, 0))
+        model.addDrop(to: bench)
+        model.complete(ref(model, bench, 1))
+        model.addDrop(to: bench)
+        #expect(model.dropCount(after: ref(model, bench, 0)) == 2)
+        #expect(model.dropCount(after: ref(model, bench, 1)) == 0)
+        let parent = ref(model, bench, 0)
+        model.removeSet(parent)
+        // The exercise's last row is cleared, not removed: one open working row.
+        #expect(rows(model, bench).map(\.setType) == [.working] && rows(model, bench)[0].state == .draft)
+        #expect(results(fx.context).isEmpty)
+        #expect(model.dropCount(after: parent) == 0)
     }
 
     @Test func aDropAddedAfterTheSetWasDoneEndsItsRestUntilTheDropIsDone() throws {
@@ -7086,8 +7139,12 @@ struct FreeWorkoutDropSetTests {
 
     @Test func historyNumbersWorkingSetsAroundTheirDrops() {
         let labels = SetTypeNumbering.labels([(0, .warmup), (1, .working), (2, .drop), (3, .working), (4, .drop), (5, .drop)])
-        #expect(labels[0] == .warmup && labels[1] == .working(1) && labels[2] == .drop(1))
-        #expect(labels[3] == .working(2) && labels[4] == .drop(2) && labels[5] == .drop(2))
+        #expect(labels[0] == .warmup && labels[1] == .working(1) && labels[2] == .drop(set: 1, number: 1))
+        #expect(labels[3] == .working(2) && labels[4] == .drop(set: 2, number: 1) && labels[5] == .drop(set: 2, number: 2))
+        // A stray drop read from storage (first, or after a warm-up) names no set.
+        let stray = SetTypeNumbering.labels([(0, .drop), (1, .warmup), (2, .drop), (3, .working)])
+        #expect(stray[0] == .drop(set: 0, number: 1) && stray[2] == .drop(set: 0, number: 1) && stray[3] == .working(1))
+        #expect(SetTypeNumbering.Label.drop(set: 0, number: 1).spokenText == "ドロップ1")
     }
 
     @Test func anOpenDropSurvivesClosingAndResumingTheScreen() throws {

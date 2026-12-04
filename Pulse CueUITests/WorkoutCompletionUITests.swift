@@ -410,7 +410,7 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         for _ in 0..<4 where !addDrop.isHittable { app.swipeUp() }
         addDrop.tap()
         XCTAssertFalse(rest.waitForExistence(timeout: 2), "the rest kept running into the drop")
-        let completeDrop = app.buttons["セット1のドロップを完了"].firstMatch
+        let completeDrop = app.buttons["セット1のドロップ1を完了"].firstMatch
         XCTAssertTrue(completeDrop.waitForExistence(timeout: 5), "no drop row")
         snapshot(app, "freeWorkout-drop")
         completeDrop.tap()

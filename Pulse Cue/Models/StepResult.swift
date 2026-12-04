@@ -138,33 +138,34 @@ enum SetTypeNumbering {
     enum Label: Equatable {
         case warmup
         case working(Int)
-        /// The working set it drops from, by that set's number.
-        case drop(Int)
+        /// The working set it drops from (its number; 0 for a drop with no
+        /// working set above it), and its place among that set's drops.
+        case drop(set: Int, number: Int)
 
-        /// "W" / "3" / "D".
+        /// "W" / "3" / "D1".
         var shortText: String {
             switch self {
             case .warmup: return "W"
             case let .working(number): return "\(number)"
-            case .drop: return "D"
+            case let .drop(_, number): return "D\(number)"
             }
         }
 
-        /// "W" / "セット 3" / "ドロップ".
+        /// "W" / "セット 3" / "ドロップ1".
         var text: String {
             switch self {
             case .warmup: return "W"
             case let .working(number): return "セット \(number)"
-            case .drop: return "ドロップ"
+            case let .drop(_, number): return "ドロップ\(number)"
             }
         }
 
-        /// "ウォームアップセット" / "セット 3" / "セット 3のドロップ", for VoiceOver.
+        /// "ウォームアップセット" / "セット 3" / "セット 3のドロップ1", for VoiceOver.
         var spokenText: String {
             switch self {
             case .warmup: return "ウォームアップセット"
             case let .working(number): return "セット \(number)"
-            case let .drop(number): return "セット \(number)のドロップ"
+            case let .drop(set, number): return set > 0 ? "セット \(set)のドロップ\(number)" : "ドロップ\(number)"
             }
         }
     }
@@ -175,19 +176,24 @@ enum SetTypeNumbering {
         var labels: [Int: Label] = [:]
         var unnumberedBefore = 0
         var lastWorking: Int?
+        var dropsInGroup = 0
         for row in rows.sorted(by: { $0.setIndex < $1.setIndex }) {
             switch row.setType {
             case .warmup:
                 labels[row.setIndex] = .warmup
                 unnumberedBefore += 1
                 lastWorking = nil
+                dropsInGroup = 0
             case .working:
                 let number = row.setIndex + 1 - unnumberedBefore
                 labels[row.setIndex] = .working(number)
                 lastWorking = number
+                dropsInGroup = 0
             case .drop:
-                // Not numbered either; names the working set it drops from.
-                labels[row.setIndex] = .drop(lastWorking ?? 0)
+                // Not numbered among the sets; names the working set it drops
+                // from (none, for a stray drop read from storage) and its place.
+                dropsInGroup += 1
+                labels[row.setIndex] = .drop(set: lastWorking ?? 0, number: dropsInGroup)
                 unnumberedBefore += 1
             }
         }

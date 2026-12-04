@@ -205,6 +205,8 @@ struct FreeWorkoutView: View {
     @State private var isReordering = false
     @State private var weightEntry: FreeWorkoutViewModel.RowRef?
     @State private var repsEntry: FreeWorkoutViewModel.RowRef?
+    /// A set whose removal also removes its drops, waiting for a yes.
+    @State private var pendingRemoval: FreeWorkoutViewModel.RowRef?
     @State private var entryText = ""
 
     var body: some View {
@@ -232,6 +234,17 @@ struct FreeWorkoutView: View {
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("記録済みのセットの時間が正しく入力されていません。終了すると、変更は破棄され元の時間が残ります。記録していないセットは保存されません。")
+        }
+        .confirmationDialog(
+            "ドロップも削除されます",
+            isPresented: Binding(get: { pendingRemoval != nil }, set: { if !$0 { pendingRemoval = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingRemoval
+        ) { ref in
+            Button("セットとドロップ\(model.dropCount(after: ref))件を削除", role: .destructive) { model.removeSet(ref) }
+            Button("キャンセル", role: .cancel) {}
+        } message: { _ in
+            Text("このセットに続くドロップも、記録済みのものを含めて削除します。")
         }
         .confirmationDialog("トレーニングを終了しますか？", isPresented: $showFinish, titleVisibility: .visible) {
             Button("終了して保存") {
@@ -502,6 +515,11 @@ struct FreeWorkoutView: View {
         seconds <= 0 ? "なし" : DateUtils.formatDuration(seconds: seconds)
     }
 
+    /// Removes the row at once, or asks first when its drops would go too.
+    private func requestRemoval(_ row: FreeWorkoutViewModel.SetRow) {
+        if model.dropCount(after: row.ref) > 0 { pendingRemoval = row.ref } else { model.removeSet(row.ref) }
+    }
+
     private func setRow(_ row: FreeWorkoutViewModel.SetRow, card: FreeWorkoutViewModel.ExerciseCard) -> some View {
         Group {
             if stacks {
@@ -524,6 +542,14 @@ struct FreeWorkoutView: View {
             }
         }
         .padding(.horizontal, 6)
+        // A drop sits inside its set's group: a thin ice line, indented.
+        .padding(.leading, row.setType == .drop ? 12 : 0)
+        .overlay(alignment: .leading) {
+            if row.setType == .drop {
+                Capsule().fill(AppTheme.restIce.opacity(0.7)).frame(width: 3).padding(.vertical, 4).padding(.leading, 4)
+                    .accessibilityHidden(true)
+            }
+        }
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(model.selected == row.key ? AppTheme.accentSoft : Color.clear)
@@ -532,13 +558,13 @@ struct FreeWorkoutView: View {
         .onTapGesture { model.select(row.key) }
         .contextMenu {
             Button("スキップ") { model.skip(row.ref) }
-            Button("セットを削除", role: .destructive) { model.removeSet(row.ref) }
+            Button("セットを削除", role: .destructive) { requestRemoval(row) }
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(rowLabel(row, card: card))
         .accessibilityAction(named: "編集") { model.select(row.key) }
         .accessibilityAction(named: "スキップ") { model.skip(row.ref) }
-        .accessibilityAction(named: "セットを削除") { model.removeSet(row.ref) }
+        .accessibilityAction(named: "セットを削除") { requestRemoval(row) }
         .accessibilityActions {
             // The row reads as one element, so the picker inside it is
             // reached through these actions instead.
@@ -562,7 +588,7 @@ struct FreeWorkoutView: View {
         switch row.label {
         case .warmup: return "ウォームアップセット"
         case let .working(number): return "セット\(number)"
-        case let .drop(number): return "セット\(number)のドロップ"
+        case let .drop(set, number): return set > 0 ? "セット\(set)のドロップ\(number)" : "ドロップ\(number)"
         }
     }
 
@@ -739,7 +765,7 @@ struct FreeWorkoutView: View {
                     .buttonStyle(.bordered)
                 }
                 Button(role: .destructive) {
-                    model.removeSet(row.ref)
+                    requestRemoval(row)
                 } label: {
                     Group {
                         if stacks { Label("セットを削除", systemImage: "trash") } else { Image(systemName: "trash") }
