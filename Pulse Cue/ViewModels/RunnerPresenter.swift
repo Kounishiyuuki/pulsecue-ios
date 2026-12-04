@@ -608,6 +608,27 @@ final class RestTimerStore: ObservableObject {
             end()
             return nil
         }
+        return begin(sessionId: sessionId, ownerAccountID: ownerAccountID, grant: grant, countdown: countdown,
+                     exerciseTitle: exerciseTitle)
+    }
+
+    /// Brings back a rest the workout set aside (a drop added after the set,
+    /// then removed): the same deadline, so the time left is not restarted,
+    /// under a new token — nothing made for the ended rest (its notification,
+    /// its Activity's buttons) acts on this one. Nil, and nothing changes,
+    /// unless `grant` is still valid, no rest is running anywhere and the
+    /// deadline is still ahead.
+    @discardableResult
+    func resume(sessionId: UUID, ownerAccountID: UUID?, grant: WorkoutScopeAuthority.Grant?, countdown: RestCountdown,
+                exerciseTitle: String) -> UUID? {
+        if let grant, !grant.authority.isValid(grant, forOwner: ownerAccountID) { return nil }
+        guard rest == nil, !countdown.isExpired(now: now()) else { return nil }
+        return begin(sessionId: sessionId, ownerAccountID: ownerAccountID, grant: grant, countdown: countdown,
+                     exerciseTitle: exerciseTitle)
+    }
+
+    private func begin(sessionId: UUID, ownerAccountID: UUID?, grant: WorkoutScopeAuthority.Grant?,
+                       countdown: RestCountdown, exerciseTitle: String) -> UUID {
         let old = rest
         // The new rest's notification takes the identifier over.
         lingering[sessionId] = nil
@@ -1393,6 +1414,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     }
 
     func removeExercise(_ stepId: UUID) {
+        heldRest = nil
         guard let step = step(stepId), session.removeExercise(step) else { return }
         drafts = drafts.filter { $0.key.stepId != stepId }
         saveAndRebuild(select: selected?.stepId == stepId ? nil : selected)
@@ -1417,12 +1439,84 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
 
     func addSet(to stepId: UUID) {
         guard let step = step(stepId), session.addSet(to: step) else { return }
+        heldRest = nil
         saveAndRebuild(select: RowKey(stepId: stepId, setIndex: step.sets - 1))
     }
 
+    /// Whether the exercise can take a drop now: a rep-counted exercise whose
+    /// last row is a working set or one of its drops. A drop is added right
+    /// after its group, so it always drops from the working set above it.
+    func canAddDrop(to stepId: UUID) -> Bool {
+        guard session.isActive, let card = cards.first(where: { $0.id == stepId }), card.tracksReps, card.canAddSet,
+              let last = card.rows.last else { return false }
+        return last.setType == .working || last.setType == .drop
+    }
+
+    /// Adds an open drop row at the end of the exercise's last group. A rest
+    /// started by that group's last set ends: the group is not over yet, and
+    /// its rest starts again once the drop is completed.
+    func addDrop(to stepId: UUID) {
+        guard canAddDrop(to: stepId), let step = step(stepId) else { return }
+        let lastWasDone = cards.first { $0.id == stepId }?.rows.last?.state == .done
+        guard session.addSet(to: step) else { return }
+        let key = RowKey(stepId: stepId, setIndex: step.sets - 1)
+        drafts[key] = Draft(weightKg: nil, reps: step.repsTarget, edited: false, setType: .drop)
+        if lastWasDone, let rest = activeRest {
+            // Set aside, not forgotten: removing the drop again brings it back.
+            heldRest = HeldRest(stepId: stepId, countdown: rest.countdown, exerciseTitle: rest.exerciseTitle)
+            restTimers.endRest(of: id)
+        }
+        saveAndRebuild(select: key)
+    }
+
+    /// The rest a drop added after its set ended, kept until the drop is
+    /// removed (it comes back, `resumeHeldRest`) or anything else happens to
+    /// the workout's sets or rest (it is dropped). In memory only.
+    private struct HeldRest {
+        let stepId: UUID
+        let countdown: RestCountdown
+        let exerciseTitle: String
+    }
+    private var heldRest: HeldRest?
+
+    /// After a removal: the held rest comes back, with the time it has left,
+    /// once its exercise ends on a done set again — every drop added after
+    /// it removed — while the workout is active, nothing else is resting and
+    /// the deadline is still ahead (`RestTimerStore.resume`). Otherwise it is
+    /// dropped for good.
+    private func resumeHeldRest() {
+        guard let held = heldRest else { return }
+        guard let last = cards.first(where: { $0.id == held.stepId })?.rows.last else { heldRest = nil; return }
+        if last.setType == .drop, last.state == .draft { return }      // a drop is still open: keep holding
+        heldRest = nil
+        guard session.isActive, last.state == .done else { return }
+        restTimers.resume(sessionId: id, ownerAccountID: session.session.ownerAccountID, grant: session.scopeGrant,
+                          countdown: held.countdown, exerciseTitle: held.exerciseTitle)
+    }
+
+    /// How many drops removing `ref`'s row would also remove: the drops right
+    /// below a set that is not one. Zero for a drop, or a stale `ref`.
+    func dropCount(after ref: RowRef) -> Int {
+        guard let row = current(ref), row.setType != .drop,
+              let card = cards.first(where: { $0.id == ref.key.stepId }) else { return 0 }
+        return card.rows.drop { $0.key.setIndex <= ref.key.setIndex }.prefix { $0.setType == .drop }.count
+    }
+
+    /// Removes the row; a working set takes its drops with it, so no drop is
+    /// ever left to fall to the working set above.
     func removeSet(_ ref: RowRef) {
-        let key = ref.key
-        guard current(ref) != nil, let step = step(key.stepId), session.removeSet(at: key.setIndex, from: step) else { return }
+        guard let row = current(ref) else { return }
+        if row.setType != .drop, let card = cards.first(where: { $0.id == ref.key.stepId }) {
+            let drops = card.rows.drop { $0.key.setIndex <= ref.key.setIndex }.prefix { $0.setType == .drop }
+            for drop in drops.reversed() where !removeRow(drop.key) { return }
+        }
+        guard removeRow(ref.key) else { return }
+        saveAndRebuild(select: nil)
+        resumeHeldRest()
+    }
+
+    private func removeRow(_ key: RowKey) -> Bool {
+        guard let step = step(key.stepId), session.removeSet(at: key.setIndex, from: step) else { return false }
         // Later rows shifted down one; so do their drafts.
         var shifted: [RowKey: Draft] = [:]
         for (rowKey, draft) in drafts {
@@ -1431,7 +1525,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
             if rowKey.setIndex > key.setIndex { shifted[RowKey(stepId: rowKey.stepId, setIndex: rowKey.setIndex - 1)] = draft }
         }
         drafts = shifted
-        saveAndRebuild(select: nil)
+        return true
     }
 
     // MARK: Editing the selected row
@@ -1519,10 +1613,9 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
                                   setType: loggedSetType(row, step: step))
             : session.completeTimedSet(at: key.setIndex, of: step, durationSeconds: row.duration.totalSeconds)
         guard recorded != nil else { return }
-        if firstCompletion {
-            restTimers.start(sessionId: id, ownerAccountID: session.session.ownerAccountID,
-                             grant: session.scopeGrant, seconds: step.restSeconds, exerciseTitle: step.title)
-        }
+        heldRest = nil
+        // Mid-group no rest: an open drop below still belongs to this set.
+        if firstCompletion, !openDropFollows(key) { startRest(after: step) }
         drafts[key] = nil
         // Untouched values below now default from this set: `rebuild`
         // recomputes every value the user did not set.
@@ -1554,6 +1647,10 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     /// keeps the kind it was logged with.
     func acceptsSetType(_ key: RowKey) -> Bool {
         guard let row = row(key), let step = step(key.stepId) else { return false }
+        // A drop stays one, and a set with drops stays working: changing
+        // either would hand the drops to another set.
+        let next = self.row(RowKey(stepId: key.stepId, setIndex: key.setIndex + 1))
+        guard row.setType != .drop, next?.setType != .drop else { return false }
         return tracksReps(step) && row.state != .skipped
     }
 
@@ -1593,11 +1690,38 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         guard let row = current(ref), let step = step(key.stepId),
               session.skipSet(at: key.setIndex, of: step, setType: loggedSetType(row, step: step)) != nil
         else { return }
+        heldRest = nil
+        // Skipping a group's last open drop ends the group: its rest starts
+        // now if a set of it was done — the done set held it back.
+        if row.setType == .drop, row.state == .draft, !openDropFollows(key), groupHasDoneSet(endingAt: key) {
+            startRest(after: step)
+        }
         drafts[key] = nil
         saveAndRebuild(select: nextOpenRow(after: key))
     }
 
     // MARK: Rest
+
+    private func startRest(after step: Step) {
+        restTimers.start(sessionId: id, ownerAccountID: session.session.ownerAccountID,
+                         grant: session.scopeGrant, seconds: step.restSeconds, exerciseTitle: step.title)
+    }
+
+    private func openDropFollows(_ key: RowKey) -> Bool {
+        let next = row(RowKey(stepId: key.stepId, setIndex: key.setIndex + 1))
+        return next?.setType == .drop && next?.state == .draft
+    }
+
+    /// Whether the group the row at `key` ends — its working set and drops,
+    /// read upward from `key` — holds a done set.
+    private func groupHasDoneSet(endingAt key: RowKey) -> Bool {
+        guard let card = cards.first(where: { $0.id == key.stepId }) else { return false }
+        for row in card.rows.reversed() where row.key.setIndex <= key.setIndex {
+            if row.state == .done { return true }
+            if row.setType != .drop { return false }
+        }
+        return false
+    }
 
     /// This workout's running rest, if any.
     var activeRest: RestTimerStore.Rest? { restTimers.activeRest(for: id) }
@@ -1626,6 +1750,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     /// Ends the workout. Saved → a completion summary to show; nothing
     /// performed → discarded by the domain.
     func finish(now: Date = Date()) {
+        heldRest = nil
         // A revoked workout is left exactly as it is, drafts included.
         guard session.isAuthorized else { return }
         let outcome = session.finish(now: now)
@@ -1646,6 +1771,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     }
 
     func discard() {
+        heldRest = nil
         guard session.isAuthorized else { return }
         if session.discard() {
             finishOutcome = .discarded
@@ -1688,7 +1814,9 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
             }
             let labels = SetTypeNumbering.labels(types.enumerated().map { (setIndex: $0.offset, setType: $0.element) })
             var workingSetsAbove = 0
-            let rows = (0..<step.sets).map { index -> SetRow in
+            // Built in order, so a drop can start from the row above it.
+            var builtRows: [SetRow] = []
+            @MainActor func makeRow(_ index: Int) -> SetRow {
                 let key = RowKey(stepId: step.id, setIndex: index)
                 let setType = types[index]
                 let label = labels[index] ?? .working(index + 1)
@@ -1715,7 +1843,11 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
                 // sets logged above — so a warm-up never shows a working
                 // set's values and a working row follows the set it matches.
                 var draft = drafts[key] ?? Draft(weightKg: nil, reps: step.repsTarget, edited: false)
-                if !draft.weightEdited || !draft.repsEdited {
+                if setType == .drop, let above = builtRows.last {
+                    // A drop starts from the set above it; the user lowers it.
+                    if !draft.weightEdited { draft.weightKg = above.weightKg }
+                    if !draft.repsEdited { draft.reps = above.reps }
+                } else if !draft.weightEdited || !draft.repsEdited {
                     let entry = session.initialEntry(forSetAt: index, of: step, setType: setType, workingOrdinal: workingOrdinal) {
                         self.previousPerformance(for: step)
                     }
@@ -1726,6 +1858,8 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
                 return SetRow(key: key, state: .draft, identity: .draft(draft.rowId), setType: setType, label: label,
                               weightKg: draft.weightKg, reps: draft.reps, duration: draft.duration)
             }
+            for index in 0..<step.sets { builtRows.append(makeRow(index)) }
+            let rows = builtRows
             return ExerciseCard(
                 id: step.id,
                 title: step.title,

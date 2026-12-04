@@ -110,6 +110,11 @@ final class StepResult {
 enum WorkoutSetType: String, CaseIterable {
     case warmup
     case working
+    /// A drop of the working set above it: the nearest working row before it
+    /// in `setIndex` order, with only drops between. Recorded like any set,
+    /// counted in volume and reps, never performance (`WorkingSetSelection`).
+    /// A build without this case reads it as working.
+    case drop
 
     init(storedRawValue: String?) {
         self = storedRawValue.flatMap(WorkoutSetType.init(rawValue:)) ?? .working
@@ -133,28 +138,34 @@ enum SetTypeNumbering {
     enum Label: Equatable {
         case warmup
         case working(Int)
+        /// The working set it drops from (its number; 0 for a drop with no
+        /// working set above it), and its place among that set's drops.
+        case drop(set: Int, number: Int)
 
-        /// "W" / "3".
+        /// "W" / "3" / "D1".
         var shortText: String {
             switch self {
             case .warmup: return "W"
             case let .working(number): return "\(number)"
+            case let .drop(_, number): return "D\(number)"
             }
         }
 
-        /// "W" / "セット 3".
+        /// "W" / "セット 3" / "ドロップ1".
         var text: String {
             switch self {
             case .warmup: return "W"
             case let .working(number): return "セット \(number)"
+            case let .drop(_, number): return "ドロップ\(number)"
             }
         }
 
-        /// "ウォームアップセット" / "セット 3", for VoiceOver.
+        /// "ウォームアップセット" / "セット 3" / "セット 3のドロップ1", for VoiceOver.
         var spokenText: String {
             switch self {
             case .warmup: return "ウォームアップセット"
             case let .working(number): return "セット \(number)"
+            case let .drop(set, number): return set > 0 ? "セット \(set)のドロップ\(number)" : "ドロップ\(number)"
             }
         }
     }
@@ -163,14 +174,27 @@ enum SetTypeNumbering {
     /// any order; each `setIndex` should appear once.
     static func labels(_ rows: [(setIndex: Int, setType: WorkoutSetType)]) -> [Int: Label] {
         var labels: [Int: Label] = [:]
-        var warmupsBefore = 0
+        var unnumberedBefore = 0
+        var lastWorking: Int?
+        var dropsInGroup = 0
         for row in rows.sorted(by: { $0.setIndex < $1.setIndex }) {
             switch row.setType {
             case .warmup:
                 labels[row.setIndex] = .warmup
-                warmupsBefore += 1
+                unnumberedBefore += 1
+                lastWorking = nil
+                dropsInGroup = 0
             case .working:
-                labels[row.setIndex] = .working(row.setIndex + 1 - warmupsBefore)
+                let number = row.setIndex + 1 - unnumberedBefore
+                labels[row.setIndex] = .working(number)
+                lastWorking = number
+                dropsInGroup = 0
+            case .drop:
+                // Not numbered among the sets; names the working set it drops
+                // from (none, for a stray drop read from storage) and its place.
+                dropsInGroup += 1
+                labels[row.setIndex] = .drop(set: lastWorking ?? 0, number: dropsInGroup)
+                unnumberedBefore += 1
             }
         }
         return labels

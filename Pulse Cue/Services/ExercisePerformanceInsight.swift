@@ -107,7 +107,7 @@ enum WorkingSetSelection {
     }
 
     /// The record's working planned count: its `plannedSetsAtExecution`
-    /// snapshot minus the warm-ups recorded in this same record (done or
+    /// snapshot minus the warm-ups and drops recorded in this same record (done or
     /// skipped — either way the row's kind is known). Rows never recorded
     /// have no known kind and stay counted as working, so a missing set keeps
     /// the record incomplete instead of being guessed away. Never subtracts
@@ -121,7 +121,8 @@ enum WorkingSetSelection {
         let snapshots = Set(recordResults.map(\.plannedSetsAtExecution))
         guard snapshots.count <= 1 else { return (nil, true) }
         guard let planned = snapshots.first ?? nil else { return (nil, false) }
-        let warmups = recordResults.filter { $0.setType == .warmup }.count
+        // Drops are rows of their own too, planned like any other.
+        let warmups = recordResults.filter { $0.setType != .working }.count
         guard warmups > 0 else { return (planned, false) }
         let working = planned - warmups
         return working >= 1 ? (working, false) : (nil, true)
