@@ -7249,3 +7249,126 @@ struct FreeWorkoutHeldRestTests {
         #expect(((try? context.fetch(FetchDescriptor<StepResult>())) ?? []).count == 1)
     }
 }
+
+// MARK: - Explicit drop parents (V18)
+
+@MainActor
+struct FreeWorkoutDropParentTests {
+    private struct Fixture {
+        let context: ModelContext
+        let launcher: FreeWorkoutLauncher
+    }
+
+    private func fixture() throws -> Fixture {
+        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let clock = RestClock(), expiry = RestExpiryQueue()
+        let store = RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
+                                   lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                                   scheduleExpiry: { expiry.schedule($0, $1) })
+        let launcher = FreeWorkoutLauncher(drafts: FreeWorkoutDraftStore(), restTimers: store)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        return Fixture(context: context, launcher: launcher)
+    }
+
+    private func bench(_ fx: Fixture) throws -> (FreeWorkoutViewModel, UUID) {
+        fx.launcher.start()
+        let model = try #require(fx.launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        return (model, try #require(model.cards.first?.id))
+    }
+
+    private func rows(_ model: FreeWorkoutViewModel, _ stepId: UUID) -> [FreeWorkoutViewModel.SetRow] {
+        model.cards.first { $0.id == stepId }?.rows ?? []
+    }
+
+    private func results(_ context: ModelContext) -> [StepResult] {
+        ((try? context.fetch(FetchDescriptor<StepResult>())) ?? []).sorted { $0.setIndex < $1.setIndex }
+    }
+
+    private func ref(_ model: FreeWorkoutViewModel, _ stepId: UUID, _ index: Int) -> FreeWorkoutViewModel.RowRef {
+        rows(model, stepId)[index].ref
+    }
+
+    @Test func dropsRecordedAfterTheirSetStoreItAsTheirParent() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        model.addDrop(to: bench)
+        for index in 0..<3 { model.complete(ref(model, bench, index)) }
+        let r = results(fx.context)
+        #expect(r.map(\.setType) == [.working, .drop, .drop])
+        #expect(r[0].dropParentResultId == nil)
+        #expect(r[1].dropParentResultId == r[0].id && r[2].dropParentResultId == r[0].id)
+        #expect(rows(model, bench).map(\.label.shortText) == ["1", "D1", "D2"])
+    }
+
+    @Test func aDropRecordedBeforeItsSetIsLinkedWhenTheSetIs() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        model.complete(ref(model, bench, 1))
+        #expect(results(fx.context).first { $0.setType == .drop }?.dropParentResultId == nil)
+        model.complete(ref(model, bench, 0))
+        let r = results(fx.context)
+        #expect(r[1].dropParentResultId == r[0].id)
+    }
+
+    @Test func aSkippedSetIsStillItsDropsParent() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        model.skip(ref(model, bench, 0))
+        model.complete(ref(model, bench, 1))
+        let r = results(fx.context)
+        #expect(!r[0].done && r[1].dropParentResultId == r[0].id)
+    }
+
+    @Test func eachGroupKeepsItsOwnParentAcrossRemovals() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        model.addSet(to: bench)
+        model.addDrop(to: bench)
+        for index in 0..<4 { model.complete(ref(model, bench, index)) }
+        var r = results(fx.context)
+        let secondSet = r[2].id
+        #expect(r[1].dropParentResultId == r[0].id && r[3].dropParentResultId == secondSet)
+
+        // Removing the first set takes its drop with it; the second group
+        // moves up two places and keeps its parent.
+        model.removeSet(ref(model, bench, 0))
+        r = results(fx.context)
+        #expect(r.map(\.setIndex) == [0, 1])
+        #expect(r[0].id == secondSet && r[1].dropParentResultId == secondSet)
+        #expect(rows(model, bench).map(\.label.shortText) == ["1", "D1"])
+    }
+
+    @Test func removingOneDropLeavesTheOthersLinked() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        model.addDrop(to: bench)
+        for index in 0..<3 { model.complete(ref(model, bench, index)) }
+        let parent = results(fx.context)[0].id
+        model.removeSet(ref(model, bench, 1))
+        let r = results(fx.context)
+        #expect(r.count == 2 && r[1].dropParentResultId == parent)
+    }
+
+    @Test func dropTotalsAndPerformanceAreUnchanged() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.setWeight(100, for: ref(model, bench, 0))
+        model.setReps(8, for: ref(model, bench, 0))
+        model.addDrop(to: bench)
+        model.setWeight(80, for: ref(model, bench, 1))
+        model.setReps(6, for: ref(model, bench, 1))
+        model.complete(ref(model, bench, 0))
+        model.complete(ref(model, bench, 1))
+        let r = results(fx.context)
+        #expect(r[1].dropParentResultId == r[0].id)
+        let working = WorkingSetSelection.performedWorkingSets(r)
+        #expect(working.map(\.id) == [r[0].id])
+    }
+}

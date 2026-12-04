@@ -273,7 +273,7 @@ struct WeeklyPlanRoutineSaveTests {
 struct SavedTrainingPlanTests {
 
     private static func makeContext() throws -> ModelContext {
-        let schema = Schema(versionedSchema: PulseCueSchemaV17.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         return ModelContext(try ModelContainer(for: schema, configurations: [config]))
     }
@@ -334,7 +334,7 @@ struct SavedTrainingPlanTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("store.sqlite")
-        let schema = Schema(versionedSchema: PulseCueSchemaV17.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
         let expectedSteps = Self.candidate().sessions.reduce(0) { $0 + $1.exercises.count }
 
         do {
@@ -1252,7 +1252,7 @@ struct StepResultSetTypeMigrationTests {
     }
 
     private static func openCurrent(_ url: URL) throws -> ModelContext {
-        let schema = Schema(versionedSchema: PulseCueSchemaV17.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
         let container = try ModelContainer(
             for: schema, migrationPlan: PulseCueMigrationPlan.self,
             configurations: ModelConfiguration(schema: schema, url: url)
@@ -1273,7 +1273,7 @@ struct StepResultSetTypeMigrationTests {
         }
         let v16Models = Set(PulseCueSchemaV16.models.map { ObjectIdentifier($0) })
         let v17Models = Set(PulseCueSchemaV17.models.map { ObjectIdentifier($0) })
-        #expect(v17Models.subtracting(v16Models) == [ObjectIdentifier(StepResult.self)])
+        #expect(v17Models.subtracting(v16Models) == [ObjectIdentifier(PulseCueSchemaV17.StepResult.self)])
         #expect(v16Models.subtracting(v17Models) == [ObjectIdentifier(PulseCueSchemaV16.StepResult.self)])
     }
 
@@ -1371,5 +1371,244 @@ struct StepResultSetTypeMigrationTests {
         #expect(result.setTypeRaw == nil && result.setType == .working)
         #expect(result.exerciseIdAtExecution == "bench_press" && result.plannedSetsAtExecution == 3)
         #expect(try context.fetchCount(FetchDescriptor<Session>()) == 1)
+    }
+}
+
+// MARK: - V17 → V18 migration
+
+@MainActor
+struct StepResultDropParentMigrationTests {
+
+    private static func shape(_ schema: any VersionedSchema.Type, _ entity: String = "StepResult") -> Set<String> {
+        let attributes = Schema(versionedSchema: schema).entitiesByName[entity]?.attributes ?? []
+        return Set(attributes.map { "\($0.name)|\($0.isOptional)|\($0.isUnique)|\(String(describing: $0.valueType))" })
+    }
+
+    private static func storeURL(_ tag: String) throws -> (URL, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pulsecue-\(tag)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return (dir, dir.appendingPathComponent("store.sqlite"))
+    }
+
+    private static func openCurrent(_ url: URL) throws -> ModelContext {
+        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+        let container = try ModelContainer(
+            for: schema, migrationPlan: PulseCueMigrationPlan.self,
+            configurations: ModelConfiguration(schema: schema, url: url)
+        )
+        return ModelContext(container)
+    }
+
+    /// Every stored value of a result, keyed by id, for before/after comparison.
+    private static func snapshot(_ r: PulseCueSchemaV17.StepResult) -> [String] {
+        [r.sessionId.uuidString, r.stepId.uuidString, "\(r.setIndex)", "\(r.done)", "\(String(describing: r.actualReps))",
+         "\(String(describing: r.memo))", "\(String(describing: r.ownerAccountID))", "\(String(describing: r.weightKg))",
+         "\(String(describing: r.plannedSetsAtExecution))", "\(String(describing: r.exerciseIdAtExecution))",
+         "\(String(describing: r.exerciseTitleAtExecution))", "\(String(describing: r.actualDurationSeconds))",
+         "\(String(describing: r.repsInReserve))", "\(String(describing: r.setTypeRaw))"]
+    }
+
+    private static func snapshot(_ r: StepResult) -> [String] {
+        [r.sessionId.uuidString, r.stepId.uuidString, "\(r.setIndex)", "\(r.done)", "\(String(describing: r.actualReps))",
+         "\(String(describing: r.memo))", "\(String(describing: r.ownerAccountID))", "\(String(describing: r.weightKg))",
+         "\(String(describing: r.plannedSetsAtExecution))", "\(String(describing: r.exerciseIdAtExecution))",
+         "\(String(describing: r.exerciseTitleAtExecution))", "\(String(describing: r.actualDurationSeconds))",
+         "\(String(describing: r.repsInReserve))", "\(String(describing: r.setTypeRaw))"]
+    }
+
+    @Test("V18 adds exactly one optional UUID to StepResult and changes nothing else")
+    func v18OnlyAddsDropParentResultId() {
+        let v17 = Self.shape(PulseCueSchemaV17.self)
+        let v18 = Self.shape(PulseCueSchemaV18.self)
+        #expect(v17.isSubset(of: v18))
+        #expect(v18.subtracting(v17) == ["dropParentResultId|true|false|\(String(describing: Optional<UUID>.self))"])
+        let names = Schema(versionedSchema: PulseCueSchemaV17.self).entitiesByName.keys.filter { $0 != "StepResult" }
+        #expect(Set(names) == Set(Schema(versionedSchema: PulseCueSchemaV18.self).entitiesByName.keys.filter { $0 != "StepResult" }))
+        for name in names {
+            #expect(Self.shape(PulseCueSchemaV17.self, name) == Self.shape(PulseCueSchemaV18.self, name), "\(name)")
+        }
+        let v17Models = Set(PulseCueSchemaV17.models.map { ObjectIdentifier($0) })
+        let v18Models = Set(PulseCueSchemaV18.models.map { ObjectIdentifier($0) })
+        #expect(v18Models.subtracting(v17Models) == [ObjectIdentifier(StepResult.self)])
+        #expect(v17Models.subtracting(v18Models) == [ObjectIdentifier(PulseCueSchemaV17.StepResult.self)])
+    }
+
+    @Test("A real V17 store reaches V18 with every result and value as it was, parents empty")
+    func v17StoreReachesV18() throws {
+        let (dir, url) = try Self.storeURL("v17to18")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let owner = UUID(), sessionID = UUID(), routineID = UUID(), benchStep = UUID(), treadmillStep = UUID()
+        var before: [UUID: [String]] = [:]
+        do {
+            let schema = Schema(versionedSchema: PulseCueSchemaV17.self)
+            let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
+            let context = ModelContext(container)
+            context.insert(Routine(id: routineID, name: "既存"))
+            context.insert(Session(id: sessionID, routineId: routineID, dayDate: Date(), ownerAccountID: owner))
+            let rows = [
+                PulseCueSchemaV17.StepResult(sessionId: sessionID, stepId: benchStep, setIndex: 0, done: true, actualReps: 5, ownerAccountID: owner, weightKg: 60, plannedSetsAtExecution: 4, exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "ベンチプレス", setTypeRaw: "warmup"),
+                PulseCueSchemaV17.StepResult(sessionId: sessionID, stepId: benchStep, setIndex: 1, done: true, actualReps: 8, memo: "m", ownerAccountID: owner, weightKg: 100, plannedSetsAtExecution: 4, exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "ベンチプレス", repsInReserve: 1),
+                PulseCueSchemaV17.StepResult(sessionId: sessionID, stepId: benchStep, setIndex: 2, done: true, actualReps: 6, ownerAccountID: owner, weightKg: 80, plannedSetsAtExecution: 4, exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "ベンチプレス", setTypeRaw: "drop"),
+                PulseCueSchemaV17.StepResult(sessionId: sessionID, stepId: benchStep, setIndex: 3, done: false, ownerAccountID: owner, plannedSetsAtExecution: 4, exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "ベンチプレス", setTypeRaw: "drop"),
+                PulseCueSchemaV17.StepResult(sessionId: sessionID, stepId: treadmillStep, setIndex: 0, done: true, ownerAccountID: owner, plannedSetsAtExecution: 1, exerciseIdAtExecution: "treadmill_warmup", exerciseTitleAtExecution: "トレッドミルウォームアップ", actualDurationSeconds: 600),
+            ]
+            for row in rows {
+                context.insert(row)
+                before[row.id] = Self.snapshot(row)
+            }
+            try context.save()
+        }
+
+        let context = try Self.openCurrent(url)
+        let results = try context.fetch(FetchDescriptor<StepResult>())
+        #expect(results.count == 5)
+        #expect(Set(results.map(\.id)) == Set(before.keys))
+        for result in results {
+            #expect(Self.snapshot(result) == before[result.id], "values changed for setIndex \(result.setIndex)")
+        }
+        #expect(results.allSatisfy { $0.dropParentResultId == nil })     // the migration never links
+        let sessions = try context.fetch(FetchDescriptor<Session>())
+        #expect(sessions.map(\.id) == [sessionID] && sessions.first?.ownerAccountID == owner)
+        #expect(try context.fetch(FetchDescriptor<Routine>()).map(\.id) == [routineID])
+
+        // The separate back-fill then links the drops after the working set.
+        #expect(DropParentBackfill.run(in: context) == .linked(2))
+        let parent = try #require(results.first { $0.setIndex == 1 && $0.stepId == benchStep })
+        #expect(results.filter { $0.setType == .drop }.allSatisfy { $0.dropParentResultId == parent.id })
+        let reopened = try Self.openCurrent(url).fetch(FetchDescriptor<StepResult>())
+        #expect(reopened.filter { $0.dropParentResultId == parent.id }.count == 2)
+    }
+}
+
+// MARK: - Drop parent back-fill
+
+@MainActor
+struct DropParentBackfillTests {
+
+    private static func context() throws -> ModelContext {
+        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+        return ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+    }
+
+    private struct SaveFailed: Error {}
+
+    @discardableResult
+    private static func insert(_ context: ModelContext, session: UUID, step: UUID, owner: UUID? = nil, _ index: Int, _ raw: String?, parent: UUID? = nil) -> StepResult {
+        let result = StepResult(sessionId: session, stepId: step, setIndex: index, done: true, actualReps: 5,
+                                ownerAccountID: owner, setTypeRaw: raw, dropParentResultId: parent)
+        context.insert(result)
+        return result
+    }
+
+    @Test func linksOnlyDropsWhoseParentPositionLeavesNoDoubt() throws {
+        let context = try Self.context()
+        let s = UUID(), step = UUID()
+        let w0 = Self.insert(context, session: s, step: step, 0, nil)
+        let d1 = Self.insert(context, session: s, step: step, 1, "drop")
+        let d2 = Self.insert(context, session: s, step: step, 2, "drop")
+        let w3 = Self.insert(context, session: s, step: step, 3, "working")       // explicit working value
+        let d4 = Self.insert(context, session: s, step: step, 4, "drop")
+        try context.save()
+        #expect(DropParentBackfill.run(in: context) == .linked(3))
+        #expect(d1.dropParentResultId == w0.id && d2.dropParentResultId == w0.id && d4.dropParentResultId == w3.id)
+        #expect(w0.dropParentResultId == nil && w3.dropParentResultId == nil)
+    }
+
+    @Test func neverCrossesAWarmupAnUnknownKindOrAGapAndLeavesStrayDropsEmpty() throws {
+        let context = try Self.context()
+        let s = UUID(), step = UUID()
+        Self.insert(context, session: s, step: step, 0, nil)
+        Self.insert(context, session: s, step: step, 1, "warmup")
+        let afterWarmup = Self.insert(context, session: s, step: step, 2, "drop")
+        Self.insert(context, session: s, step: step, 3, "cluster")                // unknown: reads as working, never a parent
+        let afterUnknown = Self.insert(context, session: s, step: step, 4, "drop")
+        let otherStep = UUID()
+        let first = Self.insert(context, session: s, step: otherStep, 0, "drop")  // nothing above it
+        Self.insert(context, session: s, step: otherStep, 1, nil)
+        let afterGap = Self.insert(context, session: s, step: otherStep, 3, "drop") // index 2 missing
+        try context.save()
+        #expect(DropParentBackfill.run(in: context) == .linked(0))
+        for drop in [afterWarmup, afterUnknown, first, afterGap] { #expect(drop.dropParentResultId == nil) }
+        #expect(afterUnknown.setType == .drop)
+    }
+
+    @Test func staysWithinOneSessionStepAndOwner() throws {
+        let context = try Self.context()
+        let s = UUID(), step = UUID(), owner = UUID()
+        Self.insert(context, session: UUID(), step: step, 0, nil)                 // another session, same step id
+        Self.insert(context, session: s, step: UUID(), 0, nil)                    // same session, another step
+        let lonely = Self.insert(context, session: s, step: step, 1, "drop")
+        Self.insert(context, session: s, step: step, owner: UUID(), 0, nil)       // another owner at index 0
+        let other = UUID()
+        Self.insert(context, session: other, step: step, owner: owner, 0, nil)
+        let mine = Self.insert(context, session: other, step: step, owner: owner, 1, "drop")
+        try context.save()
+        #expect(DropParentBackfill.run(in: context) == .linked(1))
+        #expect(lonely.dropParentResultId == nil)
+        #expect(mine.dropParentResultId != nil)
+        let parent = try #require(try context.fetch(FetchDescriptor<StepResult>()).first { $0.id == mine.dropParentResultId })
+        #expect(parent.sessionId == other && parent.ownerAccountID == owner && parent.setIndex == 0)
+    }
+
+    @Test func isIdempotentAndNeverRewritesAStoredParentValidOrNot() throws {
+        let context = try Self.context()
+        let s = UUID(), step = UUID()
+        let w0 = Self.insert(context, session: s, step: step, 0, nil)
+        let missing = UUID()
+        let invalid = Self.insert(context, session: s, step: step, 1, "drop", parent: missing)
+        let d2 = Self.insert(context, session: s, step: step, 2, "drop")
+        try context.save()
+        #expect(DropParentBackfill.run(in: context) == .linked(1))
+        #expect(d2.dropParentResultId == w0.id)
+        #expect(invalid.dropParentResultId == missing)                             // not moved to w0
+        #expect(DropParentBackfill.run(in: context) == .linked(0))
+        #expect(d2.dropParentResultId == w0.id && invalid.dropParentResultId == missing)
+
+        let siblings = StepResultWriter.results(in: context, sessionId: s, stepId: step)
+        #expect(DropParentLink.parent(of: invalid, among: siblings) == .invalid)
+        #expect(DropParentLink.parent(of: d2, among: siblings) == .explicit(w0.id))
+    }
+
+    @Test func aFailedSaveRollsBackAndTheNextRunLinks() throws {
+        let context = try Self.context()
+        let s = UUID(), step = UUID()
+        let w0 = Self.insert(context, session: s, step: step, 0, nil)
+        let d1 = Self.insert(context, session: s, step: step, 1, "drop")
+        try context.save()
+        #expect(DropParentBackfill.run(in: context, save: { _ in throw SaveFailed() }) == .failed)
+        #expect(d1.dropParentResultId == nil)
+        #expect(DropParentBackfill.run(in: context) == .linked(1))
+        #expect(d1.dropParentResultId == w0.id)
+    }
+
+    @Test func anExplicitParentMustBeAWorkingSetOfTheSameRecordAndNotItself() throws {
+        let context = try Self.context()
+        let s = UUID(), step = UUID()
+        let w0 = Self.insert(context, session: s, step: step, 0, nil)
+        let warm = Self.insert(context, session: s, step: step, 1, "warmup")
+        let d2 = Self.insert(context, session: s, step: step, 2, "drop")
+        let elsewhere = Self.insert(context, session: UUID(), step: step, 0, nil)
+        let toWarmup = Self.insert(context, session: s, step: step, 3, "drop", parent: warm.id)
+        let toDrop = Self.insert(context, session: s, step: step, 4, "drop", parent: d2.id)
+        let toSelf = Self.insert(context, session: s, step: step, 5, "drop")
+        toSelf.dropParentResultId = toSelf.id
+        let toOtherSession = Self.insert(context, session: s, step: step, 6, "drop", parent: elsewhere.id)
+        let all = try context.fetch(FetchDescriptor<StepResult>())
+        for drop in [toWarmup, toDrop, toSelf, toOtherSession] {
+            #expect(DropParentLink.parent(of: drop, among: all) == .invalid)
+        }
+        #expect(DropParentLink.canBeParent(w0, of: d2))
+    }
+
+    @Test func changingADropToAnotherKindDropsItsParent() throws {
+        let context = try Self.context()
+        let s = UUID()
+        let step = Step(routineId: UUID(), order: 0, title: "ベンチプレス", sets: 2, repsTarget: 8, restSeconds: 0, exerciseId: "bench_press")
+        context.insert(step)
+        let w0 = Self.insert(context, session: s, step: step.id, 0, nil)
+        let d1 = Self.insert(context, session: s, step: step.id, 1, "drop", parent: w0.id)
+        #expect(StepResultWriter.recordSetType(.working, in: context, resultId: d1.id, sessionId: s, step: step) != nil)
+        #expect(d1.dropParentResultId == nil && d1.setTypeRaw == nil)
     }
 }

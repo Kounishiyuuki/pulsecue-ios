@@ -366,7 +366,7 @@ final class FreeWorkoutSession {
 
     private func write(setIndex: Int, of step: Step, done: Bool, reps: Int?, weightKg: Double?, durationSeconds: Int? = nil, setType: WorkoutSetType? = nil) -> StepResult? {
         guard isActive, owns(step), (0..<step.sets).contains(setIndex) else { return nil }
-        return StepResultWriter.record(
+        let result = StepResultWriter.record(
             in: context,
             sessionId: session.id,
             ownerAccountID: session.ownerAccountID,
@@ -379,6 +379,10 @@ final class FreeWorkoutSession {
             plannedSets: .currentStepSets,
             setType: setType
         )
+        // A drop recorded after its parent is linked now; one recorded first
+        // is linked when the parent is.
+        DropParentLink.linkMissing(in: results(for: step))
+        return result
     }
 
     private func syncPlannedSets(for step: Step) {

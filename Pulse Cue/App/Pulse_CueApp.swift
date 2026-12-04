@@ -181,17 +181,21 @@ final class AppRuntime {
         }
         #endif
         let modelConfiguration = ModelConfiguration(
-            schema: Schema(versionedSchema: PulseCueSchemaV17.self),
+            schema: Schema(versionedSchema: PulseCueSchemaV18.self),
             isStoredInMemoryOnly: inMemory
         )
 
         do {
             let container = try ModelContainer(
-                for: Schema(versionedSchema: PulseCueSchemaV17.self),
+                for: Schema(versionedSchema: PulseCueSchemaV18.self),
                 migrationPlan: PulseCueMigrationPlan.self,
                 configurations: modelConfiguration
             )
             try PulseCueSchemaV8.backfillScopedDayKeys(in: ModelContext(container))
+            // Not part of the migration and never fatal: a failed pass leaves
+            // every drop as it was, read by position, and the next launch
+            // tries again.
+            DropParentBackfill.run(in: ModelContext(container))
             return container
         } catch {
             fatalError("Could not create ModelContainer: \(error)")
@@ -1320,9 +1324,80 @@ enum PulseCueSchemaV16: VersionedSchema {
 /// column for it.
 enum PulseCueSchemaV17: VersionedSchema {
     static var versionIdentifier = Schema.Version(17, 0, 0)
+
+    /// `StepResult` exactly as it shipped in V17. Frozen when V18 added
+    /// `dropParentResultId` so V17 keeps describing the on-disk shape.
+    @Model
+    final class StepResult {
+        @Attribute(.unique) var id: UUID
+        var sessionId: UUID
+        var stepId: UUID
+        var setIndex: Int
+        var done: Bool
+        var actualReps: Int?
+        var memo: String?
+        var ownerAccountID: UUID?
+        var weightKg: Double?
+        var plannedSetsAtExecution: Int?
+        var exerciseIdAtExecution: String?
+        var exerciseTitleAtExecution: String?
+        var actualDurationSeconds: Int?
+        var repsInReserve: Int?
+        var setTypeRaw: String?
+
+        init(
+            id: UUID = UUID(),
+            sessionId: UUID,
+            stepId: UUID,
+            setIndex: Int,
+            done: Bool,
+            actualReps: Int? = nil,
+            memo: String? = nil,
+            ownerAccountID: UUID? = nil,
+            weightKg: Double? = nil,
+            plannedSetsAtExecution: Int? = nil,
+            exerciseIdAtExecution: String? = nil,
+            exerciseTitleAtExecution: String? = nil,
+            actualDurationSeconds: Int? = nil,
+            repsInReserve: Int? = nil,
+            setTypeRaw: String? = nil
+        ) {
+            self.id = id
+            self.sessionId = sessionId
+            self.stepId = stepId
+            self.setIndex = setIndex
+            self.done = done
+            self.actualReps = actualReps
+            self.memo = memo
+            self.ownerAccountID = ownerAccountID
+            self.weightKg = weightKg
+            self.plannedSetsAtExecution = plannedSetsAtExecution
+            self.exerciseIdAtExecution = exerciseIdAtExecution
+            self.exerciseTitleAtExecution = exerciseTitleAtExecution
+            self.actualDurationSeconds = actualDurationSeconds
+            self.repsInReserve = repsInReserve
+            self.setTypeRaw = setTypeRaw
+        }
+    }
+
     static var models: [any PersistentModel.Type] {
         PulseCueSchemaV16.models.map {
-            ObjectIdentifier($0) == ObjectIdentifier(PulseCueSchemaV16.StepResult.self) ? StepResult.self : $0
+            ObjectIdentifier($0) == ObjectIdentifier(PulseCueSchemaV16.StepResult.self) ? PulseCueSchemaV17.StepResult.self : $0
+        }
+    }
+}
+
+/// Adds `StepResult.dropParentResultId`: the working set a drop belongs to,
+/// by its `StepResult.id`. Optional, so the stage is lightweight and every
+/// existing result migrates to `nil`; existing drops keep reading their
+/// parent from position until `DropParentBackfill` links them, a separate
+/// step that never runs inside the migration. Local only for now: the server
+/// `step_results` table has no column for it.
+enum PulseCueSchemaV18: VersionedSchema {
+    static var versionIdentifier = Schema.Version(18, 0, 0)
+    static var models: [any PersistentModel.Type] {
+        PulseCueSchemaV17.models.map {
+            ObjectIdentifier($0) == ObjectIdentifier(PulseCueSchemaV17.StepResult.self) ? StepResult.self : $0
         }
     }
 }
@@ -1346,7 +1421,8 @@ enum PulseCueMigrationPlan: SchemaMigrationPlan {
             PulseCueSchemaV14.self,
             PulseCueSchemaV15.self,
             PulseCueSchemaV16.self,
-            PulseCueSchemaV17.self
+            PulseCueSchemaV17.self,
+            PulseCueSchemaV18.self
         ]
     }
 
@@ -1415,6 +1491,10 @@ enum PulseCueMigrationPlan: SchemaMigrationPlan {
             .lightweight(
                 fromVersion: PulseCueSchemaV16.self,
                 toVersion: PulseCueSchemaV17.self
+            ),
+            .lightweight(
+                fromVersion: PulseCueSchemaV17.self,
+                toVersion: PulseCueSchemaV18.self
             )
         ]
     }

@@ -64,6 +64,13 @@ final class StepResult {
     /// `setType`; set only through `StepResultWriter`. Timed sets never carry
     /// one. Independent of `Step.isWarmup`, which marks a whole exercise.
     var setTypeRaw: String?
+    /// The working set this drop belongs to, by its `StepResult.id` (schema
+    /// V18+). Only a drop carries one, and only when its parent was recorded
+    /// and could be told for certain; `nil` otherwise — every pre-V18 result,
+    /// a drop whose parent was not recorded yet, and a stray drop. A drop with
+    /// `nil` reads its parent from position (`DropParentLink`). Set only by
+    /// `DropParentLink.linkMissing`; never rewritten to another parent.
+    var dropParentResultId: UUID?
 
     init(
         id: UUID = UUID(),
@@ -80,7 +87,8 @@ final class StepResult {
         exerciseTitleAtExecution: String? = nil,
         actualDurationSeconds: Int? = nil,
         repsInReserve: Int? = nil,
-        setTypeRaw: String? = nil
+        setTypeRaw: String? = nil,
+        dropParentResultId: UUID? = nil
     ) {
         self.id = id
         self.sessionId = sessionId
@@ -97,6 +105,7 @@ final class StepResult {
         self.actualDurationSeconds = actualDurationSeconds
         self.repsInReserve = repsInReserve
         self.setTypeRaw = setTypeRaw
+        self.dropParentResultId = dropParentResultId
     }
 
     /// The set's kind as stored: `nil` and any value this version does not
@@ -444,6 +453,8 @@ enum StepResultWriter {
             } else if let setType {
                 existing.setTypeRaw = setType.storedRawValue
             }
+            // Only a drop has a parent.
+            if existing.setType != .drop { existing.dropParentResultId = nil }
             return existing
         }
         let firstSibling = siblings.min { $0.setIndex < $1.setIndex }
@@ -518,6 +529,7 @@ enum StepResultWriter {
               WorkoutSetSemantics.countsReps(exerciseId: result.exerciseIdAtExecution ?? step.exerciseId)
         else { return nil }
         result.setTypeRaw = setType.storedRawValue
+        if setType != .drop { result.dropParentResultId = nil }
         return result
     }
 
@@ -527,5 +539,146 @@ enum StepResultWriter {
             predicate: #Predicate<StepResult> { $0.sessionId == sessionId && $0.stepId == stepId }
         )
         return (try? context.fetch(descriptor)) ?? []
+    }
+}
+
+/// Which working set a drop belongs to.
+///
+/// A drop's explicit `dropParentResultId` wins when it is valid. A drop
+/// without one (recorded before V18, or before its parent was recorded) reads
+/// its parent from position, and only when position leaves no doubt. An
+/// explicit parent that is no longer valid is never swapped for another set:
+/// the drop then has no parent.
+enum DropParentLink {
+
+    enum Parent: Equatable {
+        /// Its stored parent, still valid.
+        case explicit(UUID)
+        /// No stored parent; position names this one without doubt.
+        case position(UUID)
+        /// No stored parent and position is ambiguous or names none.
+        case none
+        /// A stored parent that is missing, not a working set, or not in the
+        /// same record and owner.
+        case invalid
+    }
+
+    /// Stored as a working set — `nil`, or the working raw value written by
+    /// hand. A value this version does not know reads as working for display
+    /// but is never trusted as a parent.
+    static func isWorking(_ result: StepResult) -> Bool {
+        result.setTypeRaw == nil || result.setTypeRaw == WorkoutSetType.working.rawValue
+    }
+
+    static func isDrop(_ result: StepResult) -> Bool {
+        result.setTypeRaw == WorkoutSetType.drop.rawValue
+    }
+
+    /// Whether `parent` may be `drop`'s parent: another result of the same
+    /// session, step and owner, stored as a working set.
+    static func canBeParent(_ parent: StepResult, of drop: StepResult) -> Bool {
+        parent.id != drop.id
+            && parent.sessionId == drop.sessionId
+            && parent.stepId == drop.stepId
+            && parent.ownerAccountID == drop.ownerAccountID
+            && isWorking(parent)
+    }
+
+    /// The parent position gives: walking down from the row above, every
+    /// `setIndex` must hold exactly one result of the same record; drops are
+    /// passed over and the first working set is the parent. A warm-up, an
+    /// unknown kind, a missing or doubled index, or the start of the record
+    /// gives none.
+    static func positionalParent(of drop: StepResult, among siblings: [StepResult]) -> StepResult? {
+        let record = siblings.filter {
+            $0.sessionId == drop.sessionId && $0.stepId == drop.stepId && $0.ownerAccountID == drop.ownerAccountID
+        }
+        let byIndex = Dictionary(grouping: record, by: \.setIndex)
+        var index = drop.setIndex - 1
+        while index >= 0 {
+            guard let atIndex = byIndex[index], atIndex.count == 1, let row = atIndex.first else { return nil }
+            if isDrop(row) {
+                index -= 1
+                continue
+            }
+            return canBeParent(row, of: drop) ? row : nil
+        }
+        return nil
+    }
+
+    /// The parent of `drop` among the results of its record.
+    static func parent(of drop: StepResult, among siblings: [StepResult]) -> Parent {
+        if let parentId = drop.dropParentResultId {
+            guard let parent = siblings.first(where: { $0.id == parentId }), canBeParent(parent, of: drop) else {
+                return .invalid
+            }
+            return .explicit(parentId)
+        }
+        return positionalParent(of: drop, among: siblings).map { .position($0.id) } ?? .none
+    }
+
+    /// Stores the parent of each drop in `siblings` that has none yet and
+    /// whose parent position gives without doubt. A drop with a stored
+    /// parent, valid or not, is left alone, so running it again changes
+    /// nothing. Returns the drops it linked; does not save.
+    @discardableResult
+    static func linkMissing(in siblings: [StepResult]) -> [StepResult] {
+        var linked: [StepResult] = []
+        for drop in siblings where isDrop(drop) && drop.dropParentResultId == nil {
+            if let parent = positionalParent(of: drop, among: siblings) {
+                drop.dropParentResultId = parent.id
+                linked.append(drop)
+            }
+        }
+        return linked
+    }
+}
+
+/// Links the drops recorded before V18 to their parents, once the store is
+/// open. Separate from the migration, which only adds the empty field.
+///
+/// Reads only drops without a parent and the records they are in, so a store
+/// with none costs one small fetch. Links only within one record and owner;
+/// never touches a drop that has a parent. One save for the whole pass; if
+/// it fails, every change is rolled back and the next launch tries again —
+/// meanwhile the drops read their parent from position exactly as before.
+enum DropParentBackfill {
+
+    enum Outcome: Equatable {
+        case linked(Int)
+        case failed
+    }
+
+    @discardableResult
+    static func run(in context: ModelContext, save: ((ModelContext) throws -> Void)? = nil) -> Outcome {
+        let dropRaw: String? = WorkoutSetType.drop.rawValue
+        let descriptor = FetchDescriptor<StepResult>(
+            predicate: #Predicate<StepResult> { $0.setTypeRaw == dropRaw && $0.dropParentResultId == nil }
+        )
+        guard let unlinked = try? context.fetch(descriptor) else { return .failed }
+        let records = Set(unlinked.map { RecordKey(sessionId: $0.sessionId, stepId: $0.stepId) })
+        var linked: [StepResult] = []
+        for record in records {
+            linked += DropParentLink.linkMissing(
+                in: StepResultWriter.results(in: context, sessionId: record.sessionId, stepId: record.stepId)
+            )
+        }
+        guard !linked.isEmpty else { return .linked(0) }
+        do {
+            if let save { try save(context) } else { try context.save() }
+            return .linked(linked.count)
+        } catch {
+            // `rollback()` alone does not reset objects already in memory, so
+            // the links are undone by hand first: nothing half-linked is left
+            // for a later save to write.
+            for drop in linked { drop.dropParentResultId = nil }
+            context.rollback()
+            return .failed
+        }
+    }
+
+    private struct RecordKey: Hashable {
+        let sessionId: UUID
+        let stepId: UUID
     }
 }
