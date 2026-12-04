@@ -2330,19 +2330,21 @@ struct WorkoutSetTypeTests {
     private func results(_ free: FreeWorkoutSession, _ step: Step) -> [StepResult] { free.results(for: step) }
 
     // A–D: reading what is stored.
-    @Test func storedValuesReadAsWarmupOrWorkingAndNothingElse() {
+    @Test func storedValuesReadAsTheirKindAndUnknownOnesAsWorking() {
         #expect(WorkoutSetType(storedRawValue: nil) == .working)
         #expect(WorkoutSetType(storedRawValue: "warmup") == .warmup)
         #expect(WorkoutSetType(storedRawValue: "working") == .working)
-        #expect(WorkoutSetType(storedRawValue: "drop") == .working)       // unknown: working, never warm-up
+        #expect(WorkoutSetType(storedRawValue: "drop") == .drop)
+        #expect(WorkoutSetType(storedRawValue: "cluster") == .working)    // unknown: working, never warm-up
         #expect(WorkoutSetType(storedRawValue: "") == .working)
-        #expect(WorkoutSetType.allCases == [.warmup, .working])
+        #expect(WorkoutSetType.allCases == [.warmup, .working, .drop])
         #expect(WorkoutSetType.working.storedRawValue == nil)
         #expect(WorkoutSetType.warmup.storedRawValue == "warmup")
 
-        let unknown = StepResult(sessionId: UUID(), stepId: UUID(), setIndex: 0, done: true, setTypeRaw: "drop")
+        #expect(WorkoutSetType.drop.storedRawValue == "drop")
+        let unknown = StepResult(sessionId: UUID(), stepId: UUID(), setIndex: 0, done: true, setTypeRaw: "cluster")
         #expect(unknown.setType == .working)
-        #expect(unknown.setTypeRaw == "drop")                               // reading never rewrites it
+        #expect(unknown.setTypeRaw == "cluster")                            // reading never rewrites it
         #expect(StepResult(sessionId: UUID(), stepId: UUID(), setIndex: 0, done: true).setTypeRaw == nil)
     }
 
@@ -6898,5 +6900,205 @@ struct FreeWorkoutRowIdentityTests {
         }
         #expect(rows(model, bench) == before)
         #expect(results(context).map { [$0.weightKg, $0.done ? 1.0 : 0.0] } == recorded)
+    }
+}
+
+/// Drop sets in Free Workout: a drop follows its working set (by `setIndex`),
+/// is recorded with its own weight, reps, RIR and state, counts in volume and
+/// reps, never in working performance, and the group's rest starts only once
+/// its last set is done.
+@MainActor
+struct FreeWorkoutDropSetTests {
+    private typealias Ref = FreeWorkoutViewModel.RowRef
+
+    private struct Fixture {
+        let context: ModelContext
+        let launcher: FreeWorkoutLauncher
+    }
+
+    private func fixture() throws -> Fixture {
+        let schema = Schema([Routine.self, Step.self, Session.self, StepResult.self, DayLog.self])
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let clock = RestClock(), expiry = RestExpiryQueue()
+        let store = RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
+                                   lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                                   scheduleExpiry: { expiry.schedule($0, $1) })
+        let launcher = FreeWorkoutLauncher(drafts: FreeWorkoutDraftStore(), restTimers: store)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        return Fixture(context: context, launcher: launcher)
+    }
+
+    private func bench(_ fx: Fixture, sets: Int = 1) throws -> (FreeWorkoutViewModel, UUID) {
+        fx.launcher.start()
+        let model = try #require(fx.launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        let stepId = try #require(model.cards.first?.id)
+        for _ in 1..<sets { model.addSet(to: stepId) }
+        return (model, stepId)
+    }
+
+    private func rows(_ model: FreeWorkoutViewModel, _ stepId: UUID) -> [FreeWorkoutViewModel.SetRow] {
+        model.cards.first { $0.id == stepId }?.rows ?? []
+    }
+
+    private func results(_ context: ModelContext) -> [StepResult] {
+        ((try? context.fetch(FetchDescriptor<StepResult>())) ?? []).sorted { $0.setIndex < $1.setIndex }
+    }
+
+    private func ref(_ model: FreeWorkoutViewModel, _ stepId: UUID, _ index: Int) -> Ref { rows(model, stepId)[index].ref }
+
+    @Test func aDropFollowsItsWorkingSetUnnumberedAndStartsFromIt() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.setWeight(100, for: ref(model, bench, 0))
+        model.setReps(8, for: ref(model, bench, 0))
+        #expect(model.canAddDrop(to: bench))
+        model.addDrop(to: bench)
+        model.addDrop(to: bench)
+        let r = rows(model, bench)
+        #expect(r.map(\.setType) == [.working, .drop, .drop])
+        #expect(r.map(\.label.shortText) == ["1", "D", "D"])
+        #expect(r[1].label.spokenText == "セット 1のドロップ")
+        #expect(r[1].weightKg == 100 && r[1].reps == 8 && r[1].state == .draft)
+        #expect(Set(r.map(\.identity)).count == 3)
+        // The next working set keeps its own number and defaults.
+        model.addSet(to: bench)
+        #expect(rows(model, bench)[3].setType == .working && rows(model, bench)[3].label == .working(2))
+    }
+
+    @Test func noDropAfterAWarmupOrOnATimedExercise() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.setSetType(.warmup, for: rows(model, bench)[0].identity, at: rows(model, bench)[0].key)
+        #expect(!model.canAddDrop(to: bench))
+        model.addDrop(to: bench)
+        #expect(rows(model, bench).count == 1)
+        model.addExercise(exerciseId: "treadmill_warmup", title: "トレッドミルウォームアップ")
+        let timed = try #require(model.cards.last)
+        #expect(!timed.tracksReps)
+        #expect(!model.canAddDrop(to: timed.id))
+    }
+
+    @Test func theRestStartsOnlyWhenTheGroupsLastSetIsDone() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        model.complete(ref(model, bench, 0))
+        #expect(model.activeRest == nil, "a rest started mid-group")
+        model.complete(ref(model, bench, 1))
+        #expect(model.activeRest != nil, "no rest once the drop was done")
+    }
+
+    @Test func aDropAddedAfterTheSetWasDoneEndsItsRestUntilTheDropIsDone() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.complete(ref(model, bench, 0))
+        let first = try #require(model.activeRest?.token)
+        model.addDrop(to: bench)
+        #expect(model.activeRest == nil)
+        model.complete(ref(model, bench, 1))
+        let second = try #require(model.activeRest?.token)
+        #expect(second != first)
+    }
+
+    @Test func dropsAreRecordedAndCountedInVolumeButNeverAsPerformance() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        // Working 100×8, its drop 80×6 (RIR 0), then working 100×7.
+        model.setWeight(100, for: ref(model, bench, 0)); model.setReps(8, for: ref(model, bench, 0))
+        model.complete(ref(model, bench, 0))
+        model.addDrop(to: bench)
+        model.setWeight(80, for: ref(model, bench, 1)); model.setReps(6, for: ref(model, bench, 1))
+        model.complete(ref(model, bench, 1))
+        model.setRepsInReserve(0, for: ref(model, bench, 1))
+        model.addSet(to: bench)
+        #expect(rows(model, bench)[2].weightKg == 100, "a working set took its default from the drop")
+        model.setReps(7, for: ref(model, bench, 2))
+        model.complete(ref(model, bench, 2))
+
+        let logged = results(fx.context)
+        #expect(logged.map(\.setType) == [.working, .drop, .working])
+        let drop = logged[1]
+        #expect(drop.done && drop.weightKg == 80 && drop.actualReps == 6 && drop.repsInReserve == 0)
+        #expect(drop.setTypeRaw == "drop")
+        let performed = WorkingSetSelection.performedWorkingSets(logged)
+        #expect(performed.map(\.setIndex) == [0, 2] && performed.allSatisfy { $0.weightKg == 100 })
+
+        model.finish()
+        let summary = try #require(model.completion)
+        #expect(summary.totalReps == 8 + 6 + 7)
+        #expect(summary.totalVolumeKg == 100 * 8 + 80 * 6 + 100 * 7)
+    }
+
+    @Test func thePlannedWorkingCountLeavesDropsOut() {
+        let session = UUID(), step = UUID()
+        func result(_ index: Int, _ type: WorkoutSetType) -> StepResult {
+            StepResult(sessionId: session, stepId: step, setIndex: index, done: true, actualReps: 8,
+                       plannedSetsAtExecution: 4, setTypeRaw: type.storedRawValue)
+        }
+        let record = [result(0, .working), result(1, .drop), result(2, .drop), result(3, .working)]
+        let planned = WorkingSetSelection.plannedWorkingSetCount(recordResults: record)
+        #expect(planned.count == 2 && !planned.isInconsistent)
+    }
+
+    @Test func removingAWorkingSetTakesItsDropsAndNothingElse() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        model.addDrop(to: bench)
+        model.addSet(to: bench)
+        model.setWeight(60, for: ref(model, bench, 3))
+        let next = rows(model, bench)[3]
+        model.removeSet(ref(model, bench, 0))
+        #expect(rows(model, bench).count == 1)
+        #expect(rows(model, bench)[0].identity == next.identity && rows(model, bench)[0].weightKg == 60)
+        // A drop alone goes alone.
+        model.addDrop(to: bench)
+        model.addDrop(to: bench)
+        model.removeSet(ref(model, bench, 1))
+        #expect(rows(model, bench).map(\.setType) == [.working, .drop])
+    }
+
+    @Test func aDropAndASetWithDropsKeepTheirKind() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        #expect(!model.acceptsSetType(rows(model, bench)[0].key))
+        #expect(!model.acceptsSetType(rows(model, bench)[1].key))
+        let working = rows(model, bench)[0]
+        model.setSetType(.warmup, for: working.identity, at: working.key)
+        #expect(rows(model, bench).map(\.setType) == [.working, .drop])
+    }
+
+    @Test func aStaleActionForARemovedDropIsRefused() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        let drop = ref(model, bench, 1)
+        model.removeSet(drop)
+        model.addSet(to: bench)
+        let after = rows(model, bench)
+        model.setWeight(5, for: drop)
+        model.complete(drop)
+        #expect(rows(model, bench) == after)
+        #expect(results(fx.context).isEmpty)
+    }
+
+    @Test func historyNumbersWorkingSetsAroundTheirDrops() {
+        let labels = SetTypeNumbering.labels([(0, .warmup), (1, .working), (2, .drop), (3, .working), (4, .drop), (5, .drop)])
+        #expect(labels[0] == .warmup && labels[1] == .working(1) && labels[2] == .drop(1))
+        #expect(labels[3] == .working(2) && labels[4] == .drop(2) && labels[5] == .drop(2))
+    }
+
+    @Test func anOpenDropSurvivesClosingAndResumingTheScreen() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.addDrop(to: bench)
+        let drop = rows(model, bench)[1]
+        fx.launcher.workoutScreenClosed(model)
+        fx.launcher.resume(try #require(fx.launcher.candidates.first))
+        let reopened = try #require(fx.launcher.presented)
+        #expect(rows(reopened, bench).map(\.setType) == [.working, .drop])
+        #expect(rows(reopened, bench)[1].identity == drop.identity)
     }
 }

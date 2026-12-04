@@ -397,6 +397,27 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         XCTAssertFalse(rest.waitForExistence(timeout: 2))
     }
 
+    /// A drop added after a set holds that set's rest back until the drop is
+    /// done: no rest mid-group, one once the group's last set is logged.
+    @MainActor
+    func testADropHoldsTheRestUntilItIsDone() throws {
+        let app = openBenchWorkout()
+        addTeardownBlock { [weak self] in self?.discardFreeWorkout(app, asserting: false) }
+        let rest = app.descendants(matching: .any)["freeWorkout.restTime"]
+        app.buttons["セット1を完了"].firstMatch.tap()
+        XCTAssertTrue(rest.waitForExistence(timeout: 5))
+        let addDrop = app.buttons["ドロップを追加"]
+        for _ in 0..<4 where !addDrop.isHittable { app.swipeUp() }
+        addDrop.tap()
+        XCTAssertFalse(rest.waitForExistence(timeout: 2), "the rest kept running into the drop")
+        let completeDrop = app.buttons["セット1のドロップを完了"].firstMatch
+        XCTAssertTrue(completeDrop.waitForExistence(timeout: 5), "no drop row")
+        snapshot(app, "freeWorkout-drop")
+        completeDrop.tap()
+        XCTAssertTrue(rest.waitForExistence(timeout: 5), "no rest after the drop")
+        app.buttons["休憩を終了"].tap()
+    }
+
     // MARK: Swipe to resize — one responsibility per test, so a failure
     // says which one broke. Each discards its workout so the next starts clean.
 

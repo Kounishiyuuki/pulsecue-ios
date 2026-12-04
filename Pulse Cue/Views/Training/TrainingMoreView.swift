@@ -440,6 +440,21 @@ struct FreeWorkoutView: View {
             .buttonStyle(.plain)
             .foregroundStyle(AppTheme.accent)
             .disabled(!card.canAddSet)
+
+            // Only right after a working set or its drops: a drop always
+            // drops from the working set above it.
+            if model.canAddDrop(to: card.id) {
+                Button {
+                    model.addDrop(to: card.id)
+                } label: {
+                    Label("ドロップを追加", systemImage: "arrow.down.right")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.accent)
+                .accessibilityHint("直前のセットに続けて、重量を下げたセットを追加")
+            }
         }
         .pulseGlass(level: .subtle, padding: 16)
         .buttonStyle(.plain)
@@ -547,6 +562,7 @@ struct FreeWorkoutView: View {
         switch row.label {
         case .warmup: return "ウォームアップセット"
         case let .working(number): return "セット\(number)"
+        case let .drop(number): return "セット\(number)のドロップ"
         }
     }
 
@@ -581,7 +597,11 @@ struct FreeWorkoutView: View {
     }
 
     static func setTypeName(_ setType: WorkoutSetType) -> String {
-        setType == .warmup ? "ウォームアップ" : "通常セット"
+        switch setType {
+        case .warmup: return "ウォームアップ"
+        case .working: return "通常セット"
+        case .drop: return "ドロップ"
+        }
     }
 
     private func compactValues(_ row: FreeWorkoutViewModel.SetRow, card: FreeWorkoutViewModel.ExerciseCard) -> String? {

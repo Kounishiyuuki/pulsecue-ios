@@ -1420,9 +1420,42 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         saveAndRebuild(select: RowKey(stepId: stepId, setIndex: step.sets - 1))
     }
 
+    /// Whether the exercise can take a drop now: a rep-counted exercise whose
+    /// last row is a working set or one of its drops. A drop is added right
+    /// after its group, so it always drops from the working set above it.
+    func canAddDrop(to stepId: UUID) -> Bool {
+        guard session.isActive, let card = cards.first(where: { $0.id == stepId }), card.tracksReps, card.canAddSet,
+              let last = card.rows.last else { return false }
+        return last.setType == .working || last.setType == .drop
+    }
+
+    /// Adds an open drop row at the end of the exercise's last group. A rest
+    /// started by that group's last set ends: the group is not over yet, and
+    /// its rest starts again once the drop is completed.
+    func addDrop(to stepId: UUID) {
+        guard canAddDrop(to: stepId), let step = step(stepId) else { return }
+        let lastWasDone = cards.first { $0.id == stepId }?.rows.last?.state == .done
+        guard session.addSet(to: step) else { return }
+        let key = RowKey(stepId: stepId, setIndex: step.sets - 1)
+        drafts[key] = Draft(weightKg: nil, reps: step.repsTarget, edited: false, setType: .drop)
+        if lastWasDone, activeRest != nil { restTimers.endRest(of: id) }
+        saveAndRebuild(select: key)
+    }
+
+    /// Removes the row; a working set takes its drops with it, so no drop is
+    /// ever left to fall to the working set above.
     func removeSet(_ ref: RowRef) {
-        let key = ref.key
-        guard current(ref) != nil, let step = step(key.stepId), session.removeSet(at: key.setIndex, from: step) else { return }
+        guard let row = current(ref) else { return }
+        if row.setType != .drop, let card = cards.first(where: { $0.id == ref.key.stepId }) {
+            let drops = card.rows.drop { $0.key.setIndex <= ref.key.setIndex }.prefix { $0.setType == .drop }
+            for drop in drops.reversed() where !removeRow(drop.key) { return }
+        }
+        guard removeRow(ref.key) else { return }
+        saveAndRebuild(select: nil)
+    }
+
+    private func removeRow(_ key: RowKey) -> Bool {
+        guard let step = step(key.stepId), session.removeSet(at: key.setIndex, from: step) else { return false }
         // Later rows shifted down one; so do their drafts.
         var shifted: [RowKey: Draft] = [:]
         for (rowKey, draft) in drafts {
@@ -1431,7 +1464,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
             if rowKey.setIndex > key.setIndex { shifted[RowKey(stepId: rowKey.stepId, setIndex: rowKey.setIndex - 1)] = draft }
         }
         drafts = shifted
-        saveAndRebuild(select: nil)
+        return true
     }
 
     // MARK: Editing the selected row
@@ -1519,7 +1552,10 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
                                   setType: loggedSetType(row, step: step))
             : session.completeTimedSet(at: key.setIndex, of: step, durationSeconds: row.duration.totalSeconds)
         guard recorded != nil else { return }
-        if firstCompletion {
+        // Mid-group no rest: an open drop below still belongs to this set.
+        let next = self.row(RowKey(stepId: key.stepId, setIndex: key.setIndex + 1))
+        let dropFollows = next?.setType == .drop && next?.state == .draft
+        if firstCompletion, !dropFollows {
             restTimers.start(sessionId: id, ownerAccountID: session.session.ownerAccountID,
                              grant: session.scopeGrant, seconds: step.restSeconds, exerciseTitle: step.title)
         }
@@ -1554,6 +1590,10 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     /// keeps the kind it was logged with.
     func acceptsSetType(_ key: RowKey) -> Bool {
         guard let row = row(key), let step = step(key.stepId) else { return false }
+        // A drop stays one, and a set with drops stays working: changing
+        // either would hand the drops to another set.
+        let next = self.row(RowKey(stepId: key.stepId, setIndex: key.setIndex + 1))
+        guard row.setType != .drop, next?.setType != .drop else { return false }
         return tracksReps(step) && row.state != .skipped
     }
 
@@ -1688,7 +1728,9 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
             }
             let labels = SetTypeNumbering.labels(types.enumerated().map { (setIndex: $0.offset, setType: $0.element) })
             var workingSetsAbove = 0
-            let rows = (0..<step.sets).map { index -> SetRow in
+            // Built in order, so a drop can start from the row above it.
+            var builtRows: [SetRow] = []
+            @MainActor func makeRow(_ index: Int) -> SetRow {
                 let key = RowKey(stepId: step.id, setIndex: index)
                 let setType = types[index]
                 let label = labels[index] ?? .working(index + 1)
@@ -1715,7 +1757,11 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
                 // sets logged above — so a warm-up never shows a working
                 // set's values and a working row follows the set it matches.
                 var draft = drafts[key] ?? Draft(weightKg: nil, reps: step.repsTarget, edited: false)
-                if !draft.weightEdited || !draft.repsEdited {
+                if setType == .drop, let above = builtRows.last {
+                    // A drop starts from the set above it; the user lowers it.
+                    if !draft.weightEdited { draft.weightKg = above.weightKg }
+                    if !draft.repsEdited { draft.reps = above.reps }
+                } else if !draft.weightEdited || !draft.repsEdited {
                     let entry = session.initialEntry(forSetAt: index, of: step, setType: setType, workingOrdinal: workingOrdinal) {
                         self.previousPerformance(for: step)
                     }
@@ -1726,6 +1772,8 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
                 return SetRow(key: key, state: .draft, identity: .draft(draft.rowId), setType: setType, label: label,
                               weightKg: draft.weightKg, reps: draft.reps, duration: draft.duration)
             }
+            for index in 0..<step.sets { builtRows.append(makeRow(index)) }
+            let rows = builtRows
             return ExerciseCard(
                 id: step.id,
                 title: step.title,
