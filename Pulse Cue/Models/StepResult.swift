@@ -208,6 +208,45 @@ enum SetTypeNumbering {
         }
         return labels
     }
+
+    /// Labels of one record's results, keyed by `StepResult.id`. Warm-ups and
+    /// working sets are numbered exactly as `labels(_:)` numbers them. A drop
+    /// with a valid stored parent takes that set's number and its place among
+    /// that set's drops, wherever it is stored (a Runner drop is stored after
+    /// the planned sets). A drop without one keeps its position label; one
+    /// whose stored parent is no longer valid names no set.
+    /// `kind` reads a result's kind (History reads a timed set as working).
+    static func labels(forResults results: [StepResult], kind: (StepResult) -> WorkoutSetType = { $0.setType }) -> [UUID: Label] {
+        let positional = labels(results.map { (setIndex: $0.setIndex, setType: kind($0)) })
+        let byId = Dictionary(results.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var dropsOfParent: [UUID: Int] = [:]
+        var invalidDrops = 0
+        var out: [UUID: Label] = [:]
+        let ordered = results.sorted { $0.setIndex != $1.setIndex ? $0.setIndex < $1.setIndex : $0.id.uuidString < $1.id.uuidString }
+        for result in ordered {
+            let base = positional[result.setIndex] ?? .working(result.setIndex + 1)
+            guard kind(result) == .drop else {
+                out[result.id] = base
+                continue
+            }
+            switch DropParentLink.parent(of: result, among: results) {
+            case let .explicit(parentId):
+                let number = (dropsOfParent[parentId] ?? 0) + 1
+                dropsOfParent[parentId] = number
+                var set = 0
+                if let parent = byId[parentId], case let .working(n)? = positional[parent.setIndex] { set = n }
+                out[result.id] = .drop(set: set, number: number)
+            case .invalid:
+                // Counted among such drops only: its position may sit after
+                // another set's drops, and it must not read as one of them.
+                invalidDrops += 1
+                out[result.id] = .drop(set: 0, number: invalidDrops)
+            case .position, .none:
+                out[result.id] = base
+            }
+        }
+        return out
+    }
 }
 
 /// Validation for a set's reps in reserve.
@@ -533,6 +572,72 @@ enum StepResultWriter {
         return result
     }
 
+    enum DropInsert {
+        case inserted(StepResult)
+        /// A result with this id already exists as this drop: the operation
+        /// was already applied (a relaunch, a repeated tap). Nothing written.
+        case alreadyRecorded(StepResult)
+        /// Refused: nothing written.
+        case refused
+    }
+
+    /// Records a Runner drop of `parentResultId` as a new result with the id
+    /// chosen before the attempt, so repeating the same operation can never
+    /// make a second drop. Insert-only — it never overwrites a result, and is
+    /// never routed through `record`'s position upsert. Stored after every
+    /// existing result and never inside the planned range, so planned set
+    /// indexes do not move.
+    ///
+    /// Refused unless the parent is a recorded working set of this session,
+    /// step and owner, and the exercise counts reps. An existing result with
+    /// this id is `alreadyRecorded` only when it is this drop (same record,
+    /// owner and parent), otherwise refused.
+    static func insertDrop(
+        in context: ModelContext,
+        id: UUID,
+        sessionId: UUID,
+        ownerAccountID: UUID?,
+        step: Step,
+        parentResultId: UUID,
+        done: Bool,
+        actualReps: Int?,
+        weightKg: Double?
+    ) -> DropInsert {
+        let siblings = results(in: context, sessionId: sessionId, stepId: step.id)
+        guard let parent = siblings.first(where: { $0.id == parentResultId }),
+              parent.ownerAccountID == ownerAccountID,
+              DropParentLink.isWorking(parent),
+              WorkoutSetSemantics.countsReps(exerciseId: parent.exerciseIdAtExecution ?? step.exerciseId)
+        else { return .refused }
+        let resultId = id
+        let sameId = (try? context.fetch(FetchDescriptor<StepResult>(predicate: #Predicate<StepResult> { $0.id == resultId }))) ?? []
+        if let existing = sameId.first {
+            let isThisDrop = existing.sessionId == sessionId && existing.stepId == step.id
+                && existing.ownerAccountID == ownerAccountID && DropParentLink.isDrop(existing)
+                && existing.dropParentResultId == parentResultId
+            return isThisDrop ? .alreadyRecorded(existing) : .refused
+        }
+        let setIndex = max(siblings.map(\.setIndex).max() ?? -1, step.sets - 1) + 1
+        let first = siblings.min { $0.setIndex < $1.setIndex }
+        let result = StepResult(
+            id: id,
+            sessionId: sessionId,
+            stepId: step.id,
+            setIndex: setIndex,
+            done: done,
+            actualReps: done ? actualReps.map { max(0, $0) } : nil,
+            ownerAccountID: ownerAccountID,
+            weightKg: done ? SetWeight.validated(weightKg) : nil,
+            plannedSetsAtExecution: first?.plannedSetsAtExecution ?? step.sets,
+            exerciseIdAtExecution: first?.exerciseIdAtExecution ?? step.exerciseId,
+            exerciseTitleAtExecution: first?.exerciseTitleAtExecution ?? step.title,
+            setTypeRaw: WorkoutSetType.drop.rawValue,
+            dropParentResultId: parentResultId
+        )
+        context.insert(result)
+        return .inserted(result)
+    }
+
     /// Every result of one (session, step) record, pending inserts included.
     static func results(in context: ModelContext, sessionId: UUID, stepId: UUID) -> [StepResult] {
         let descriptor = FetchDescriptor<StepResult>(
@@ -615,6 +720,28 @@ enum DropParentLink {
             return .explicit(parentId)
         }
         return positionalParent(of: drop, among: siblings).map { .position($0.id) } ?? .none
+    }
+
+    /// One record's results in the order they are shown: by `setIndex`, except
+    /// that a drop with a valid stored parent follows that set (after its
+    /// earlier drops). A Free Workout record reads exactly as before; a
+    /// Runner drop, stored after the planned sets, moves up under its set.
+    static func displayOrder(_ results: [StepResult]) -> [StepResult] {
+        let sorted = results.sorted { $0.setIndex != $1.setIndex ? $0.setIndex < $1.setIndex : $0.id.uuidString < $1.id.uuidString }
+        var children: [UUID: [StepResult]] = [:]
+        var moved = Set<UUID>()
+        for result in sorted where isDrop(result) {
+            if case let .explicit(parentId) = parent(of: result, among: results) {
+                children[parentId, default: []].append(result)
+                moved.insert(result.id)
+            }
+        }
+        var ordered: [StepResult] = []
+        for result in sorted where !moved.contains(result.id) {
+            ordered.append(result)
+            ordered += children[result.id] ?? []
+        }
+        return ordered
     }
 
     /// Stores the parent of each drop in `siblings` that has none yet and

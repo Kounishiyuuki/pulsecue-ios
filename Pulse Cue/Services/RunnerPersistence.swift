@@ -51,6 +51,17 @@ struct RunnerPersistentState: Codable {
     /// buttons are refused.
     var restIdentity: UUID? = nil
     var restStartedAt: Date? = nil
+    /// The drop being entered (Runner Drop Set): the working set it drops
+    /// from, and the id its result will be written under — chosen before the
+    /// write, so a relaunch after the write but before this state caught up
+    /// finds that result instead of writing a second drop. Both or neither;
+    /// optional so older state decodes as "not in a drop". While a drop holds
+    /// a completed set's rest, `restDeadline` / `restStartedAt` carry that rest.
+    var currentDropParentResultId: UUID? = nil
+    var currentDropResultId: UUID? = nil
+    /// Drops added after the one being entered (or, before the working set is
+    /// recorded, all of them). Optional so older state decodes as none.
+    var queuedDropCount: Int? = nil
 }
 
 struct RunnerPersistence {
