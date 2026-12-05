@@ -73,14 +73,11 @@ enum SessionHistoryPresentation {
     /// (`SetTypeNumbering`). A timed record has no kinds. Groups without a
     /// warm-up read "セット N" from `setIndex`, exactly as before.
     static func setLabels(_ group: ExerciseResultGroup) -> [UUID: SetTypeNumbering.Label] {
-        let rows = group.results.map { result in
-            (setIndex: result.setIndex,
-             // A stray kind on a timed set never renumbers it.
-             setType: WorkoutSetSemantics.countsReps(exerciseId: result.exerciseIdAtExecution) ? result.setType : .working)
+        // A stray kind on a timed set never renumbers it. A drop with a stored
+        // parent is named after that set wherever it is stored.
+        SetTypeNumbering.labels(forResults: group.results) { result in
+            WorkoutSetSemantics.countsReps(exerciseId: result.exerciseIdAtExecution) ? result.setType : .working
         }
-        let bySetIndex = SetTypeNumbering.labels(rows)
-        return Dictionary(group.results.map { ($0.id, bySetIndex[$0.setIndex] ?? .working($0.setIndex + 1)) },
-                          uniquingKeysWith: { first, _ in first })
     }
 
     /// Groups every persisted `StepResult` by its historical `stepId`.
@@ -116,12 +113,8 @@ enum SessionHistoryPresentation {
         }
 
         return order.map { stepId in
-            let groupResults = results
-                .filter { $0.stepId == stepId }
-                .sorted {
-                    if $0.setIndex != $1.setIndex { return $0.setIndex < $1.setIndex }
-                    return $0.id.uuidString < $1.id.uuidString
-                }
+            // `setIndex` order, with each drop under the set it belongs to.
+            let groupResults = DropParentLink.displayOrder(results.filter { $0.stepId == stepId })
             let step = steps.first(where: { $0.id == stepId })
             // The exercise as performed (V14 snapshot), not the step's current
             // title — a step replaced since must not rename this session. The

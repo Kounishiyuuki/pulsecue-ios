@@ -112,7 +112,7 @@ struct WorkoutCompletionView: View {
             Text("最後のセット")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Text("\(set.title) · セット\(set.setIndex + 1) · \(set.valueText)")
+            Text("\(set.title) · \(set.setText) · \(set.valueText)")
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

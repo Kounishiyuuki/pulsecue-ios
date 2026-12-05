@@ -149,6 +149,7 @@ struct RunnerView: View {
                         statusChips
                         phaseSignature
                     }
+                    dropControls
                     lastCompletedSetRow
                     previousPerformanceCard
                     formGuideButton
@@ -251,7 +252,13 @@ struct RunnerView: View {
                 }
             }
 
-            if let step = runnerViewModel.currentStep {
+            if let drop = runnerViewModel.drop {
+                // The planned set number stays; the drop is named after it.
+                Text("セット \(drop.setNumber)のドロップ\(drop.number)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .accessibilityIdentifier("runner.dropCaption")
+            } else if let step = runnerViewModel.currentStep {
                 Text(runnerViewModel.currentStepTracksReps
                      ? "セット \(runnerViewModel.currentSetIndex + 1) / \(step.sets)   •   目標 \(step.repsTarget) 回"
                      : "セット \(runnerViewModel.currentSetIndex + 1) / \(step.sets)")
@@ -277,6 +284,70 @@ struct RunnerView: View {
         .overlay(focusCardStroke)
     }
 
+    // MARK: - Drop sets
+
+    /// Add / remove a drop of the current working set. Secondary to the set
+    /// controls: plain capsules like the session button, no new card.
+    @ViewBuilder
+    private var dropControls: some View {
+        if runnerViewModel.canAddDrop || runnerViewModel.canRemoveDrop {
+            VStack(spacing: 8) {
+                if runnerViewModel.queuedDropCount > 0 {
+                    Text(runnerViewModel.drop == nil
+                         ? "このセットの後にドロップ \(runnerViewModel.queuedDropCount) 件"
+                         : "このあとドロップ \(runnerViewModel.queuedDropCount) 件")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("runner.queuedDrops")
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { addDropButton; removeDropButton }
+                    VStack(spacing: 8) { addDropButton; removeDropButton }
+                }
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private var addDropButton: some View {
+        if runnerViewModel.canAddDrop {
+            dropButton(title: "ドロップを追加", systemImage: "arrow.down.right",
+                       label: runnerViewModel.phase == .rest ? "ドロップを追加して休憩を終了" : "ドロップを追加",
+                       identifier: "runner.addDrop") {
+                runnerViewModel.addDrop()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var removeDropButton: some View {
+        if runnerViewModel.canRemoveDrop {
+            dropButton(title: "ドロップを取り消す", systemImage: "xmark",
+                       label: runnerViewModel.queuedDropCount > 0 ? "追加したドロップを1件取り消す" : "このドロップを取り消す",
+                       identifier: "runner.removeDrop") {
+                runnerViewModel.removeDrop()
+            }
+        }
+    }
+
+    private func dropButton(title: String, systemImage: String, label: String, identifier: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 16)
+                .frame(minHeight: 44)
+                .background(
+                    Capsule().fill(reduceTransparency ? AnyShapeStyle(AppTheme.surfaceCard) : AnyShapeStyle(.regularMaterial))
+                )
+                .overlay(Capsule().strokeBorder(AppTheme.separator, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
+    }
+
     // MARK: - Last completed set
 
     /// The set completed last and its RIR chip, under the set controls in
@@ -294,7 +365,7 @@ struct RunnerView: View {
                 Text("直前のセット")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text("\(last.title) · セット\(last.setIndex + 1) · \(last.valueText)")
+                Text("\(last.title) · \(last.setText) · \(last.valueText)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

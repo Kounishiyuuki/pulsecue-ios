@@ -19,7 +19,19 @@ final class RunnerViewModel: ObservableObject {
         fileprivate let stepId: UUID
         fileprivate let stepIndex: Int
         fileprivate let setIndex: Int
+        fileprivate let dropResultId: UUID?
         fileprivate let generation: UInt
+    }
+
+    /// The drop on screen: the working set it drops from, the id its result
+    /// is written under (chosen up front, see `RunnerPersistentState`), and
+    /// its number among that set's drops.
+    struct DropEntry: Equatable {
+        let parentResultId: UUID
+        let resultId: UUID
+        let number: Int
+        /// The working set's number, for "セット 2のドロップ1".
+        let setNumber: Int
     }
 
     @Published private(set) var phase: RunnerPhase = .done
@@ -65,12 +77,24 @@ final class RunnerViewModel: ObservableObject {
     /// `resetState()`; cleared with the Completion screen.
     @Published private(set) var completionFinalSet: LastCompletedSet?
     private var completionTarget: (sessionId: UUID, step: Step, ownerAccountID: UUID?)?
+    /// The drop being entered; nil while on a planned set or resting.
+    @Published private(set) var drop: DropEntry?
+    /// Drops still to come after the one on screen — or, before the working
+    /// set is completed, every drop added to it. Never changes `Step.sets`.
+    @Published private(set) var queuedDropCount = 0
+    /// The completed set's rest a drop ended, kept so removing that drop can
+    /// bring the rest back with its own deadline (under a new identity).
+    private var heldRest: (deadline: Date, startedAt: Date?)?
+    /// Writes the model; replaced only by tests to make a save fail.
+    var saveContext: (ModelContext) throws -> Void = { try $0.save() }
 
     struct LastCompletedSet: Equatable {
         let sessionId: UUID
         let stepId: UUID
         let setIndex: Int
         let title: String
+        /// The set's name: "セット2", "W", "ドロップ1".
+        var setText: String = ""
         /// History's own set text ("80 kg × 10 回"), so loads read the same.
         let valueText: String
         let accessibilityLabel: String
@@ -226,6 +250,7 @@ final class RunnerViewModel: ObservableObject {
         lastCompletedSet = nil
         completionFinalSet = nil
         completionTarget = nil
+        clearDrops()
     }
 
     func start(routine: Routine) {
@@ -254,6 +279,7 @@ final class RunnerViewModel: ObservableObject {
         self.restDeadline = nil
         self.remainingSeconds = 0
         self.lastCompletedSet = nil
+        clearDrops()
 
         let session = Session(
             routineId: routine.id,
@@ -284,6 +310,7 @@ final class RunnerViewModel: ObservableObject {
             stepId: stepId,
             stepIndex: currentStepIndex,
             setIndex: currentSetIndex,
+            dropResultId: drop?.resultId,
             generation: completeGeneration
         )
     }
@@ -401,20 +428,23 @@ final class RunnerViewModel: ObservableObject {
 
     private func loadCompletedSet(sessionId: UUID, step: Step, setIndex: Int, caption: String) -> LastCompletedSet? {
         let stepId = step.id
-        guard let modelContext,
-              let result = StepResultWriter.results(in: modelContext, sessionId: sessionId, stepId: stepId)
-                .first(where: { $0.setIndex == setIndex }),
+        guard let modelContext else { return nil }
+        let record = StepResultWriter.results(in: modelContext, sessionId: sessionId, stepId: stepId)
+        guard let result = record.first(where: { $0.setIndex == setIndex }),
               result.done,
               WorkoutSetSemantics.countsReps(exerciseId: result.exerciseIdAtExecution ?? step.exerciseId)
         else { return nil }
         let title = result.exerciseTitleAtExecution ?? step.title
+        let label = SetTypeNumbering.labels(forResults: record)[result.id] ?? .working(setIndex + 1)
         return LastCompletedSet(
             sessionId: sessionId,
             stepId: stepId,
             setIndex: setIndex,
             title: title,
+            // A working set reads as it always did ("セット2"); a drop by its set.
+            setText: { if case let .working(n) = label { return "セット\(n)" } else { return label.text } }(),
             valueText: SessionHistoryPresentation.setValueText(result),
-            accessibilityLabel: "\(caption)、\(title)、" + SessionHistoryPresentation.setAccessibilityLabel(result),
+            accessibilityLabel: "\(caption)、\(title)、" + SessionHistoryPresentation.setAccessibilityLabel(result, label: label),
             repsInReserve: result.repsInReserve
         )
     }
@@ -721,7 +751,11 @@ final class RunnerViewModel: ObservableObject {
             guard let seconds = currentDuration.totalSeconds else { return }
             duration = seconds
         }
-        recordStepResult(
+        if drop != nil {
+            closeDrop(done: true)
+            return
+        }
+        let recorded = recordStepResult(
             done: true,
             actualReps: currentStepTracksReps ? currentReps : nil,
             weightKg: currentStepAcceptsWeight ? currentWeightKg : nil,
@@ -730,6 +764,15 @@ final class RunnerViewModel: ObservableObject {
         // A timed set clears the target: an older strength set is no longer
         // the one just done.
         lastCompletedSet = currentStepTracksReps ? loadLastCompletedSet(stepId: step.id, setIndex: currentSetIndex) : nil
+        if queuedDropCount > 0, currentStepTracksReps, let parent = recorded {
+            // The set is written before its first drop is entered, so the drop
+            // names a set that is really there. Not saved: stay on the set.
+            guard let modelContext, (try? saveContext(modelContext)) != nil else { return }
+            queuedDropCount -= 1
+            enterDrop(parent: parent)
+            saveState()
+            return
+        }
         startRest(for: step)
     }
 
@@ -748,6 +791,11 @@ final class RunnerViewModel: ObservableObject {
             finishSession(completed: true)
             return
         }
+        if drop != nil {
+            closeDrop(done: false)
+            return
+        }
+        clearDrops()
         recordStepResult(done: false, actualReps: nil, weightKg: nil)
         // A workout that ends on a skipped set has no final set to rate.
         advanceToNextStepSkippingSets(offerFinalSet: false)
@@ -780,7 +828,8 @@ final class RunnerViewModel: ObservableObject {
     }
 
     private func goBack() {
-        guard phase != .done else { return }
+        // A drop is left by completing, skipping or removing it.
+        guard phase != .done, drop == nil else { return }
         // Going back re-opens a set for re-recording; its next Complete sets
         // the target again.
         if phase == .rest {
@@ -844,6 +893,7 @@ final class RunnerViewModel: ObservableObject {
     }
 
     private func advanceAfterRest() {
+        clearDrops()
         guard let step = currentStep else {
             finishSession(completed: true)
             return
@@ -870,6 +920,7 @@ final class RunnerViewModel: ObservableObject {
     }
 
     private func advanceToNextStepSkippingSets(offerFinalSet: Bool = true) {
+        clearDrops()
         currentSetIndex = 0
         currentStepIndex += 1
         currentWeightKg = nil
@@ -947,6 +998,7 @@ final class RunnerViewModel: ObservableObject {
             cancelRestNotification()
         }
         invalidateAttention()
+        clearDrops()
         phase = .done
         currentStepIndex = 0
         currentSetIndex = 0
@@ -965,12 +1017,13 @@ final class RunnerViewModel: ObservableObject {
         RunnerPersistence.clear(scope: scope)
     }
 
-    private func recordStepResult(done: Bool, actualReps: Int?, weightKg: Double?, actualDurationSeconds: Int? = nil) {
-        guard let modelContext, let sessionId, let step = currentStep else { return }
+    @discardableResult
+    private func recordStepResult(done: Bool, actualReps: Int?, weightKg: Double?, actualDurationSeconds: Int? = nil) -> StepResult? {
+        guard let modelContext, let sessionId, let step = currentStep else { return nil }
         // Snapshot rules (first-written planned sets, first-sibling exercise
         // identity, owner from the parent session) live in `StepResultWriter`,
         // shared with Free Workout.
-        StepResultWriter.record(
+        return StepResultWriter.record(
             in: modelContext,
             sessionId: sessionId,
             ownerAccountID: session?.ownerAccountID,
@@ -1180,6 +1233,230 @@ final class RunnerViewModel: ObservableObject {
         needsAttention = false
     }
 
+    // MARK: - Drop sets
+
+    /// Whether a drop can be added now: to a rep-counted exercise's working
+    /// set before it is completed, after the drop on screen, or during the
+    /// rest of a completed working set.
+    var canAddDrop: Bool {
+        guard isRunning, currentStepTracksReps else { return false }
+        switch phase {
+        case .exercise: return true
+        case .rest: return restParentResult() != nil
+        case .done: return false
+        }
+    }
+
+    /// Whether a drop added or on screen can be removed.
+    var canRemoveDrop: Bool {
+        isRunning && phase == .exercise && (drop != nil || queuedDropCount > 0)
+    }
+
+    /// Adds a drop to the current working set. Before the set is completed it
+    /// is queued, so completing the set goes straight to it, with no rest.
+    /// During that set's rest it ends the rest (kept, see `removeDrop`) and
+    /// opens the drop at once.
+    func addDrop() {
+        guard canAddDrop else { return }
+        switch phase {
+        case .exercise:
+            queuedDropCount += 1
+            saveState()
+        case .rest:
+            guard let parent = restParentResult(), let deadline = restDeadline else { return }
+            heldRest = (deadline, restStartedAt)
+            invalidateCompleteContext()
+            invalidateAttention()
+            stopTimer()
+            cancelRestNotification()
+            restDeadline = nil
+            remainingSeconds = 0
+            phase = .exercise
+            enterDrop(parent: parent)
+            saveState()
+        case .done:
+            return
+        }
+    }
+
+    /// Removes one drop not yet recorded: a queued one first, else the one on
+    /// screen. Removing the last open drop ends the group: the rest it ended
+    /// comes back with its own deadline when that is still ahead.
+    func removeDrop() {
+        guard canRemoveDrop else { return }
+        if queuedDropCount > 0 {
+            queuedDropCount -= 1
+            saveState()
+            return
+        }
+        guard let entry = drop else { return }
+        invalidateCompleteContext()
+        drop = nil
+        finishDropGroup(parentResultId: entry.parentResultId, cancelled: true)
+    }
+
+    /// Writes the drop on screen (done or skipped) under its chosen id, then
+    /// opens the next queued drop or ends the group. A write that is refused
+    /// or not saved leaves the drop on screen, so nothing moves on as if it
+    /// had been recorded.
+    private func closeDrop(done: Bool) {
+        guard let modelContext, let sessionId, let step = currentStep, let entry = drop else { return }
+        let outcome = StepResultWriter.insertDrop(
+            in: modelContext, id: entry.resultId, sessionId: sessionId,
+            ownerAccountID: session?.ownerAccountID, step: step, parentResultId: entry.parentResultId,
+            done: done, actualReps: done ? currentReps : nil,
+            weightKg: done && currentStepAcceptsWeight ? currentWeightKg : nil
+        )
+        let result: StepResult
+        switch outcome {
+        case .refused:
+            return
+        case let .alreadyRecorded(existing):
+            result = existing
+        case let .inserted(inserted):
+            do {
+                try saveContext(modelContext)
+            } catch {
+                modelContext.delete(inserted)
+                return
+            }
+            result = inserted
+        }
+        if done { lastCompletedSet = loadLastCompletedSet(stepId: step.id, setIndex: result.setIndex) }
+        continueAfterDrop(parentResultId: entry.parentResultId)
+    }
+
+    /// After a drop was written: the next queued drop, or the group's end.
+    private func continueAfterDrop(parentResultId: UUID) {
+        guard let parent = parentResult(parentResultId) else {
+            drop = nil
+            queuedDropCount = 0
+            finishDropGroup(parentResultId: parentResultId, cancelled: false)
+            return
+        }
+        if queuedDropCount > 0 {
+            queuedDropCount -= 1
+            enterDrop(parent: parent)
+            saveState()
+            return
+        }
+        drop = nil
+        finishDropGroup(parentResultId: parentResultId, cancelled: false)
+    }
+
+    /// The group has no open drop left. A rest held for a removed drop comes
+    /// back with its own deadline, under a new identity, if still ahead (an
+    /// expired one is over: the Runner moves on). Otherwise the group's rest
+    /// starts once — when anything in it was done — or the Runner moves on.
+    private func finishDropGroup(parentResultId: UUID, cancelled: Bool) {
+        let held = heldRest
+        heldRest = nil
+        if cancelled, let held {
+            if held.deadline > now() {
+                resumeRest(held)
+            } else {
+                advanceAfterRest()
+            }
+            return
+        }
+        guard let step = currentStep else {
+            finishSession(completed: true)
+            return
+        }
+        if groupHasDoneSet(parentResultId) {
+            startRest(for: step)
+        } else {
+            advanceAfterRest()
+        }
+    }
+
+    private func resumeRest(_ held: (deadline: Date, startedAt: Date?)) {
+        invalidateAttention()
+        phase = .rest
+        naturallyEndedRest = nil
+        soundedDeadline = nil
+        restIdentity = UUID()
+        restStartedAt = held.startedAt ?? now()
+        restDeadline = held.deadline
+        startTimer()
+        scheduleRestNotification()
+        saveState()
+    }
+
+    private func enterDrop(parent: StepResult) {
+        let siblings = currentRecord()
+        let existing = siblings.filter { DropParentLink.isDrop($0) && $0.dropParentResultId == parent.id }.count
+        let labels = SetTypeNumbering.labels(forResults: siblings)
+        var setNumber = parent.setIndex + 1
+        if case let .working(n)? = labels[parent.id] { setNumber = n }
+        drop = DropEntry(parentResultId: parent.id, resultId: UUID(), number: existing + 1, setNumber: setNumber)
+        invalidateCompleteContext()
+    }
+
+    private func clearDrops() {
+        drop = nil
+        queuedDropCount = 0
+        heldRest = nil
+    }
+
+    private func currentRecord() -> [StepResult] {
+        guard let modelContext, let sessionId, let step = currentStep else { return [] }
+        return StepResultWriter.results(in: modelContext, sessionId: sessionId, stepId: step.id)
+    }
+
+    /// A recorded working set of the current record and owner, by id.
+    private func parentResult(_ id: UUID) -> StepResult? {
+        currentRecord().first {
+            $0.id == id && $0.ownerAccountID == session?.ownerAccountID && DropParentLink.isWorking($0)
+        }
+    }
+
+    /// The working set whose rest is running: the planned set just completed.
+    private func restParentResult() -> StepResult? {
+        guard phase == .rest else { return nil }
+        return currentRecord().first {
+            $0.setIndex == currentSetIndex && $0.done && $0.ownerAccountID == session?.ownerAccountID
+                && DropParentLink.isWorking($0)
+        }
+    }
+
+    private func groupHasDoneSet(_ parentResultId: UUID) -> Bool {
+        currentRecord().contains {
+            $0.done && ($0.id == parentResultId || $0.dropParentResultId == parentResultId)
+        }
+    }
+
+    /// Brings back the drop being entered after a relaunch. Both ids or none:
+    /// half a drop is dropped. Its set must still be a working set of this
+    /// record and owner, or the drop is dropped. A result already written
+    /// under the drop's id means the write landed before the state did: it
+    /// is not written again, and the Runner carries on from there.
+    private func restoreDrop(_ state: RunnerPersistentState) {
+        clearDrops()
+        queuedDropCount = max(0, state.queuedDropCount ?? 0)
+        guard let parentId = state.currentDropParentResultId, let resultId = state.currentDropResultId else { return }
+        guard let parent = parentResult(parentId) else {
+            queuedDropCount = 0
+            return
+        }
+        heldRest = state.restDeadline.map { ($0, state.restStartedAt) }
+        let record = currentRecord()
+        if let written = record.first(where: { $0.id == resultId }) {
+            guard DropParentLink.isDrop(written), written.dropParentResultId == parentId else {
+                clearDrops()
+                return
+            }
+            continueAfterDrop(parentResultId: parentId)
+            return
+        }
+        enterDrop(parent: parent)
+        // The id saved, not a new one: the write this drop is waiting for is
+        // the one named in the state.
+        if let entry = drop {
+            drop = DropEntry(parentResultId: entry.parentResultId, resultId: resultId, number: entry.number, setNumber: entry.setNumber)
+        }
+    }
+
     private func saveState() {
         guard let sessionId, let routineId else { return }
         let state = RunnerPersistentState(
@@ -1193,12 +1470,15 @@ final class RunnerViewModel: ObservableObject {
             durationStepId: currentDuration == DurationEntry() ? nil : currentStep?.id,
             durationMinutes: currentDuration == DurationEntry() ? nil : currentDuration.minutes,
             durationSeconds: currentDuration == DurationEntry() ? nil : currentDuration.seconds,
-            restDeadline: restDeadline,
+            restDeadline: phase == .rest ? restDeadline : heldRest?.deadline,
             lastUpdatedAt: Date(),
             lastCompletedStepId: lastCompletedSet?.stepId,
             lastCompletedSetIndex: lastCompletedSet?.setIndex,
             restIdentity: phase == .rest ? restIdentity : nil,
-            restStartedAt: phase == .rest ? restStartedAt : nil
+            restStartedAt: phase == .rest ? restStartedAt : heldRest?.startedAt,
+            currentDropParentResultId: drop?.parentResultId,
+            currentDropResultId: drop?.resultId,
+            queuedDropCount: queuedDropCount > 0 ? queuedDropCount : nil
         )
         RunnerPersistence.save(state, scope: scope)
     }
@@ -1245,7 +1525,9 @@ final class RunnerViewModel: ObservableObject {
             self.currentDuration = DurationEntry()
         }
         self.phase = state.phase
-        self.restDeadline = state.restDeadline
+        // Outside a rest the saved deadline is a held rest (a drop's), never
+        // a running one.
+        self.restDeadline = state.phase == .rest ? state.restDeadline : nil
         self.remainingSeconds = 0
         // Only a target that still names a done rep-counted set of this
         // session comes back; anything else is dropped.
@@ -1255,7 +1537,13 @@ final class RunnerViewModel: ObservableObject {
             self.lastCompletedSet = nil
         }
 
-        if phase == .rest {
+        if phase == .exercise {
+            restoreDrop(state)
+        }
+
+        // The saved rest only: one a restored drop group just started is
+        // already running under its own identity.
+        if state.phase == .rest {
             if let deadline = restDeadline, deadline > now() {
                 // The saved identity only: one is never made up to match an
                 // Activity left by an earlier process.
