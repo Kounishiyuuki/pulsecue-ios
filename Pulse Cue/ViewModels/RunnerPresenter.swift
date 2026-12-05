@@ -579,8 +579,9 @@ final class RestTimerStore: ObservableObject {
     /// the same switches, as the Runner's.
     private static func playExpiryFeedback() {
         let defaults = UserDefaults.standard
-        if defaults.object(forKey: "settings.soundEnabled") as? Bool ?? true { SoundHapticManager.playBeep() }
-        if defaults.object(forKey: "settings.hapticsEnabled") as? Bool ?? true { SoundHapticManager.playHaptic() }
+        SoundHapticManager.playRestEndFeedback(
+            soundEnabled: defaults.object(forKey: "settings.soundEnabled") as? Bool ?? true,
+            hapticsEnabled: defaults.object(forKey: "settings.hapticsEnabled") as? Bool ?? true)
     }
 
     /// The running rest of `sessionId`, if it is still authorized and not

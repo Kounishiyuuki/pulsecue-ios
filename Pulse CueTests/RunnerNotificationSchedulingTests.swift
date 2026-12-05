@@ -7,6 +7,7 @@
 //
 
 import AVFoundation
+import AudioToolbox
 import Foundation
 import SwiftData
 import Testing
@@ -1148,6 +1149,31 @@ struct RestEndSoundTests {
         #expect(SoundHapticManager.restNotificationSound(soundEnabled: true)
                 == UNNotificationSound(named: UNNotificationSoundName("RestEnd.caf")))
         #expect(SoundHapticManager.restNotificationSound(soundEnabled: false) == nil)
+    }
+
+    /// One chime and one vibration per natural end, each behind its own
+    /// switch; never a second method firing alongside.
+    @Test(arguments: [(true, true), (true, false), (false, true), (false, false)])
+    func aNaturalEndPlaysWhatTheSwitchesAllow(sound: Bool, haptics: Bool) throws {
+        let chime = try #require(SoundHapticManager.loadedRestEndSoundID)
+        var played: [SystemSoundID] = []
+        SoundHapticManager.playRestEndFeedback(soundEnabled: sound, hapticsEnabled: haptics) { played.append($0) }
+        var expected: [SystemSoundID] = []
+        if sound { expected.append(chime) }
+        if haptics { expected.append(kSystemSoundID_Vibrate) }
+        #expect(played == expected)
+    }
+
+    @Test func theStatusNamesWhatIOSHasTurnedOff() {
+        let all = RestNotificationDelivery()
+        #expect(RestNotificationDelivery.statusText(status: .authorized, delivery: all)
+                == "許可されています。休憩終了をローカル通知で知らせます。")
+        let text = RestNotificationDelivery.statusText(
+            status: .authorized, delivery: RestNotificationDelivery(lockScreen: false, alert: true, sound: false))
+        #expect(text.contains("ロック画面・サウンドがオフ"))
+        #expect(!text.contains("バナー"))
+        #expect(RestNotificationDelivery.statusText(status: .denied, delivery: all)
+                == "iOS の設定アプリで通知を許可してください。")
     }
 
     @Test(arguments: [nil, true, false] as [Bool?])

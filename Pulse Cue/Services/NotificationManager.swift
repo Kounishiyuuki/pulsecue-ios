@@ -231,3 +231,43 @@ extension NotificationManager: RunnerNotificationManaging {
         (addsInFlight[identifier] ?? 0) > 0
     }
 }
+
+/// The parts of iOS's notification settings that decide whether an allowed
+/// rest notification is seen on the Lock Screen and heard. Read for display
+/// only: the app never changes them.
+struct RestNotificationDelivery: Equatable {
+    var lockScreen = true
+    var alert = true
+    var sound = true
+
+    init(lockScreen: Bool = true, alert: Bool = true, sound: Bool = true) {
+        self.lockScreen = lockScreen
+        self.alert = alert
+        self.sound = sound
+    }
+
+    init(_ settings: UNNotificationSettings) {
+        // .notSupported is not something the user turned off.
+        lockScreen = settings.lockScreenSetting != .disabled
+        alert = settings.alertSetting != .disabled
+        sound = settings.soundSetting != .disabled
+    }
+
+    static func statusText(status: UNAuthorizationStatus, delivery: RestNotificationDelivery) -> String {
+        switch status {
+        case .authorized, .provisional, .ephemeral:
+            var off: [String] = []
+            if !delivery.lockScreen { off.append("ロック画面") }
+            if !delivery.alert { off.append("バナー") }
+            if !delivery.sound { off.append("サウンド") }
+            guard !off.isEmpty else { return "許可されています。休憩終了をローカル通知で知らせます。" }
+            return "許可されていますが、iOS の設定で\(off.joined(separator: "・"))がオフです。設定アプリ > 通知 > Pulse Cue で確認してください。"
+        case .denied:
+            return "iOS の設定アプリで通知を許可してください。"
+        case .notDetermined:
+            return "オンにすると通知の許可をリクエストします。"
+        @unknown default:
+            return ""
+        }
+    }
+}

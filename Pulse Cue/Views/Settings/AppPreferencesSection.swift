@@ -21,6 +21,9 @@ struct AppPreferencesSection: View {
     @EnvironmentObject private var settings: SettingsStore
 
     @State private var notificationAuthStatus: UNAuthorizationStatus = .notDetermined
+    /// What iOS lets an allowed notification do: a rest notification that is
+    /// scheduled can still go unseen or unheard when these are off.
+    @State private var notificationDelivery = RestNotificationDelivery()
     @State private var showNotificationAlert = false
     @State private var showOnboardingReplay = false
 
@@ -119,19 +122,14 @@ struct AppPreferencesSection: View {
     }
 
     private var notificationStatusText: String {
-        switch notificationAuthStatus {
-        case .authorized, .provisional, .ephemeral:
-            return "許可されています。休憩終了をローカル通知で知らせます。"
-        case .denied:
-            return "iOS の設定アプリで通知を許可してください。"
-        case .notDetermined:
-            return "オンにすると通知の許可をリクエストします。"
-        @unknown default:
-            return ""
-        }
+        RestNotificationDelivery.statusText(status: notificationAuthStatus, delivery: notificationDelivery)
     }
 
     private func refreshNotificationStatus() {
+        UNUserNotificationCenter.current().getNotificationSettings { osSettings in
+            let delivery = RestNotificationDelivery(osSettings)
+            DispatchQueue.main.async { notificationDelivery = delivery }
+        }
         NotificationManager.shared.getAuthorizationStatus { status in
             notificationAuthStatus = status
             let authorized = (status == .authorized || status == .provisional)
