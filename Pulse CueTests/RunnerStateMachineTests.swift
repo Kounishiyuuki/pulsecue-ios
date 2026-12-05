@@ -2443,3 +2443,537 @@ struct RunnerPlannedSetsProgressionTests {
         RunnerPersistence.clear()
     }
 }
+
+// MARK: - Runner drop sets
+
+@MainActor
+struct RunnerDropSetTests {
+
+    private struct Fixture {
+        let viewModel: RunnerViewModel
+        let routine: Routine
+        let steps: [Step]
+        let context: ModelContext
+        let clock: TestClock
+        let scope: WorkoutDataScope
+    }
+
+    /// Each test has its own account slot, so saved Runner state never
+    /// crosses tests.
+    private static func makeFixture(sets: [Int] = [3, 1], restSeconds: Int = 90) throws -> Fixture {
+        let scope = WorkoutDataScope.account(UUID())
+        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let routine = Routine(name: "Drops")
+        context.insert(routine)
+        var steps: [Step] = []
+        for (index, count) in sets.enumerated() {
+            let step = Step(routineId: routine.id, order: index, title: "Step \(index)", sets: count, repsTarget: 10,
+                            restSeconds: restSeconds, exerciseId: "bench_press")
+            context.insert(step)
+            steps.append(step)
+        }
+        try context.save()
+        let clock = TestClock()
+        let viewModel = Self.runner(context: context, clock: clock, scope: scope)
+        return Fixture(viewModel: viewModel, routine: routine, steps: steps, context: context, clock: clock, scope: scope)
+    }
+
+    private static func runner(context: ModelContext, clock: TestClock, scope: WorkoutDataScope) -> RunnerViewModel {
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.runner.drop.\(UUID().uuidString)")!)
+        settings.notificationsEnabled = false
+        let viewModel = RunnerViewModel(settings: settings, now: { clock.now }, lifecycle: NotificationCenter(), initiallyActive: true)
+        viewModel.configure(modelContext: context, scope: scope)
+        return viewModel
+    }
+
+    private static func relaunch(_ fx: Fixture) -> RunnerViewModel {
+        fx.viewModel.appDidEnterBackground()
+        return runner(context: fx.context, clock: fx.clock, scope: fx.scope)
+    }
+
+    private static func complete(_ vm: RunnerViewModel) throws {
+        vm.handle(action: .complete, context: try #require(vm.completeContext))
+    }
+
+    private static func results(_ fx: Fixture, step: Int = 0) throws -> [StepResult] {
+        let stepId = fx.steps[step].id
+        return try fx.context.fetch(FetchDescriptor<StepResult>()).filter { $0.stepId == stepId }.sorted { $0.setIndex < $1.setIndex }
+    }
+
+    private static func drops(_ fx: Fixture, step: Int = 0) throws -> [StepResult] {
+        try results(fx, step: step).filter { $0.setType == .drop }
+    }
+
+    private static func finish(_ fx: Fixture) {
+        RunnerPersistence.clear(scope: fx.scope)
+    }
+
+    // MARK: Adding and the planned sets
+
+    @Test func dropsAddedBeforeTheSetFollowItWithoutARestAndLeaveThePlanAlone() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.setCurrentWeight(100)
+        vm.addDrop()
+        vm.addDrop()
+        #expect(vm.queuedDropCount == 2 && vm.drop == nil)
+        try Self.complete(vm)
+        #expect(vm.phase == .exercise && vm.restDeadline == nil, "a rest started with drops left")
+        #expect(vm.drop?.number == 1 && vm.drop?.setNumber == 1 && vm.queuedDropCount == 1)
+        #expect(vm.currentSetIndex == 0)
+        #expect(vm.currentWeightKg == 100)                 // starts from the set above
+        vm.setCurrentWeight(80)
+        vm.adjustCurrentReps(by: -4)
+        try Self.complete(vm)
+        #expect(vm.phase == .exercise && vm.drop?.number == 2)
+        vm.setCurrentWeight(60)
+        try Self.complete(vm)
+        #expect(vm.phase == .rest && vm.drop == nil, "no rest after the last drop")
+
+        let rs = try Self.results(fx)
+        #expect(rs.map(\.setIndex) == [0, 3, 4])            // after the planned range
+        #expect(rs[1].dropParentResultId == rs[0].id && rs[2].dropParentResultId == rs[0].id)
+        #expect(rs[1].weightKg == 80 && rs[1].actualReps == 6 && rs[2].weightKg == 60)
+        #expect(fx.steps[0].sets == 3 && rs.allSatisfy { $0.plannedSetsAtExecution == 3 })
+
+        try Self.complete(vm)                               // end the rest
+        #expect(vm.phase == .exercise && vm.currentSetIndex == 1 && vm.drop == nil)
+    }
+
+    @Test func eachSetsDropsAreStoredAfterEverythingAndNeverReuseALiveIndex() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)                               // set 1
+        try Self.complete(vm)                               // its drop -> rest
+        try Self.complete(vm)                               // end rest
+        vm.addDrop()
+        try Self.complete(vm)                               // set 2
+        try Self.complete(vm)                               // its drop
+        let rs = try Self.results(fx)
+        #expect(rs.map(\.setIndex) == [0, 1, 3, 4])
+        let set1 = rs.first { $0.setIndex == 0 }!, set2 = rs.first { $0.setIndex == 1 }!
+        #expect(rs.first { $0.setIndex == 3 }?.dropParentResultId == set1.id)
+        #expect(rs.first { $0.setIndex == 4 }?.dropParentResultId == set2.id)
+        #expect(Set(rs.map(\.setIndex)).count == rs.count)
+    }
+
+    // MARK: Rest
+
+    @Test func aDropAddedDuringTheRestEndsItAndRemovingItBringsTheSameDeadlineBackUnderANewIdentity() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        try Self.complete(vm)
+        let rest = try #require(vm.liveActivityRest)
+        fx.clock.now = fx.clock.now.addingTimeInterval(20)
+        vm.addDrop()
+        #expect(vm.phase == .exercise && vm.restDeadline == nil && vm.drop?.number == 1)
+        #expect(!vm.performLiveActivityCommand(.end, sessionId: rest.sessionId, restId: rest.restId))
+        vm.removeDrop()
+        let back = try #require(vm.liveActivityRest)
+        #expect(vm.phase == .rest && back.deadline == rest.deadline && back.startedAt == rest.startedAt)
+        #expect(back.restId != rest.restId)
+        #expect(!vm.performLiveActivityCommand(.adjust(seconds: 15), sessionId: rest.sessionId, restId: rest.restId))
+        #expect(vm.performLiveActivityCommand(.adjust(seconds: 15), sessionId: back.sessionId, restId: back.restId))
+        #expect(vm.restDeadline == rest.deadline.addingTimeInterval(15))
+        #expect(try Self.drops(fx).isEmpty)
+    }
+
+    @Test func removingTheDropAfterTheRestRanOutMovesOnWithoutARest() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        try Self.complete(vm)
+        vm.addDrop()
+        fx.clock.now = fx.clock.now.addingTimeInterval(200)
+        vm.removeDrop()
+        #expect(vm.phase == .exercise && vm.restDeadline == nil && vm.currentSetIndex == 1)
+    }
+
+    @Test func completingADropAddedDuringTheRestStartsOneFreshRest() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        try Self.complete(vm)
+        let first = try #require(vm.liveActivityRest)
+        fx.clock.now = fx.clock.now.addingTimeInterval(30)
+        vm.addDrop()
+        try Self.complete(vm)
+        let rest = try #require(vm.liveActivityRest)
+        #expect(rest.restId != first.restId && rest.deadline == fx.clock.now.addingTimeInterval(90))
+        #expect(try Self.drops(fx).count == 1)
+    }
+
+    @Test func aSkippedDropEndsTheGroupWithItsRestWhenTheSetWasDone() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)
+        vm.handle(action: .skip)
+        #expect(vm.phase == .rest)
+        let d = try #require(try Self.drops(fx).first)
+        let parentId = try Self.results(fx).first?.id
+        #expect(!d.done && d.actualReps == nil && d.weightKg == nil)
+        #expect(d.dropParentResultId == parentId)
+    }
+
+    @Test func removingAQueuedDropBeforeTheSetLeavesAnOrdinarySet() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        vm.removeDrop()
+        #expect(vm.queuedDropCount == 0 && !vm.canRemoveDrop)
+        try Self.complete(vm)
+        #expect(vm.phase == .rest && vm.drop == nil)
+    }
+
+    @Test func removingTheOpenDropAfterTheSetStartsTheSetsRestOnce() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)
+        vm.removeDrop()
+        #expect(vm.phase == .rest && vm.restDeadline == fx.clock.now.addingTimeInterval(90))
+        #expect(try Self.drops(fx).isEmpty)
+    }
+
+    @Test func removingOneOfSeveralDropsKeepsTheGroupOpen() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        try Self.complete(vm)
+        vm.addDrop()                                        // ends the rest, D1 open
+        vm.addDrop()                                        // D2 queued
+        vm.removeDrop()                                     // removes the queued one
+        #expect(vm.phase == .exercise && vm.drop?.number == 1)
+        vm.addDrop()
+        vm.removeDrop()
+        vm.removeDrop()                                     // the last open one
+        #expect(vm.phase == .rest)
+    }
+
+    // MARK: Last set, last exercise, ending
+
+    @Test func theLastSetsDropThenItsRestFinishesTheWorkoutWithDropsCounted() throws {
+        let fx = try Self.makeFixture(sets: [1], restSeconds: 60)
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.setCurrentWeight(100)
+        vm.addDrop()
+        try Self.complete(vm)                               // 100 x 10
+        vm.setCurrentWeight(50)
+        try Self.complete(vm)                               // 50 x 10
+        #expect(vm.phase == .rest)
+        try Self.complete(vm)
+        let summary = try #require(vm.completion)
+        #expect(summary.completedSetCount == 2 && summary.totalReps == 20 && summary.totalVolumeKg == 1500)
+        let rs = try Self.results(fx)
+        #expect(WorkingSetSelection.performedWorkingSets(rs).map(\.weightKg) == [100])
+    }
+
+    @Test func endingTheWorkoutDuringADropKeepsWhatWasRecorded() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        vm.addDrop()
+        try Self.complete(vm)
+        try Self.complete(vm)                               // D1 recorded, D2 open
+        vm.endSessionEarly()
+        #expect(vm.phase == .done && vm.drop == nil && vm.queuedDropCount == 0)
+        #expect(try Self.drops(fx).count == 1)
+        #expect(RunnerPersistence.load(scope: fx.scope) == nil)
+    }
+
+    @Test func goingBackIsRefusedOnADrop() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)
+        vm.handle(action: .back)
+        #expect(vm.drop != nil && vm.currentSetIndex == 0)
+    }
+
+    // MARK: Writes that fail, repeat or come late
+
+    private struct SaveFailed: Error {}
+
+    @Test func aDropThatIsNotSavedStaysOnScreenAndIsWrittenOnceOnRetry() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)
+        let entry = try #require(vm.drop)
+        vm.saveContext = { _ in throw SaveFailed() }
+        try Self.complete(vm)
+        #expect(vm.drop == entry && vm.phase == .exercise)
+        #expect(try Self.drops(fx).isEmpty)
+        vm.saveContext = { try $0.save() }
+        try Self.complete(vm)
+        #expect(try Self.drops(fx).map(\.id) == [entry.resultId])
+        #expect(vm.phase == .rest)
+    }
+
+    @Test func aSetThatIsNotSavedDoesNotOpenItsDrop() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        vm.saveContext = { _ in throw SaveFailed() }
+        try Self.complete(vm)
+        #expect(vm.drop == nil && vm.queuedDropCount == 1 && vm.phase == .exercise && vm.currentSetIndex == 0)
+        vm.saveContext = { try $0.save() }
+        try Self.complete(vm)                               // the same set again: overwritten, not doubled
+        #expect(vm.drop != nil)
+        #expect(try Self.results(fx).filter { $0.setIndex == 0 }.count == 1)
+    }
+
+    @Test func aRepeatedCompleteWritesTheDropOnce() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        vm.addDrop()
+        try Self.complete(vm)
+        let context = try #require(vm.completeContext)
+        vm.handle(action: .complete, context: context)
+        vm.handle(action: .complete, context: context)      // stale: refused
+        #expect(try Self.drops(fx).count == 1 && vm.drop?.number == 2)
+    }
+
+    @Test func aSetsCompleteContextCannotCompleteItsDrop() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        let setContext = try #require(vm.completeContext)
+        vm.handle(action: .complete, context: setContext)
+        vm.handle(action: .complete, context: setContext)
+        #expect(try Self.drops(fx).isEmpty && vm.drop != nil)
+    }
+
+    @Test func aRelaunchAfterTheDropWasWrittenButBeforeTheStateCaughtUpDoesNotWriteItAgain() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)
+        let entry = try #require(vm.drop)
+        let before = try #require(RunnerPersistence.load(scope: fx.scope))
+        #expect(before.currentDropResultId == entry.resultId)
+        try Self.complete(vm)                               // written and saved
+        RunnerPersistence.save(before, scope: fx.scope)     // the state write never landed
+        let resumed = Self.runner(context: fx.context, clock: fx.clock, scope: fx.scope)
+        #expect(try Self.drops(fx).map(\.id) == [entry.resultId])
+        #expect(resumed.drop == nil && resumed.phase == .rest)
+    }
+
+    @Test func aRelaunchBeforeTheDropWasWrittenBringsTheSameDropBack() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.setCurrentWeight(100)
+        vm.addDrop()
+        try Self.complete(vm)
+        vm.setCurrentWeight(70)
+        let entry = try #require(vm.drop)
+        let resumed = Self.relaunch(fx)
+        #expect(resumed.drop == entry && resumed.currentWeightKg == 70 && resumed.phase == .exercise)
+        try Self.complete(resumed)
+        #expect(try Self.drops(fx).map(\.id) == [entry.resultId])
+        #expect(try Self.drops(fx).first?.weightKg == 70)
+    }
+
+    @Test func aRelaunchBetweenDropsResumesOnTheNextOne() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        vm.addDrop()
+        try Self.complete(vm)
+        try Self.complete(vm)
+        let resumed = Self.relaunch(fx)
+        #expect(resumed.drop?.number == 2 && resumed.queuedDropCount == 0)
+        try Self.complete(resumed)
+        let count = try Self.drops(fx).count
+        #expect(resumed.phase == .rest && count == 2)
+    }
+
+    @Test func aRelaunchWithDropsQueuedBeforeTheSetKeepsThem() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        fx.viewModel.start(routine: fx.routine)
+        fx.viewModel.addDrop()
+        let resumed = Self.relaunch(fx)
+        #expect(resumed.queuedDropCount == 1 && resumed.drop == nil)
+    }
+
+    @Test func aRelaunchDuringAHeldRestStillBringsItsDeadlineBack() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        try Self.complete(vm)
+        let deadline = try #require(vm.restDeadline)
+        vm.addDrop()
+        let resumed = Self.relaunch(fx)
+        #expect(resumed.phase == .exercise && resumed.restDeadline == nil && resumed.drop != nil)
+        resumed.removeDrop()
+        #expect(resumed.phase == .rest && resumed.restDeadline == deadline)
+    }
+
+    @Test func aRelaunchAfterTheLastDropOfTheLastSetFinishesNormally() throws {
+        let fx = try Self.makeFixture(sets: [1], restSeconds: 0)
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)
+        let before = try #require(RunnerPersistence.load(scope: fx.scope))
+        try Self.complete(vm)                               // zero rest: workout complete
+        #expect(vm.completion != nil)
+        RunnerPersistence.save(before, scope: fx.scope)     // as if the clear never landed
+        let resumed = Self.runner(context: fx.context, clock: fx.clock, scope: fx.scope)
+        #expect(!resumed.isRunning)                         // the session is finished; nothing resumes
+        #expect(try Self.drops(fx).count == 1)
+    }
+
+    @Test func halfADropOrAMissingSetIsNotRestoredAsADrop() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)
+        var state = try #require(RunnerPersistence.load(scope: fx.scope))
+        state.currentDropResultId = nil
+        RunnerPersistence.save(state, scope: fx.scope)
+        var resumed = Self.runner(context: fx.context, clock: fx.clock, scope: fx.scope)
+        #expect(resumed.drop == nil && resumed.isRunning)
+
+        state.currentDropResultId = UUID()
+        state.currentDropParentResultId = UUID()            // no such set
+        RunnerPersistence.save(state, scope: fx.scope)
+        resumed = Self.runner(context: fx.context, clock: fx.clock, scope: fx.scope)
+        #expect(resumed.drop == nil && resumed.queuedDropCount == 0)
+        #expect(try Self.drops(fx).isEmpty)
+    }
+
+    @Test func stateSavedBeforeDropsExistedStillDecodes() throws {
+        let json = #"{"sessionId":"\#(UUID().uuidString)","routineId":"\#(UUID().uuidString)","phase":"exercise","stepIndex":0,"setIndex":1,"lastUpdatedAt":0}"#
+        let state = try JSONDecoder().decode(RunnerPersistentState.self, from: Data(json.utf8))
+        #expect(state.currentDropParentResultId == nil && state.currentDropResultId == nil && state.queuedDropCount == nil)
+    }
+
+    // MARK: Scope
+
+    @Test func anotherAccountsScopeLetsGoOfTheDropAndTheOwnerGetsItBack() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)
+        let entry = try #require(vm.drop)
+        vm.applyScope(.account(UUID()))
+        #expect(vm.drop == nil && !vm.isRunning && !vm.canAddDrop)
+        vm.applyScope(fx.scope)
+        #expect(vm.drop == entry)
+        try Self.complete(vm)
+        #expect(try Self.drops(fx).count == 1)
+    }
+
+    // MARK: Writer
+
+    @Test func theWriterIsInsertOnlyAndChecksTheParent() throws {
+        let fx = try Self.makeFixture()
+        defer { Self.finish(fx) }
+        let owner = fx.scope.creationOwnerAccountID
+        let session = UUID(), step = fx.steps[0]
+        let parent = StepResult(sessionId: session, stepId: step.id, setIndex: 0, done: true, actualReps: 8, ownerAccountID: owner)
+        let warmup = StepResult(sessionId: session, stepId: step.id, setIndex: 1, done: true, actualReps: 8, ownerAccountID: owner, setTypeRaw: "warmup")
+        fx.context.insert(parent)
+        fx.context.insert(warmup)
+        func insert(id: UUID = UUID(), parent: UUID, owner: UUID? = owner, session: UUID = session) -> StepResultWriter.DropInsert {
+            StepResultWriter.insertDrop(in: fx.context, id: id, sessionId: session, ownerAccountID: owner, step: step,
+                                        parentResultId: parent, done: true, actualReps: 6, weightKg: 40)
+        }
+        if case .refused = insert(parent: warmup.id) {} else { Issue.record("a warm-up became a parent") }
+        if case .refused = insert(parent: UUID()) {} else { Issue.record("a missing parent was accepted") }
+        if case .refused = insert(parent: parent.id, owner: UUID()) {} else { Issue.record("another owner was accepted") }
+        if case .refused = insert(parent: parent.id, session: UUID()) {} else { Issue.record("another session was accepted") }
+        if case .refused = insert(id: warmup.id, parent: parent.id) {} else { Issue.record("an existing other result was overwritten") }
+
+        let id = UUID()
+        guard case let .inserted(first) = insert(id: id, parent: parent.id) else { Issue.record("not inserted"); return }
+        #expect(first.setIndex == 3)                        // past the planned range (3 sets)
+        guard case let .alreadyRecorded(again) = insert(id: id, parent: parent.id) else { Issue.record("written twice"); return }
+        #expect(again.id == id)
+        guard case let .inserted(second) = insert(parent: parent.id) else { Issue.record("second not inserted"); return }
+        #expect(second.setIndex == 4)
+        // After the last drop is deleted (History), its index may be taken
+        // again — by a new id; the old id's operation never lands on it.
+        fx.context.delete(second)
+        guard case let .inserted(third) = insert(parent: parent.id) else { Issue.record("third not inserted"); return }
+        #expect(third.setIndex == 4 && third.id != second.id)
+        if case .refused = insert(id: third.id, parent: warmup.id) {} else { Issue.record("an id reused for another parent") }
+        #expect(warmup.setTypeRaw == "warmup" && warmup.dropParentResultId == nil)
+    }
+
+    // MARK: History
+
+    @Test func historyShowsRunnerDropsUnderTheirSetsNumberedFromThem() throws {
+        let context = try ModelContext(ModelContainer(for: Schema(versionedSchema: PulseCueSchemaV18.self),
+                                                      configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]))
+        let session = UUID(), step = UUID()
+        func add(_ index: Int, _ raw: String? = nil, parent: StepResult? = nil) -> StepResult {
+            let r = StepResult(sessionId: session, stepId: step, setIndex: index, done: true, actualReps: 8,
+                               exerciseIdAtExecution: "bench_press", setTypeRaw: raw, dropParentResultId: parent?.id)
+            context.insert(r)
+            return r
+        }
+        let s1 = add(0), s2 = add(1), s3 = add(2)
+        let a = add(3, "drop", parent: s1), b = add(4, "drop", parent: s2), c = add(5, "drop", parent: s1)
+        let stray = add(6, "drop")
+        stray.dropParentResultId = UUID()                    // no longer valid
+        let all = [s1, s2, s3, a, b, c, stray]
+        let group = try #require(SessionHistoryPresentation.groupedResults(results: all, steps: []).first)
+        let shown: [UUID] = group.results.map(\.id)
+        let expected: [UUID] = [s1.id, a.id, c.id, s2.id, b.id, s3.id, stray.id]
+        #expect(shown == expected)
+        let labels = SessionHistoryPresentation.setLabels(group)
+        let shortTexts: [String] = group.results.map { labels[$0.id]?.shortText ?? "?" }
+        #expect(shortTexts == ["1", "D1", "D2", "2", "D1", "3", "D1"])
+        #expect(labels[b.id]?.spokenText == "セット 2のドロップ1")
+        #expect(labels[stray.id] == .drop(set: 0, number: 1))   // never moved to another set
+        #expect(WorkingSetSelection.performedWorkingSets(all).map(\.id) == [s1.id, s2.id, s3.id])
+    }
+}

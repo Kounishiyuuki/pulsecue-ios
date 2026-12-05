@@ -89,6 +89,32 @@ final class WorkoutCompletionUITests: XCTestCase {
         XCTAssertEqual(rows.count, 1, "expected exactly one History entry")
     }
 
+    /// Runner drop set: a drop added to the (only) set follows it, named
+    /// after the set, and the workout completes once the drop is done.
+    @MainActor
+    func testARunnerDropFollowsItsSetAndThenTheWorkoutCompletes() throws {
+        let app = launchCompletionFixture()
+        startFixtureWorkout(app)
+
+        let addDrop = app.buttons["runner.addDrop"]
+        XCTAssertTrue(addDrop.waitForExistence(timeout: 10), "add drop not offered")
+        addDrop.tap()
+        XCTAssertTrue(app.staticTexts["runner.queuedDrops"].waitForExistence(timeout: 5), "queued drop not shown")
+
+        let complete = app.buttons["このセットを完了して休憩へ"]
+        XCTAssertTrue(complete.waitForExistence(timeout: 10), "Complete action not found")
+        complete.tap()
+
+        let caption = app.staticTexts["runner.dropCaption"]
+        XCTAssertTrue(caption.waitForExistence(timeout: 10), "the drop did not open")
+        XCTAssertEqual(caption.label, "セット 1のドロップ1")
+        XCTAssertFalse(app.staticTexts["ワークアウト完了"].exists, "finished before the drop")
+
+        XCTAssertTrue(complete.waitForExistence(timeout: 10))
+        complete.tap()
+        assertCompletionScreen(app)
+    }
+
     /// A Free Workout left open shows in History as 進行中, and tapping it
     /// reopens that workout rather than the ordinary detail.
     @MainActor
