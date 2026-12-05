@@ -6,6 +6,7 @@
 //  without touching UNUserNotificationCenter.
 //
 
+import AVFoundation
 import Foundation
 import SwiftData
 import Testing
@@ -1085,5 +1086,44 @@ struct RunnerNotificationSchedulingTests {
         clock.now = first
         fx.viewModel.tick()
         #expect(sounds.value == 2)
+    }
+}
+
+// MARK: - #287: the rest-end chime
+
+/// The rest-end chime is bundled, short and the format a notification can
+/// play; the rest notification carries it only while the end sound is on.
+@MainActor
+@Suite(.serialized)
+struct RestEndSoundTests {
+    @Test func theChimeIsBundledAndShortEnoughForANotification() throws {
+        let url = try #require(Bundle.main.url(forResource: "RestEnd", withExtension: "caf"))
+        let file = try AVAudioFile(forReading: url)
+        let seconds = Double(file.length) / file.processingFormat.sampleRate
+        #expect(seconds >= 0.3 && seconds <= 1.0)
+        #expect(SoundHapticManager.restEndSoundFileName == url.lastPathComponent)
+    }
+
+    @Test func theNotificationSoundFollowsTheEndSoundSwitch() {
+        #expect(SoundHapticManager.restNotificationSound(soundEnabled: true)
+                == UNNotificationSound(named: UNNotificationSoundName("RestEnd.caf")))
+        #expect(SoundHapticManager.restNotificationSound(soundEnabled: false) == nil)
+    }
+
+    @Test(arguments: [nil, true, false] as [Bool?])
+    func theScheduledRestNotificationUsesTheSavedSwitch(saved: Bool?) throws {
+        let defaults = UserDefaults.standard
+        let key = "settings.soundEnabled"
+        let previous = defaults.object(forKey: key)
+        defer { previous == nil ? defaults.removeObject(forKey: key) : defaults.set(previous, forKey: key) }
+        if let saved { defaults.set(saved, forKey: key) } else { defaults.removeObject(forKey: key) }
+
+        let center = ControlledNotificationCenter()
+        NotificationManager(center: center).scheduleRestNotification(
+            deadline: Date().addingTimeInterval(90), identifier: "rest-sound-test", result: { _ in })
+        let request = try #require(center.held.last?.request)
+        // Unset means a user who never touched the switch: on, as Settings shows it.
+        let expected = (saved ?? true) ? UNNotificationSound(named: UNNotificationSoundName("RestEnd.caf")) : nil
+        #expect(request.content.sound == expected)
     }
 }

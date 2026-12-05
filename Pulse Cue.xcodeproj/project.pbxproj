@@ -193,6 +193,7 @@
 		AAB10C000000000000003002 /* MeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB10C000000000000003001 /* MeView.swift */; };
 		ECC52B578D4C4FE697181A1C /* HistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FD02E7540234858B9B7F496 /* HistoryView.swift */; };
 		C0DE13700000000000000001 /* ExerciseLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0DE13700000000000000002 /* ExerciseLibraryView.swift */; };
+		AAB10E0000000000000000E2 /* RestEnd.caf in Resources */ = {isa = PBXBuildFile; fileRef = AAB10E0000000000000000E1 /* RestEnd.caf */; };
 		FAE38562062C4A8EB6BCFFA9 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = EEA51C8303A042F49C6E267B /* Assets.xcassets */; };
 		AAB10C0000000000000000F2 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = AAB10C0000000000000000F1 /* PrivacyInfo.xcprivacy */; };
 		FC8288834D88458B95DF7E56 /* Pulse_CueUITestsLaunchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81FBA91F3E114F92BB31BF6D /* Pulse_CueUITestsLaunchTests.swift */; };
@@ -585,6 +586,7 @@
 		D6D3039B896D46E0888653BD /* RunnerPersistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunnerPersistence.swift; sourceTree = "<group>"; };
 		E6B2555CCFB6446F98D0903E /* SessionDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionDetailView.swift; sourceTree = "<group>"; };
 		EAFC74456C7C4C97946A4092 /* RoutineOrderStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineOrderStore.swift; sourceTree = "<group>"; };
+		AAB10E0000000000000000E1 /* RestEnd.caf */ = {isa = PBXFileReference; lastKnownFileType = file; path = RestEnd.caf; sourceTree = "<group>"; };
 		EEA51C8303A042F49C6E267B /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F53D2167ACB84391A781A5F8 /* Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Session.swift; sourceTree = "<group>"; };
 		C0FFEE0000000000000C0001 /* AccountScopedSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountScopedSync.swift; sourceTree = "<group>"; };
@@ -1021,6 +1023,7 @@
 			isa = PBXGroup;
 			children = (
 				EEA51C8303A042F49C6E267B /* Assets.xcassets */,
+				AAB10E0000000000000000E1 /* RestEnd.caf */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -1492,6 +1495,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				FAE38562062C4A8EB6BCFFA9 /* Assets.xcassets in Resources */,
+				AAB10E0000000000000000E2 /* RestEnd.caf in Resources */,
 				AAB10C0000000000000000F2 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

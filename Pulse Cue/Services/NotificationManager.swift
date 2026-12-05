@@ -149,7 +149,9 @@ final class NotificationManager {
         let content = UNMutableNotificationContent()
         content.title = "休憩終了"
         content.body = "次のセットを開始しましょう。"
-        content.sound = .default
+        content.sound = SoundHapticManager.restNotificationSound(
+            soundEnabled: UserDefaults.standard.object(forKey: "settings.soundEnabled") as? Bool ?? true
+        )
 
         let trigger = UNCalendarNotificationTrigger(
             dateMatching: Calendar.current.dateComponents(
