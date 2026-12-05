@@ -680,6 +680,46 @@ struct RunnerNotificationSchedulingTests {
         #expect(fx.viewModel.phase == .rest)
     }
 
+    /// #287: the notification carries the end sound, so turning the sound
+    /// on or off mid-rest re-adds the request at the same deadline, without
+    /// restarting or extending the rest.
+    @Test(arguments: [true, false])
+    func changingTheEndSoundReAddsTheRunnersRequestAtTheSameDeadline(soundOn: Bool) async throws {
+        let fx = try Self.makeFixture()
+        fx.viewModel.settings.soundEnabled = !soundOn
+        let rest = try await Self.runnerRest(fx)
+        let setIndex = fx.viewModel.currentSetIndex
+        fx.spy.clearEvents()
+        fx.viewModel.settings.soundEnabled = soundOn
+        fx.spy.resolveAuthorization()
+        await Self.flushMainActorTasks()
+        let scheduled = Self.scheduledEvents(in: fx.spy.events)
+        #expect(scheduled.count == 1)
+        #expect(scheduled.first?.0 == rest.id)
+        #expect(scheduled.first?.1 == rest.deadline)
+        #expect(fx.viewModel.restDeadline == rest.deadline)
+        #expect(fx.viewModel.phase == .rest)
+        #expect(fx.viewModel.currentSetIndex == setIndex)
+        // Setting the same value again is not a change: nothing is re-added.
+        fx.spy.clearEvents()
+        fx.viewModel.settings.soundEnabled = soundOn
+        #expect(fx.spy.events.isEmpty)
+    }
+
+    @Test
+    func changingTheEndSoundWithNotificationsOffSchedulesNothing() async throws {
+        let fx = try Self.makeFixture(notificationsEnabled: false)
+        try Self.complete(fx.viewModel)
+        await Self.flushMainActorTasks()
+        let deadline = fx.viewModel.restDeadline
+        fx.spy.clearEvents()
+        fx.viewModel.settings.soundEnabled.toggle()
+        await Self.flushMainActorTasks()
+        #expect(Self.scheduledEvents(in: fx.spy.events).isEmpty)
+        #expect(fx.viewModel.restDeadline == deadline)
+        #expect(fx.viewModel.phase == .rest)
+    }
+
     @Test(arguments: [false, true])
     func anAuthorizationAnswerFromBeforeTheChangeSchedulesNothing(endsOn: Bool) async throws {
         let fx = try Self.makeFixture()

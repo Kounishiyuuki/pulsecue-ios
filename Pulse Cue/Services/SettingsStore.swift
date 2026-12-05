@@ -143,7 +143,14 @@ final class SettingsStore: ObservableObject {
         }
     }
     @Published var soundEnabled: Bool {
-        didSet { defaults.set(soundEnabled, forKey: Keys.soundEnabled) }
+        didSet {
+            defaults.set(soundEnabled, forKey: Keys.soundEnabled)
+            // The rest notification carries the end sound, so a running
+            // rest re-adds its request — same deadline, same identifier —
+            // through the same path as the notification switch.
+            guard soundEnabled != oldValue else { return }
+            NotificationCenter.default.post(name: .restNotificationPreferenceDidChange, object: self)
+        }
     }
     @Published var hapticsEnabled: Bool {
         didSet { defaults.set(hapticsEnabled, forKey: Keys.hapticsEnabled) }
