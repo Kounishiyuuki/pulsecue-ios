@@ -27,6 +27,7 @@ struct TodayView: View {
     @EnvironmentObject var runnerViewModel: RunnerViewModel
     @EnvironmentObject var settings: SettingsStore
     @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
+    @State private var offersNotificationPrimer = false
 
     /// Re-present the Runner cover for an already-active workout. Owned by
     /// ContentView (`RunnerPresenter.resume`) so no new Session is created.
@@ -231,6 +232,20 @@ struct TodayView: View {
 
                     secondarySection
 
+                    if offersNotificationPrimer {
+                        RestNotificationPrimerCard(
+                            onEnable: {
+                                RestNotificationPrimer.enable(settings: settings, defaults: .standard) {
+                                    offersNotificationPrimer = false
+                                }
+                            },
+                            onLater: {
+                                RestNotificationPrimer.later(defaults: .standard)
+                                offersNotificationPrimer = false
+                            }
+                        )
+                    }
+
                     Color.clear.frame(height: 8)
                 }
                 .padding(.horizontal, 16)
@@ -238,6 +253,10 @@ struct TodayView: View {
             }
         }
         .navigationTitle("今日")
+        .onAppear(perform: refreshNotificationPrimer)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshNotificationPrimer()
+        }
         .navigationBarTitleDisplayMode(.large)
         .sheet(item: $activeField, onDismiss: presentPendingNextField) { field in
             if let dayLog = todayLog {
@@ -297,6 +316,12 @@ struct TodayView: View {
     /// weekly summary link and the training progress block all still work
     /// exactly as before. They simply stopped competing with Training and
     /// Nutrition for the first screenful.
+    private func refreshNotificationPrimer() {
+        NotificationManager.shared.getAuthorizationStatus { status in
+            offersNotificationPrimer = RestNotificationPrimer.shouldOffer(status: status, defaults: .standard)
+        }
+    }
+
     private var secondarySection: some View {
         VStack(spacing: 16) {
             PulseSectionHeader("記録を入力", icon: "square.and.pencil")
@@ -587,5 +612,33 @@ struct RestTimerHomePill: View {
         .accessibilityHint("ワークアウトに戻る")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("home.restPill")
+    }
+}
+
+/// 休憩終了をお知らせ: why the notification helps, and a choice that never
+/// blocks the app.
+private struct RestNotificationPrimerCard: View {
+    let onEnable: () -> Void
+    let onLater: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("休憩終了をお知らせ", systemImage: "bell.badge")
+                .font(.headline)
+            Text("画面を閉じていても、休憩が終了したタイミングを通知でお知らせします。")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                Button("あとで", action: onLater)
+                    .buttonStyle(PulseSecondaryButtonStyle())
+                Button("通知を有効にする", action: onEnable)
+                    .buttonStyle(PulsePrimaryButtonStyle())
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pulseGlass(level: .subtle, padding: 18)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("home.restNotificationPrimer")
     }
 }

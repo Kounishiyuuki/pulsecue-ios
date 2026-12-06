@@ -1193,3 +1193,53 @@ struct RestEndSoundTests {
         #expect(request.content.sound == expected)
     }
 }
+
+// MARK: - #287: the one-time notification card
+
+@MainActor
+struct RestNotificationPrimerTests {
+    private static func defaults() -> UserDefaults {
+        UserDefaults(suiteName: "test.primer.\(UUID().uuidString)")!
+    }
+
+    @Test func offeredOnlyBeforeAnyDecision() {
+        let fresh = Self.defaults()
+        #expect(RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: fresh, arguments: []))
+        for status in [UNAuthorizationStatus.authorized, .denied, .provisional] {
+            #expect(!RestNotificationPrimer.shouldOffer(status: status, defaults: fresh, arguments: []))
+        }
+        // An existing user who turned the switch off (or on) decided already.
+        let explicitOff = Self.defaults()
+        explicitOff.set(false, forKey: "settings.notificationsEnabled")
+        #expect(!RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: explicitOff, arguments: []))
+        // Other UI tests never see it; its own test does.
+        #expect(!RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: fresh,
+                                                    arguments: ["-pulsecue-ui-test-quick-plan-flow"]))
+        #expect(RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: fresh,
+                                                   arguments: ["-pulsecue-ui-test-quick-plan-flow",
+                                                               RestNotificationPrimer.uiTestArgument]))
+    }
+
+    @Test(arguments: [true, false])
+    func enablingFollowsIOSsAnswerAndIsAskedOnce(granted: Bool) {
+        let defaults = Self.defaults()
+        let settings = SettingsStore(defaults: defaults)
+        var requests = 0
+        var finished = false
+        RestNotificationPrimer.enable(settings: settings, defaults: defaults,
+                                      request: { answer in requests += 1; answer(granted) },
+                                      done: { finished = true })
+        #expect(requests == 1)
+        #expect(finished)
+        #expect(settings.notificationsEnabled == granted)
+        #expect(!RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: defaults, arguments: []))
+    }
+
+    @Test func laterKeepsTheSwitchUntouchedAndStopsAsking() {
+        let defaults = Self.defaults()
+        RestNotificationPrimer.later(defaults: defaults)
+        #expect(defaults.object(forKey: "settings.notificationsEnabled") == nil)
+        #expect(SettingsStore(defaults: defaults).notificationsEnabled == false)
+        #expect(!RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: defaults, arguments: []))
+    }
+}

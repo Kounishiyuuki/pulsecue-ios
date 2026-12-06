@@ -271,3 +271,48 @@ struct RestNotificationDelivery: Equatable {
         }
     }
 }
+
+/// The one-time Home card that offers the rest-end notification. It asks
+/// only while iOS has not been asked yet and the user has never touched the
+/// in-app switch, so an explicit OFF, an earlier answer or a dismissed card
+/// is never asked about again.
+enum RestNotificationPrimer {
+    static let dismissedKey = "settings.restNotificationPrimerDismissed"
+    /// UI tests see the card only when they ask for it, so other tests'
+    /// layouts do not change under them.
+    static let uiTestArgument = "-pulsecue-ui-test-notification-primer"
+
+    static func shouldOffer(
+        status: UNAuthorizationStatus,
+        defaults: UserDefaults,
+        arguments: [String] = ProcessInfo.processInfo.arguments
+    ) -> Bool {
+        let isOtherUITest = arguments.contains { $0.hasPrefix("-pulsecue-ui-test") } && !arguments.contains(uiTestArgument)
+        return status == .notDetermined
+            && defaults.object(forKey: "settings.notificationsEnabled") == nil
+            && !defaults.bool(forKey: dismissedKey)
+            && !isOtherUITest
+    }
+
+    /// 通知を有効にする: iOS's own prompt, then the in-app switch follows
+    /// the answer. The card is done either way.
+    @MainActor
+    static func enable(
+        settings: SettingsStore,
+        defaults: UserDefaults,
+        request: ((@escaping (Bool) -> Void) -> Void)? = nil,
+        done: @escaping () -> Void = {}
+    ) {
+        let ask = request ?? { NotificationManager.shared.requestAuthorization(completion: $0) }
+        ask { granted in
+            defaults.set(true, forKey: dismissedKey)
+            settings.notificationsEnabled = granted
+            done()
+        }
+    }
+
+    /// あとで: the app goes on as it is; Settings still has the switch.
+    static func later(defaults: UserDefaults) {
+        defaults.set(true, forKey: dismissedKey)
+    }
+}

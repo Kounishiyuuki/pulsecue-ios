@@ -37,7 +37,14 @@ struct AppPreferencesSection: View {
             appInfoCard
         }
         .onAppear { refreshNotificationStatus() }
+        // Back from iOS Settings: show what was decided there.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshNotificationStatus()
+        }
         .alert("通知が無効です", isPresented: $showNotificationAlert) {
+            Button("設定を開く") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
             Button("了解", role: .cancel) {}
         } message: {
             Text("iOS の設定アプリで通知を許可してください。")
@@ -93,10 +100,34 @@ struct AppPreferencesSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle("休憩終了時にビープ音を鳴らす", isOn: $settings.soundEnabled)
                     Toggle("休憩終了時に触覚で知らせる", isOn: $settings.hapticsEnabled)
+                    restEndPreview
                     Toggle("ランナー表示中は画面を常時点灯", isOn: $settings.keepScreenOn)
                 }
             }
         }
+    }
+
+    // MARK: - Rest-end preview
+
+    /// The rest end's own feedback, played on demand: 振動を試す is the
+    /// vibration alone, 音と振動を試す is exactly what a natural end plays
+    /// with the switches as they are. Feeling one and not the other tells a
+    /// device setting apart from the timer path.
+    private var restEndPreview: some View {
+        HStack(spacing: 12) {
+            Button("振動を試す") {
+                SoundHapticManager.playRestEndFeedback(soundEnabled: false, hapticsEnabled: settings.hapticsEnabled)
+            }
+            .disabled(!settings.hapticsEnabled)
+            Button("音と振動を試す") {
+                SoundHapticManager.playRestEndFeedback(
+                    soundEnabled: settings.soundEnabled, hapticsEnabled: settings.hapticsEnabled)
+            }
+            .disabled(!settings.soundEnabled && !settings.hapticsEnabled)
+        }
+        .buttonStyle(.bordered)
+        .font(.subheadline)
+        .accessibilityIdentifier("settings.restEndPreview")
     }
 
     // MARK: - Notifications

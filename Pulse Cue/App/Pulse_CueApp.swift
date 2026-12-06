@@ -127,6 +127,11 @@ final class AppRuntime {
         // Built first: the account store needs it to record a confirmed
         // deletion before it can delete the session.
         let container = Self.makeSharedModelContainer()
+        if ProcessInfo.processInfo.arguments.contains(RestNotificationPrimer.uiTestArgument) {
+            // Its UI test starts from a user who has decided nothing yet.
+            UserDefaults.standard.removeObject(forKey: RestNotificationPrimer.dismissedKey)
+            UserDefaults.standard.removeObject(forKey: "settings.notificationsEnabled")
+        }
         let settings = SettingsStore()
         if PulseCueUITestSupport.shouldCompleteCustomMachineOnboarding() {
             // Custom-machine UI fixture skips onboarding. The Form Guide debug

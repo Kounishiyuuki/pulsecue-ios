@@ -110,3 +110,42 @@ final class DailyRecordSequenceUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["1 / 4 入力済み"].waitForExistence(timeout: 10))
     }
 }
+
+/// #287: the one-time 休憩終了をお知らせ card on Home.
+final class RestNotificationPrimerUITests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    @MainActor
+    func testLaterDismissesTheCardForGood() throws {
+        let app = XCUIApplication()
+        app.launchArguments += [RestNotificationPrimerUITestArgument]
+        app.launch()
+        let home = app.tabBars.buttons["ホーム"]
+        XCTAssertTrue(home.waitForExistence(timeout: 20))
+        home.tap()
+        let card = app.descendants(matching: .any)["home.restNotificationPrimer"].firstMatch
+        for _ in 0..<6 where !card.exists { app.swipeUp() }
+        guard card.waitForExistence(timeout: 5) else {
+            throw XCTSkip("iOS has already been asked about notifications on this simulator")
+        }
+        XCTAssertTrue(card.staticTexts["休憩終了をお知らせ"].exists || app.staticTexts["休憩終了をお知らせ"].exists)
+        let later = app.buttons["あとで"].firstMatch
+        if !later.isHittable { app.swipeUp() }
+        later.tap()
+        XCTAssertFalse(card.waitForExistence(timeout: 2), "あとで did not close the card")
+
+        // A plain relaunch (no reset) does not ask again.
+        app.terminate()
+        let plain = XCUIApplication()
+        plain.launch()
+        XCTAssertTrue(plain.tabBars.buttons["ホーム"].waitForExistence(timeout: 20))
+        plain.tabBars.buttons["ホーム"].tap()
+        for _ in 0..<6 { plain.swipeUp() }
+        XCTAssertFalse(plain.descendants(matching: .any)["home.restNotificationPrimer"].firstMatch.exists,
+                       "the card came back after あとで")
+    }
+}
+
+private let RestNotificationPrimerUITestArgument = "-pulsecue-ui-test-notification-primer"
