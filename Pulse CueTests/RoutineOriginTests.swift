@@ -7372,3 +7372,274 @@ struct FreeWorkoutDropParentTests {
         #expect(working.map(\.id) == [r[0].id])
     }
 }
+
+// MARK: - Durable Free Workout drafts (#289)
+
+/// A relaunch is a new draft store and launcher over the same storage and
+/// the same model store — the restore path, not a real process exit.
+@MainActor
+@Suite struct DurableFreeWorkoutDraftTests {
+    private typealias RowKey = FreeWorkoutViewModel.RowKey
+
+    private func makeContext() throws -> ModelContext {
+        let schema = Schema([Routine.self, Step.self, Session.self, StepResult.self, DayLog.self])
+        return ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+    }
+
+    private func store(_ storage: MemoryRestSnapshotStorage) -> FreeWorkoutDraftStore {
+        FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+    }
+
+    private func launcher(_ context: ModelContext, _ drafts: FreeWorkoutDraftStore,
+                          scope: WorkoutDataScope = .guest) -> FreeWorkoutLauncher {
+        let launcher = FreeWorkoutLauncher(drafts: drafts)
+        launcher.configure(context: context, scope: scope)
+        return launcher
+    }
+
+    /// Opens the scope's leftover workout as a relaunched app would.
+    private func relaunch(_ context: ModelContext, _ storage: MemoryRestSnapshotStorage,
+                          scope: WorkoutDataScope = .guest) throws -> (FreeWorkoutDraftStore, FreeWorkoutViewModel) {
+        let drafts = store(storage)
+        let launcher = launcher(context, drafts, scope: scope)
+        launcher.resume(try #require(launcher.candidates.first))
+        return (drafts, try #require(launcher.presented))
+    }
+
+    /// A workout with one exercise: a warm-up, a working set with typed
+    /// values, and a drop under the last working set.
+    private func typedWorkout(_ context: ModelContext, _ storage: MemoryRestSnapshotStorage,
+                              scope: WorkoutDataScope = .guest) throws -> FreeWorkoutViewModel {
+        let launcher = launcher(context, store(storage), scope: scope)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        let stepId = try #require(model.cards.first?.id)
+        while model.cards[0].rows.count < 2 { model.addSet(to: stepId) }
+        let first = model.cards[0].rows[0]
+        model.setSetType(.warmup, for: first.identity, at: first.key)
+        model.setWeight(40, for: model.cards[0].rows[0].ref)
+        model.setWeight(82.5, for: model.cards[0].rows[1].ref)
+        model.setReps(7, for: model.cards[0].rows[1].ref)
+        model.addDrop(to: stepId)
+        model.setWeight(60, for: try #require(model.cards[0].rows.last).ref)
+        return model
+    }
+
+    @Test func typedRowsTheirKindsAndIdentitiesSurviveARelaunch() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let before = try typedWorkout(context, storage).cards[0].rows
+
+        let (_, after) = try relaunch(context, storage)
+        let rows = after.cards[0].rows
+        #expect(rows.map(\.setType) == before.map(\.setType))
+        #expect(rows.first?.setType == .warmup)
+        #expect(rows.last?.setType == .drop)
+        #expect(rows.map(\.identity) == before.map(\.identity))
+        #expect(rows.map(\.weightKg) == before.map(\.weightKg))
+        #expect(rows[1].weightKg == 82.5 && rows[1].reps == 7)
+        #expect(rows.last?.weightKg == 60)
+        #expect(rows.allSatisfy { $0.state == .draft })
+    }
+
+    @Test func aTypedDurationSurvivesARelaunch() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let launcher = launcher(context, store(storage))
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "treadmill_warmup", title: "トレッドミルウォームアップ")
+        model.setDuration(DurationEntry(minutes: "1", seconds: "30"), for: model.cards[0].rows[0].ref)
+
+        let (_, after) = try relaunch(context, storage)
+        #expect(after.cards[0].rows[0].duration == DurationEntry(minutes: "1", seconds: "30"))
+    }
+
+    @Test func aSetLoggedAfterTheLastDraftSaveKeepsItsRecord() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let model = try typedWorkout(context, storage)
+        // The process ends after the set is saved, before its draft is:
+        // the file still holds the open row.
+        storage.failWrites = true
+        storage.failRemoves = true
+        model.complete(model.cards[0].rows[1].ref)
+        let logged = try #require(model.cards[0].rows[1])
+        #expect(logged.state == .done)
+
+        storage.failWrites = false
+        storage.failRemoves = false
+        let (drafts, after) = try relaunch(context, storage)
+        #expect(after.cards[0].rows[1].state == .done)
+        #expect(after.cards[0].rows[1].identity == logged.identity)
+        #expect(drafts.drafts(for: after.id)[RowKey(stepId: after.cards[0].id, setIndex: 1)] == nil)
+        #expect(after.unsavedDurationEdits.isEmpty)
+        let results = after.session.steps.flatMap { after.session.results(for: $0) }
+        #expect(results.count == 1)
+        // The other open rows are still there.
+        #expect(after.cards[0].rows.first?.setType == .warmup)
+        #expect(after.cards[0].rows.last?.setType == .drop)
+    }
+
+    @Test func aRemovedRowStaysRemovedAfterARelaunch() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let model = try typedWorkout(context, storage)
+        let count = model.cards[0].rows.count
+        model.removeSet(model.cards[0].rows[0].ref)          // the warm-up
+        let before = model.cards[0].rows
+
+        let (_, after) = try relaunch(context, storage)
+        #expect(after.cards[0].rows.count == count - 1)
+        #expect(after.cards[0].rows.map(\.identity) == before.map(\.identity))
+        #expect(after.cards[0].rows.map(\.setType) == before.map(\.setType))
+        #expect(!after.cards[0].rows.contains { $0.setType == .warmup })
+    }
+
+    @Test func removingAWorkingSetTakesItsDropAcrossARelaunch() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let model = try typedWorkout(context, storage)
+        let parent = model.cards[0].rows[model.cards[0].rows.count - 2]
+        model.removeSet(parent.ref)
+
+        let (_, after) = try relaunch(context, storage)
+        #expect(!after.cards[0].rows.contains { $0.setType == .drop })
+        #expect(after.cards[0].rows.map(\.identity) == model.cards[0].rows.map(\.identity))
+    }
+
+    @Test func finishingOrDiscardingLeavesNoDraftsOnDisk() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let model = try typedWorkout(context, storage)
+        #expect(storage.data != nil)
+        model.discard()
+        #expect(storage.data == nil)
+
+        let second = try typedWorkout(context, storage)
+        second.complete(second.cards[0].rows[1].ref)
+        second.finish()
+        #expect(storage.data == nil)
+    }
+
+    @Test func draftsOfAWorkoutFinishedElsewhereArePrunedAtLaunch() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let model = try typedWorkout(context, storage)
+        // Finished while the draft file could not be updated.
+        storage.failWrites = true
+        storage.failRemoves = true
+        model.complete(model.cards[0].rows[1].ref)
+        model.finish()
+        storage.failWrites = false
+        storage.failRemoves = false
+
+        let drafts = store(storage)
+        #expect(drafts.sessionIds == [model.id])
+        let launcher = launcher(context, drafts)
+        #expect(launcher.candidates.isEmpty)
+        #expect(drafts.sessionIds.isEmpty)
+        #expect(storage.data == nil)
+    }
+
+    @Test func anotherAccountsDraftsAreNeitherShownNorErased() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let a = UUID(), b = UUID()
+        let model = try typedWorkout(context, storage, scope: .account(a))
+
+        let drafts = store(storage)
+        let other = launcher(context, drafts, scope: .account(b))
+        #expect(other.candidates.isEmpty)
+        #expect(!drafts.drafts(for: model.id).isEmpty)
+
+        let guest = launcher(context, drafts, scope: .guest)
+        #expect(guest.candidates.isEmpty)
+        #expect(!drafts.drafts(for: model.id).isEmpty)
+
+        let (_, back) = try relaunch(context, storage, scope: .account(a))
+        #expect(back.cards[0].rows.first?.setType == .warmup)
+    }
+
+    @Test func draftsSavedUnderAnotherOwnerAreDroppedWhenTheWorkoutOpens() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let model = try typedWorkout(context, storage)
+        // The file names the guest's workout under some account.
+        var snapshot = try JSONDecoder().decode(FreeWorkoutDraftSnapshot.self, from: try #require(storage.data))
+        snapshot.sessions = snapshot.sessions.map { .init(sessionId: $0.sessionId, ownerAccountID: UUID(), rows: $0.rows) }
+        storage.data = try JSONEncoder().encode(snapshot)
+
+        let (drafts, after) = try relaunch(context, storage)
+        #expect(after.id == model.id)
+        #expect(after.cards[0].rows.allSatisfy { $0.setType == .working })
+        #expect(after.cards[0].rows[1].weightKg != 82.5)
+        #expect(drafts.drafts(for: after.id).values.allSatisfy { !$0.isUserChoice })
+    }
+
+    @Test func aDamagedFileIsDroppedAndAnotherVersionIsNeverOverwritten() throws {
+        let damaged = MemoryRestSnapshotStorage()
+        damaged.data = Data("not json".utf8)
+        let fresh = store(damaged)
+        #expect(fresh.sessionIds.isEmpty)
+        #expect(damaged.data == nil)
+
+        let future = MemoryRestSnapshotStorage()
+        let bytes = Data(#"{"version":99,"sessions":[]}"#.utf8)
+        future.data = bytes
+        let drafts = store(future)
+        drafts.set([RowKey(stepId: UUID(), setIndex: 0): .init(weightKg: 50, reps: 5, edited: true)],
+                   for: UUID(), ownerAccountID: nil)
+        drafts.flush()
+        #expect(future.data == bytes)
+        #expect(future.writes == 0)
+    }
+
+    @Test func anUnreadableFileIsNotWrittenOverUntilItIsRead() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let model = try typedWorkout(context, storage)
+        let saved = storage.data
+
+        storage.failReads = true
+        let drafts = store(storage)
+        drafts.set([RowKey(stepId: UUID(), setIndex: 0): .init(weightKg: 50, reps: 5, edited: true)],
+                   for: UUID(), ownerAccountID: nil)
+        #expect(storage.data == saved)
+
+        storage.failReads = false
+        drafts.flush()
+        let snapshot = try JSONDecoder().decode(FreeWorkoutDraftSnapshot.self, from: try #require(storage.data))
+        #expect(snapshot.sessions.count == 2)
+        #expect(snapshot.sessions.contains { $0.sessionId == model.id })
+    }
+
+    @Test func aFailedWriteLeavesNoOlderDraftBehind() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let model = try typedWorkout(context, storage)
+        storage.failWrites = true
+        model.setWeight(90, for: model.cards[0].rows[1].ref)
+        #expect(storage.data == nil)
+        // Memory keeps the value for this process.
+        #expect(model.cards[0].rows[1].weightKg == 90)
+    }
+
+    @Test func editsInOneTurnAreWrittenOnce() throws {
+        let storage = MemoryRestSnapshotStorage()
+        var pending: [@MainActor () -> Void] = []
+        let drafts = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { pending.append($0) })
+        let session = UUID(), step = UUID()
+        for reps in 1...5 {
+            drafts.set([RowKey(stepId: step, setIndex: 0): .init(weightKg: 50, reps: reps, edited: true)],
+                       for: session, ownerAccountID: nil)
+        }
+        #expect(storage.writes == 0)
+        #expect(pending.count == 1)
+        pending.forEach { $0() }
+        #expect(storage.writes == 1)
+        let snapshot = try JSONDecoder().decode(FreeWorkoutDraftSnapshot.self, from: try #require(storage.data))
+        #expect(snapshot.sessions.first?.rows.first?.reps == 5)
+    }
+}
