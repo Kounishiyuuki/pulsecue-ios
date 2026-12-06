@@ -6,6 +6,8 @@
 //  without touching UNUserNotificationCenter.
 //
 
+import AVFoundation
+import AudioToolbox
 import Foundation
 import SwiftData
 import Testing
@@ -679,6 +681,46 @@ struct RunnerNotificationSchedulingTests {
         #expect(fx.viewModel.phase == .rest)
     }
 
+    /// #287: the notification carries the end sound, so turning the sound
+    /// on or off mid-rest re-adds the request at the same deadline, without
+    /// restarting or extending the rest.
+    @Test(arguments: [true, false])
+    func changingTheEndSoundReAddsTheRunnersRequestAtTheSameDeadline(soundOn: Bool) async throws {
+        let fx = try Self.makeFixture()
+        fx.viewModel.settings.soundEnabled = !soundOn
+        let rest = try await Self.runnerRest(fx)
+        let setIndex = fx.viewModel.currentSetIndex
+        fx.spy.clearEvents()
+        fx.viewModel.settings.soundEnabled = soundOn
+        fx.spy.resolveAuthorization()
+        await Self.flushMainActorTasks()
+        let scheduled = Self.scheduledEvents(in: fx.spy.events)
+        #expect(scheduled.count == 1)
+        #expect(scheduled.first?.0 == rest.id)
+        #expect(scheduled.first?.1 == rest.deadline)
+        #expect(fx.viewModel.restDeadline == rest.deadline)
+        #expect(fx.viewModel.phase == .rest)
+        #expect(fx.viewModel.currentSetIndex == setIndex)
+        // Setting the same value again is not a change: nothing is re-added.
+        fx.spy.clearEvents()
+        fx.viewModel.settings.soundEnabled = soundOn
+        #expect(fx.spy.events.isEmpty)
+    }
+
+    @Test
+    func changingTheEndSoundWithNotificationsOffSchedulesNothing() async throws {
+        let fx = try Self.makeFixture(notificationsEnabled: false)
+        try Self.complete(fx.viewModel)
+        await Self.flushMainActorTasks()
+        let deadline = fx.viewModel.restDeadline
+        fx.spy.clearEvents()
+        fx.viewModel.settings.soundEnabled.toggle()
+        await Self.flushMainActorTasks()
+        #expect(Self.scheduledEvents(in: fx.spy.events).isEmpty)
+        #expect(fx.viewModel.restDeadline == deadline)
+        #expect(fx.viewModel.phase == .rest)
+    }
+
     @Test(arguments: [false, true])
     func anAuthorizationAnswerFromBeforeTheChangeSchedulesNothing(endsOn: Bool) async throws {
         let fx = try Self.makeFixture()
@@ -1085,5 +1127,119 @@ struct RunnerNotificationSchedulingTests {
         clock.now = first
         fx.viewModel.tick()
         #expect(sounds.value == 2)
+    }
+}
+
+// MARK: - #287: the rest-end chime
+
+/// The rest-end chime is bundled, short and the format a notification can
+/// play; the rest notification carries it only while the end sound is on.
+@MainActor
+@Suite(.serialized)
+struct RestEndSoundTests {
+    @Test func theChimeIsBundledAndShortEnoughForANotification() throws {
+        let url = try #require(Bundle.main.url(forResource: "RestEnd", withExtension: "caf"))
+        let file = try AVAudioFile(forReading: url)
+        let seconds = Double(file.length) / file.processingFormat.sampleRate
+        #expect(seconds >= 0.3 && seconds <= 1.0)
+        #expect(SoundHapticManager.restEndSoundFileName == url.lastPathComponent)
+    }
+
+    @Test func theNotificationSoundFollowsTheEndSoundSwitch() {
+        #expect(SoundHapticManager.restNotificationSound(soundEnabled: true)
+                == UNNotificationSound(named: UNNotificationSoundName("RestEnd.caf")))
+        #expect(SoundHapticManager.restNotificationSound(soundEnabled: false) == nil)
+    }
+
+    /// One chime and one vibration per natural end, each behind its own
+    /// switch; never a second method firing alongside.
+    @Test(arguments: [(true, true), (true, false), (false, true), (false, false)])
+    func aNaturalEndPlaysWhatTheSwitchesAllow(sound: Bool, haptics: Bool) throws {
+        let chime = try #require(SoundHapticManager.loadedRestEndSoundID)
+        var played: [SystemSoundID] = []
+        SoundHapticManager.playRestEndFeedback(soundEnabled: sound, hapticsEnabled: haptics) { played.append($0) }
+        var expected: [SystemSoundID] = []
+        if sound { expected.append(chime) }
+        if haptics { expected.append(kSystemSoundID_Vibrate) }
+        #expect(played == expected)
+    }
+
+    @Test func theStatusNamesWhatIOSHasTurnedOff() {
+        let all = RestNotificationDelivery()
+        #expect(RestNotificationDelivery.statusText(status: .authorized, delivery: all)
+                == "許可されています。休憩終了をローカル通知で知らせます。")
+        let text = RestNotificationDelivery.statusText(
+            status: .authorized, delivery: RestNotificationDelivery(lockScreen: false, alert: true, sound: false))
+        #expect(text.contains("ロック画面・サウンドがオフ"))
+        #expect(!text.contains("バナー"))
+        #expect(RestNotificationDelivery.statusText(status: .denied, delivery: all)
+                == "iOS の設定アプリで通知を許可してください。")
+    }
+
+    @Test(arguments: [nil, true, false] as [Bool?])
+    func theScheduledRestNotificationUsesTheSavedSwitch(saved: Bool?) throws {
+        let defaults = UserDefaults.standard
+        let key = "settings.soundEnabled"
+        let previous = defaults.object(forKey: key)
+        defer { previous == nil ? defaults.removeObject(forKey: key) : defaults.set(previous, forKey: key) }
+        if let saved { defaults.set(saved, forKey: key) } else { defaults.removeObject(forKey: key) }
+
+        let center = ControlledNotificationCenter()
+        NotificationManager(center: center).scheduleRestNotification(
+            deadline: Date().addingTimeInterval(90), identifier: "rest-sound-test", result: { _ in })
+        let request = try #require(center.held.last?.request)
+        // Unset means a user who never touched the switch: on, as Settings shows it.
+        let expected = (saved ?? true) ? UNNotificationSound(named: UNNotificationSoundName("RestEnd.caf")) : nil
+        #expect(request.content.sound == expected)
+    }
+}
+
+// MARK: - #287: the one-time notification card
+
+@MainActor
+struct RestNotificationPrimerTests {
+    private static func defaults() -> UserDefaults {
+        UserDefaults(suiteName: "test.primer.\(UUID().uuidString)")!
+    }
+
+    @Test func offeredOnlyBeforeAnyDecision() {
+        let fresh = Self.defaults()
+        #expect(RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: fresh, arguments: []))
+        for status in [UNAuthorizationStatus.authorized, .denied, .provisional] {
+            #expect(!RestNotificationPrimer.shouldOffer(status: status, defaults: fresh, arguments: []))
+        }
+        // An existing user who turned the switch off (or on) decided already.
+        let explicitOff = Self.defaults()
+        explicitOff.set(false, forKey: "settings.notificationsEnabled")
+        #expect(!RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: explicitOff, arguments: []))
+        // Other UI tests never see it; its own test does.
+        #expect(!RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: fresh,
+                                                    arguments: ["-pulsecue-ui-test-quick-plan-flow"]))
+        #expect(RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: fresh,
+                                                   arguments: ["-pulsecue-ui-test-quick-plan-flow",
+                                                               RestNotificationPrimer.uiTestArgument]))
+    }
+
+    @Test(arguments: [true, false])
+    func enablingFollowsIOSsAnswerAndIsAskedOnce(granted: Bool) {
+        let defaults = Self.defaults()
+        let settings = SettingsStore(defaults: defaults)
+        var requests = 0
+        var finished = false
+        RestNotificationPrimer.enable(settings: settings, defaults: defaults,
+                                      request: { answer in requests += 1; answer(granted) },
+                                      done: { finished = true })
+        #expect(requests == 1)
+        #expect(finished)
+        #expect(settings.notificationsEnabled == granted)
+        #expect(!RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: defaults, arguments: []))
+    }
+
+    @Test func laterKeepsTheSwitchUntouchedAndStopsAsking() {
+        let defaults = Self.defaults()
+        RestNotificationPrimer.later(defaults: defaults)
+        #expect(defaults.object(forKey: "settings.notificationsEnabled") == nil)
+        #expect(SettingsStore(defaults: defaults).notificationsEnabled == false)
+        #expect(!RestNotificationPrimer.shouldOffer(status: .notDetermined, defaults: defaults, arguments: []))
     }
 }

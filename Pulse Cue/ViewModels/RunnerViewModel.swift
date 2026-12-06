@@ -1146,8 +1146,8 @@ final class RunnerViewModel: ObservableObject {
         if let expiryFeedback {
             expiryFeedback()
         } else {
-            if settings.soundEnabled { SoundHapticManager.playBeep() }
-            if settings.hapticsEnabled { SoundHapticManager.playHaptic() }
+            SoundHapticManager.playRestEndFeedback(
+                soundEnabled: settings.soundEnabled, hapticsEnabled: settings.hapticsEnabled)
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             guard let self,

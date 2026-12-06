@@ -21,6 +21,9 @@ struct AppPreferencesSection: View {
     @EnvironmentObject private var settings: SettingsStore
 
     @State private var notificationAuthStatus: UNAuthorizationStatus = .notDetermined
+    /// What iOS lets an allowed notification do: a rest notification that is
+    /// scheduled can still go unseen or unheard when these are off.
+    @State private var notificationDelivery = RestNotificationDelivery()
     @State private var showNotificationAlert = false
     @State private var showOnboardingReplay = false
 
@@ -34,7 +37,14 @@ struct AppPreferencesSection: View {
             appInfoCard
         }
         .onAppear { refreshNotificationStatus() }
+        // Back from iOS Settings: show what was decided there.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshNotificationStatus()
+        }
         .alert("通知が無効です", isPresented: $showNotificationAlert) {
+            Button("設定を開く") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
             Button("了解", role: .cancel) {}
         } message: {
             Text("iOS の設定アプリで通知を許可してください。")
@@ -90,10 +100,34 @@ struct AppPreferencesSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle("休憩終了時にビープ音を鳴らす", isOn: $settings.soundEnabled)
                     Toggle("休憩終了時に触覚で知らせる", isOn: $settings.hapticsEnabled)
+                    restEndPreview
                     Toggle("ランナー表示中は画面を常時点灯", isOn: $settings.keepScreenOn)
                 }
             }
         }
+    }
+
+    // MARK: - Rest-end preview
+
+    /// The rest end's own feedback, played on demand: 振動を試す is the
+    /// vibration alone, 音と振動を試す is exactly what a natural end plays
+    /// with the switches as they are. Feeling one and not the other tells a
+    /// device setting apart from the timer path.
+    private var restEndPreview: some View {
+        HStack(spacing: 12) {
+            Button("振動を試す") {
+                SoundHapticManager.playRestEndFeedback(soundEnabled: false, hapticsEnabled: settings.hapticsEnabled)
+            }
+            .disabled(!settings.hapticsEnabled)
+            Button("音と振動を試す") {
+                SoundHapticManager.playRestEndFeedback(
+                    soundEnabled: settings.soundEnabled, hapticsEnabled: settings.hapticsEnabled)
+            }
+            .disabled(!settings.soundEnabled && !settings.hapticsEnabled)
+        }
+        .buttonStyle(.bordered)
+        .font(.subheadline)
+        .accessibilityIdentifier("settings.restEndPreview")
     }
 
     // MARK: - Notifications
@@ -119,19 +153,14 @@ struct AppPreferencesSection: View {
     }
 
     private var notificationStatusText: String {
-        switch notificationAuthStatus {
-        case .authorized, .provisional, .ephemeral:
-            return "許可されています。休憩終了をローカル通知で知らせます。"
-        case .denied:
-            return "iOS の設定アプリで通知を許可してください。"
-        case .notDetermined:
-            return "オンにすると通知の許可をリクエストします。"
-        @unknown default:
-            return ""
-        }
+        RestNotificationDelivery.statusText(status: notificationAuthStatus, delivery: notificationDelivery)
     }
 
     private func refreshNotificationStatus() {
+        UNUserNotificationCenter.current().getNotificationSettings { osSettings in
+            let delivery = RestNotificationDelivery(osSettings)
+            DispatchQueue.main.async { notificationDelivery = delivery }
+        }
         NotificationManager.shared.getAuthorizationStatus { status in
             notificationAuthStatus = status
             let authorized = (status == .authorized || status == .provisional)
