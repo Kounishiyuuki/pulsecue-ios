@@ -351,11 +351,13 @@ final class FileRestSnapshotStorage: RestSnapshotStorage {
         self.excludeFromBackup = excludeFromBackup
     }
 
-    static func applicationSupport() -> FileRestSnapshotStorage? {
+    /// `directory` is the snapshot's own folder; Free Workout drafts use
+    /// the same file handling as the rest in a folder of their own.
+    static func applicationSupport(directory name: String = "FreeWorkoutRest") -> FileRestSnapshotStorage? {
         guard let directory = try? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
         ) else { return nil }
-        return FileRestSnapshotStorage(url: directory.appendingPathComponent("FreeWorkoutRest", isDirectory: true)
+        return FileRestSnapshotStorage(url: directory.appendingPathComponent(name, isDirectory: true)
             .appendingPathComponent("snapshot.json"))
     }
 
@@ -1199,16 +1201,61 @@ final class RestTimerStore: ObservableObject {
     }
 }
 
-/// Values typed into set rows not yet logged, per workout, for the life of
-/// the process only.
+/// What `FreeWorkoutDraftStore` keeps across a relaunch: each workout's open
+/// rows, values only. A drop's group is its position (the working row above
+/// it), so the key and kind carry it. No scope generation: a restored draft
+/// is matched to its workout's owner when the workout is opened again.
+struct FreeWorkoutDraftSnapshot: Codable, Equatable {
+    static let currentVersion = 1
+
+    struct Row: Codable, Equatable {
+        let stepId: UUID
+        let setIndex: Int
+        let rowId: UUID
+        let weightKg: Double?
+        let reps: Int
+        let edited: Bool
+        let weightEdited: Bool
+        let repsEdited: Bool
+        let durationMinutes: String
+        let durationSeconds: String
+        /// `WorkoutSetType.rawValue`; a row with an unknown kind is dropped.
+        let setType: String
+        /// The step's row count when this was saved. Rows are keyed by
+        /// position, so a file that missed a row being added or removed
+        /// (the process ended between the model save and this write) would
+        /// put its values on the wrong rows: such a step's drafts are
+        /// dropped instead. Nil in files written before it was kept: such a
+        /// row cannot be checked and is dropped when its workout opens.
+        var stepSets: Int? = nil
+    }
+
+    struct Session: Codable, Equatable {
+        let sessionId: UUID
+        let ownerAccountID: UUID?
+        let rows: [Row]
+    }
+
+    var version = Self.currentVersion
+    var sessions: [Session] = []
+}
+
+/// Values typed into set rows not yet logged, per workout.
 ///
-/// Closing the workout screen and resuming it keeps them; a relaunch loses
-/// them by design — they are never persisted (a blank row is an input field,
-/// not a set), and the row count and logged sets come back from the store.
-/// Keyed by session so two leftover workouts never share a draft.
+/// Closing the workout screen and resuming it keeps them, and so does a
+/// relaunch (#289): with storage, every change is saved — coalesced to one
+/// write per main-queue turn, and written at once when the app resigns
+/// active — so a killed process loses at most the change made in that turn.
+/// Drafts read back from disk are only a hint: the workout's owner and its
+/// logged sets decide what survives (`claim`). The row count and logged sets
+/// always come back from the store. Keyed by session so two leftover
+/// workouts never share a draft.
 @MainActor
 final class FreeWorkoutDraftStore {
-    static let shared = FreeWorkoutDraftStore()
+    static let shared = FreeWorkoutDraftStore(storage: FileRestSnapshotStorage.applicationSupport(
+        directory: "FreeWorkoutDraft"
+    ), observesLifecycle: true)
+    private static let log = Logger(subsystem: "com.kounishiyuuki.pulsecue", category: "FreeWorkoutDraft")
 
     struct Draft: Equatable {
         /// This open row's identity while it exists. A row has no
@@ -1255,12 +1302,45 @@ final class FreeWorkoutDraftStore {
         var isUserChoice: Bool { edited || setType != .working }
     }
 
-    private struct Entry {
+    private struct Entry: Equatable {
         let ownerAccountID: UUID?
         var drafts: [FreeWorkoutViewModel.RowKey: Draft]
+        /// Each step's row count the drafts were keyed against.
+        var stepSets: [UUID: Int] = [:]
     }
 
     private var bySession: [UUID: Entry] = [:]
+    /// Read from disk and not yet claimed by an open screen.
+    private var unclaimed: Set<UUID> = []
+
+    /// Nil: nothing is kept across a relaunch (tests, previews).
+    private let storage: (any RestSnapshotStorage)?
+    private let scheduleFlush: (@escaping @MainActor () -> Void) -> Void
+    /// The file could not be read yet (I/O, or protected before the first
+    /// unlock): it is not written over until it has been read.
+    private var snapshotUnread = false
+    /// Written by another build: never read as this one's, never overwritten.
+    private var persistenceSuspended = false
+    private var flushPending = false
+    private var lifecycleObservers: [AnyCancellable] = []
+
+    init(
+        storage: (any RestSnapshotStorage)? = nil,
+        observesLifecycle: Bool = false,
+        scheduleFlush: @escaping (@escaping @MainActor () -> Void) -> Void = { work in
+            DispatchQueue.main.async { MainActor.assumeIsolated(work) }
+        }
+    ) {
+        self.storage = storage
+        self.scheduleFlush = scheduleFlush
+        load()
+        if observesLifecycle {
+            for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
+                lifecycleObservers.append(NotificationCenter.default.publisher(for: name)
+                    .sink { [weak self] _ in MainActor.assumeIsolated { self?.flush() } })
+            }
+        }
+    }
 
     var sessionIds: Set<UUID> { Set(bySession.keys) }
 
@@ -1268,27 +1348,162 @@ final class FreeWorkoutDraftStore {
         bySession[sessionId]?.drafts ?? [:]
     }
 
-    func set(_ drafts: [FreeWorkoutViewModel.RowKey: Draft], for sessionId: UUID, ownerAccountID: UUID?) {
-        bySession[sessionId] = drafts.isEmpty ? nil : Entry(ownerAccountID: ownerAccountID, drafts: drafts)
+    func set(_ drafts: [FreeWorkoutViewModel.RowKey: Draft], for sessionId: UUID, ownerAccountID: UUID?,
+             stepSets: [UUID: Int] = [:]) {
+        let entry = drafts.isEmpty ? nil : Entry(ownerAccountID: ownerAccountID, drafts: drafts, stepSets: stepSets)
+        guard bySession[sessionId] != entry else { return }
+        bySession[sessionId] = entry
+        unclaimed.remove(sessionId)
+        changed()
     }
 
     func clear(_ sessionId: UUID) {
-        bySession[sessionId] = nil
+        unclaimed.remove(sessionId)
+        guard bySession.removeValue(forKey: sessionId) != nil else { return }
+        changed()
     }
 
     /// Drops `scope`'s entries not in `sessionIds`. Entries of other owners
     /// are left alone — an account switch must not erase their drafts.
     func prune(in scope: WorkoutDataScope, keeping sessionIds: Set<UUID>) {
-        bySession = bySession.filter { id, entry in
+        let kept = bySession.filter { id, entry in
             sessionIds.contains(id) || !scope.matches(ownerAccountID: entry.ownerAccountID)
+        }
+        guard kept.count != bySession.count else { return }
+        bySession = kept
+        unclaimed.formIntersection(kept.keys)
+        changed()
+    }
+
+    /// Called when `sessionId`'s screen opens. Drafts read from disk are
+    /// kept only for the workout's own owner, and only for rows that are
+    /// still open: a row logged or skipped since (the process ended after
+    /// the set was saved, before its draft was) keeps its record, and a row
+    /// past the step's count, or of a step no longer there, is gone.
+    /// A step whose row count is not the one its drafts were saved against
+    /// loses them all: a lost value, never a value on another row.
+    func claim(_ sessionId: UUID, ownerAccountID: UUID?, stepSets: [UUID: Int],
+               isOpenRow: (FreeWorkoutViewModel.RowKey) -> Bool) {
+        guard unclaimed.remove(sessionId) != nil, let entry = bySession[sessionId] else { return }
+        guard entry.ownerAccountID == ownerAccountID else {
+            bySession[sessionId] = nil
+            changed()
+            return
+        }
+        let open = entry.drafts.filter { key, _ in
+            // No count saved (a file from before it was kept): it cannot be
+            // checked, so the store's rows win.
+            guard let saved = entry.stepSets[key.stepId], saved == stepSets[key.stepId] else { return false }
+            return isOpenRow(key)
+        }
+        guard open.count != entry.drafts.count else { return }
+        bySession[sessionId] = open.isEmpty ? nil
+            : Entry(ownerAccountID: ownerAccountID, drafts: open, stepSets: entry.stepSets)
+        changed()
+    }
+
+    // MARK: Persistence
+
+    private func changed() {
+        guard storage != nil, !flushPending else { return }
+        flushPending = true
+        scheduleFlush { [weak self] in self?.flush() }
+    }
+
+    /// Writes what is in memory now. A failed write removes the file, so an
+    /// older draft never outlives the change it missed.
+    func flush() {
+        flushPending = false
+        guard let storage, !persistenceSuspended else { return }
+        if snapshotUnread {
+            load()
+            guard !snapshotUnread, !persistenceSuspended else { return }
+        }
+        let snapshot = FreeWorkoutDraftSnapshot(sessions: bySession
+            .sorted { $0.key.uuidString < $1.key.uuidString }
+            .map { id, entry in
+                FreeWorkoutDraftSnapshot.Session(sessionId: id, ownerAccountID: entry.ownerAccountID, rows: entry.drafts
+                    .sorted { ($0.key.stepId.uuidString, $0.key.setIndex) < ($1.key.stepId.uuidString, $1.key.setIndex) }
+                    .map { key, draft in
+                        FreeWorkoutDraftSnapshot.Row(
+                            stepId: key.stepId, setIndex: key.setIndex, rowId: draft.rowId,
+                            weightKg: draft.weightKg, reps: draft.reps, edited: draft.edited,
+                            weightEdited: draft.weightEdited, repsEdited: draft.repsEdited,
+                            durationMinutes: draft.duration.minutes, durationSeconds: draft.duration.seconds,
+                            setType: draft.setType.rawValue, stepSets: entry.stepSets[key.stepId]
+                        )
+                    })
+            })
+        do {
+            if snapshot.sessions.isEmpty {
+                try storage.remove()
+            } else {
+                try storage.write(JSONEncoder().encode(snapshot))
+            }
+        } catch {
+            Self.log.error("Saving the drafts failed: \(String(describing: type(of: error)), privacy: .public)")
+            do {
+                try storage.remove()
+            } catch {
+                Self.log.error("Removing the stale drafts failed: \(String(describing: type(of: error)), privacy: .public)")
+            }
+        }
+    }
+
+    /// No file: nothing. Unreadable: left in place and read again before the
+    /// next write. Damaged: removed. Another version: left alone for good.
+    /// Entries already in memory win over the file's for the same workout.
+    private func load() {
+        guard let storage else { return }
+        struct Header: Decodable { let version: Int }
+        let data: Data
+        do {
+            snapshotUnread = false
+            guard let read = try storage.read() else { return }
+            data = read
+        } catch {
+            Self.log.error("Reading the drafts failed: \(String(describing: type(of: error)), privacy: .public)")
+            snapshotUnread = true
+            return
+        }
+        guard let header = try? JSONDecoder().decode(Header.self, from: data) else {
+            Self.log.error("The saved drafts are damaged; dropped")
+            try? storage.remove()
+            return
+        }
+        guard header.version == FreeWorkoutDraftSnapshot.currentVersion else {
+            persistenceSuspended = true
+            return
+        }
+        guard let snapshot = try? JSONDecoder().decode(FreeWorkoutDraftSnapshot.self, from: data) else {
+            Self.log.error("The saved drafts are damaged; dropped")
+            try? storage.remove()
+            return
+        }
+        for session in snapshot.sessions where bySession[session.sessionId] == nil {
+            var drafts: [FreeWorkoutViewModel.RowKey: Draft] = [:]
+            var stepSets: [UUID: Int] = [:]
+            for row in session.rows where row.setIndex >= 0 {
+                guard let setType = WorkoutSetType(rawValue: row.setType) else { continue }
+                var draft = Draft(rowId: row.rowId, weightKg: row.weightKg, reps: row.reps, edited: row.edited,
+                                  duration: DurationEntry(minutes: row.durationMinutes, seconds: row.durationSeconds),
+                                  setType: setType)
+                draft.weightEdited = row.weightEdited
+                draft.repsEdited = row.repsEdited
+                drafts[FreeWorkoutViewModel.RowKey(stepId: row.stepId, setIndex: row.setIndex)] = draft
+                if let sets = row.stepSets { stepSets[row.stepId] = sets }
+            }
+            guard !drafts.isEmpty else { continue }
+            bySession[session.sessionId] = Entry(ownerAccountID: session.ownerAccountID, drafts: drafts, stepSets: stepSets)
+            unclaimed.insert(session.sessionId)
         }
     }
 }
 
 /// The Free Workout screen's state. Exercises and sets come from the store
 /// through `FreeWorkoutSession`; the only thing held here is the *draft* of
-/// rows not yet logged — values typed into a row before ✓ or Skip, which by
-/// design are not persisted (a blank row is an input field, not a set).
+/// rows not yet logged — values typed into a row before ✓ or Skip, kept by
+/// `FreeWorkoutDraftStore` (in its own file, never as a `StepResult`).
 @MainActor
 final class FreeWorkoutViewModel: ObservableObject, Identifiable {
 
@@ -1373,7 +1588,10 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     /// this screen (see `FreeWorkoutDraftStore`).
     private var drafts: [RowKey: Draft] {
         get { draftStore.drafts(for: id) }
-        set { draftStore.set(newValue, for: id, ownerAccountID: session.session.ownerAccountID) }
+        set { draftStore.set(newValue, for: id, ownerAccountID: session.session.ownerAccountID, stepSets: stepSets) }
+    }
+    private var stepSets: [UUID: Int] {
+        Dictionary(session.steps.map { ($0.id, $0.sets) }, uniquingKeysWith: { first, _ in first })
     }
     private var previousTextByStep: [UUID: String?] = [:]
     private var previousByStep: [UUID: PreviousPerformance?] = [:]
@@ -1388,6 +1606,13 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         self.context = context
         self.draftStore = drafts
         self.restTimers = restTimers ?? .shared
+        // Drafts saved before a relaunch: logged rows keep their records.
+        let steps = Dictionary(session.steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        drafts.claim(id, ownerAccountID: session.session.ownerAccountID,
+                     stepSets: steps.mapValues(\.sets)) { key in
+            guard let step = steps[key.stepId], key.setIndex < step.sets else { return false }
+            return !session.results(for: step).contains { $0.setIndex == key.setIndex }
+        }
         // Only what the user typed survives a reopen; untouched defaults are
         // recomputed from the store as it is now.
         self.drafts = self.drafts.filter(\.value.isUserChoice)
