@@ -7540,6 +7540,47 @@ struct FreeWorkoutDropParentTests {
         #expect(rows[0].identity != first.identity)
     }
 
+    @Test func draftsSavedWithoutARowCountAreDropped() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let model = try typedWorkout(context, storage)
+        var snapshot = try JSONDecoder().decode(FreeWorkoutDraftSnapshot.self, from: try #require(storage.data))
+        snapshot.sessions = snapshot.sessions.map { session in
+            .init(sessionId: session.sessionId, ownerAccountID: session.ownerAccountID, rows: session.rows.map { row in
+                var row = row
+                row.stepSets = nil
+                return row
+            })
+        }
+        storage.data = try JSONEncoder().encode(snapshot)
+
+        let (_, after) = try relaunch(context, storage)
+        #expect(after.id == model.id)
+        #expect(after.cards[0].rows.allSatisfy { $0.setType == .working })
+        #expect(after.cards[0].rows[1].weightKg != 82.5)
+    }
+
+    /// Neither the write nor the removal can reach the file: the file from
+    /// before stays, but a set logged since keeps its record.
+    @Test func aStaleFileThatCouldNotBeRemovedNeverOverridesARecord() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        let model = try typedWorkout(context, storage)
+        let stale = storage.data
+        storage.failWrites = true
+        storage.failRemoves = true
+        model.setWeight(100, for: model.cards[0].rows[1].ref)
+        model.complete(model.cards[0].rows[1].ref)
+        #expect(storage.data == stale)
+        storage.failWrites = false
+        storage.failRemoves = false
+
+        let (_, after) = try relaunch(context, storage)
+        let row = after.cards[0].rows[1]
+        #expect(row.state == .done && row.weightKg == 100)
+        #expect(after.session.steps.flatMap { after.session.results(for: $0) }.count == 1)
+    }
+
     @Test func finishingOrDiscardingLeavesNoDraftsOnDisk() throws {
         let context = try makeContext()
         let storage = MemoryRestSnapshotStorage()

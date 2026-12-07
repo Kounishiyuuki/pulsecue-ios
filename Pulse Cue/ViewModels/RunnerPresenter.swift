@@ -1225,7 +1225,8 @@ struct FreeWorkoutDraftSnapshot: Codable, Equatable {
         /// position, so a file that missed a row being added or removed
         /// (the process ended between the model save and this write) would
         /// put its values on the wrong rows: such a step's drafts are
-        /// dropped instead. Nil in files written before it was kept.
+        /// dropped instead. Nil in files written before it was kept: such a
+        /// row cannot be checked and is dropped when its workout opens.
         var stepSets: Int? = nil
     }
 
@@ -1390,7 +1391,9 @@ final class FreeWorkoutDraftStore {
             return
         }
         let open = entry.drafts.filter { key, _ in
-            if let saved = entry.stepSets[key.stepId], saved != stepSets[key.stepId] { return false }
+            // No count saved (a file from before it was kept): it cannot be
+            // checked, so the store's rows win.
+            guard let saved = entry.stepSets[key.stepId], saved == stepSets[key.stepId] else { return false }
             return isOpenRow(key)
         }
         guard open.count != entry.drafts.count else { return }
