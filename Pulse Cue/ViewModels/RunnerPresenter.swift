@@ -1221,6 +1221,12 @@ struct FreeWorkoutDraftSnapshot: Codable, Equatable {
         let durationSeconds: String
         /// `WorkoutSetType.rawValue`; a row with an unknown kind is dropped.
         let setType: String
+        /// The step's row count when this was saved. Rows are keyed by
+        /// position, so a file that missed a row being added or removed
+        /// (the process ended between the model save and this write) would
+        /// put its values on the wrong rows: such a step's drafts are
+        /// dropped instead. Nil in files written before it was kept.
+        var stepSets: Int? = nil
     }
 
     struct Session: Codable, Equatable {
@@ -1295,9 +1301,11 @@ final class FreeWorkoutDraftStore {
         var isUserChoice: Bool { edited || setType != .working }
     }
 
-    private struct Entry {
+    private struct Entry: Equatable {
         let ownerAccountID: UUID?
         var drafts: [FreeWorkoutViewModel.RowKey: Draft]
+        /// Each step's row count the drafts were keyed against.
+        var stepSets: [UUID: Int] = [:]
     }
 
     private var bySession: [UUID: Entry] = [:]
@@ -1339,10 +1347,10 @@ final class FreeWorkoutDraftStore {
         bySession[sessionId]?.drafts ?? [:]
     }
 
-    func set(_ drafts: [FreeWorkoutViewModel.RowKey: Draft], for sessionId: UUID, ownerAccountID: UUID?) {
-        let entry = drafts.isEmpty ? nil : Entry(ownerAccountID: ownerAccountID, drafts: drafts)
-        guard bySession[sessionId]?.ownerAccountID != entry?.ownerAccountID
-                || bySession[sessionId]?.drafts != entry?.drafts else { return }
+    func set(_ drafts: [FreeWorkoutViewModel.RowKey: Draft], for sessionId: UUID, ownerAccountID: UUID?,
+             stepSets: [UUID: Int] = [:]) {
+        let entry = drafts.isEmpty ? nil : Entry(ownerAccountID: ownerAccountID, drafts: drafts, stepSets: stepSets)
+        guard bySession[sessionId] != entry else { return }
         bySession[sessionId] = entry
         unclaimed.remove(sessionId)
         changed()
@@ -1371,16 +1379,23 @@ final class FreeWorkoutDraftStore {
     /// still open: a row logged or skipped since (the process ended after
     /// the set was saved, before its draft was) keeps its record, and a row
     /// past the step's count, or of a step no longer there, is gone.
-    func claim(_ sessionId: UUID, ownerAccountID: UUID?, isOpenRow: (FreeWorkoutViewModel.RowKey) -> Bool) {
+    /// A step whose row count is not the one its drafts were saved against
+    /// loses them all: a lost value, never a value on another row.
+    func claim(_ sessionId: UUID, ownerAccountID: UUID?, stepSets: [UUID: Int],
+               isOpenRow: (FreeWorkoutViewModel.RowKey) -> Bool) {
         guard unclaimed.remove(sessionId) != nil, let entry = bySession[sessionId] else { return }
         guard entry.ownerAccountID == ownerAccountID else {
             bySession[sessionId] = nil
             changed()
             return
         }
-        let open = entry.drafts.filter { isOpenRow($0.key) }
+        let open = entry.drafts.filter { key, _ in
+            if let saved = entry.stepSets[key.stepId], saved != stepSets[key.stepId] { return false }
+            return isOpenRow(key)
+        }
         guard open.count != entry.drafts.count else { return }
-        bySession[sessionId] = open.isEmpty ? nil : Entry(ownerAccountID: ownerAccountID, drafts: open)
+        bySession[sessionId] = open.isEmpty ? nil
+            : Entry(ownerAccountID: ownerAccountID, drafts: open, stepSets: entry.stepSets)
         changed()
     }
 
@@ -1412,7 +1427,7 @@ final class FreeWorkoutDraftStore {
                             weightKg: draft.weightKg, reps: draft.reps, edited: draft.edited,
                             weightEdited: draft.weightEdited, repsEdited: draft.repsEdited,
                             durationMinutes: draft.duration.minutes, durationSeconds: draft.duration.seconds,
-                            setType: draft.setType.rawValue
+                            setType: draft.setType.rawValue, stepSets: entry.stepSets[key.stepId]
                         )
                     })
             })
@@ -1464,6 +1479,7 @@ final class FreeWorkoutDraftStore {
         }
         for session in snapshot.sessions where bySession[session.sessionId] == nil {
             var drafts: [FreeWorkoutViewModel.RowKey: Draft] = [:]
+            var stepSets: [UUID: Int] = [:]
             for row in session.rows where row.setIndex >= 0 {
                 guard let setType = WorkoutSetType(rawValue: row.setType) else { continue }
                 var draft = Draft(rowId: row.rowId, weightKg: row.weightKg, reps: row.reps, edited: row.edited,
@@ -1472,9 +1488,10 @@ final class FreeWorkoutDraftStore {
                 draft.weightEdited = row.weightEdited
                 draft.repsEdited = row.repsEdited
                 drafts[FreeWorkoutViewModel.RowKey(stepId: row.stepId, setIndex: row.setIndex)] = draft
+                if let sets = row.stepSets { stepSets[row.stepId] = sets }
             }
             guard !drafts.isEmpty else { continue }
-            bySession[session.sessionId] = Entry(ownerAccountID: session.ownerAccountID, drafts: drafts)
+            bySession[session.sessionId] = Entry(ownerAccountID: session.ownerAccountID, drafts: drafts, stepSets: stepSets)
             unclaimed.insert(session.sessionId)
         }
     }
@@ -1568,7 +1585,10 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     /// this screen (see `FreeWorkoutDraftStore`).
     private var drafts: [RowKey: Draft] {
         get { draftStore.drafts(for: id) }
-        set { draftStore.set(newValue, for: id, ownerAccountID: session.session.ownerAccountID) }
+        set { draftStore.set(newValue, for: id, ownerAccountID: session.session.ownerAccountID, stepSets: stepSets) }
+    }
+    private var stepSets: [UUID: Int] {
+        Dictionary(session.steps.map { ($0.id, $0.sets) }, uniquingKeysWith: { first, _ in first })
     }
     private var previousTextByStep: [UUID: String?] = [:]
     private var previousByStep: [UUID: PreviousPerformance?] = [:]
@@ -1585,7 +1605,8 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         self.restTimers = restTimers ?? .shared
         // Drafts saved before a relaunch: logged rows keep their records.
         let steps = Dictionary(session.steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        drafts.claim(id, ownerAccountID: session.session.ownerAccountID) { key in
+        drafts.claim(id, ownerAccountID: session.session.ownerAccountID,
+                     stepSets: steps.mapValues(\.sets)) { key in
             guard let step = steps[key.stepId], key.setIndex < step.sets else { return false }
             return !session.results(for: step).contains { $0.setIndex == key.setIndex }
         }

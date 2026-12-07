@@ -7509,6 +7509,37 @@ struct FreeWorkoutDropParentTests {
         #expect(after.cards[0].rows.map(\.identity) == model.cards[0].rows.map(\.identity))
     }
 
+    /// The rows are saved at once; the draft file a main-queue turn later.
+    /// A process that ends in between leaves the file from before the
+    /// removal: its rows must not land on the rows that moved up.
+    @Test func aRemovalTheDraftFileMissedNeverShiftsDraftsOntoOtherRows() throws {
+        let context = try makeContext()
+        let storage = MemoryRestSnapshotStorage()
+        var pending: [@MainActor () -> Void] = []
+        let drafts = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { pending.append($0) })
+        let launcher = launcher(context, drafts)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        let stepId = try #require(model.cards.first?.id)
+        while model.cards[0].rows.count < 3 { model.addSet(to: stepId) }
+        let first = model.cards[0].rows[0]
+        model.setSetType(.warmup, for: first.identity, at: first.key)
+        model.setWeight(40, for: model.cards[0].rows[0].ref)
+        model.setWeight(82.5, for: model.cards[0].rows[1].ref)
+        pending.forEach { $0() }; pending = []
+
+        model.removeSet(model.cards[0].rows[0].ref)          // the warm-up; file not written yet
+        #expect(!pending.isEmpty)
+
+        let (_, after) = try relaunch(context, storage)
+        let rows = after.cards[0].rows
+        #expect(rows.count == 2)
+        #expect(!rows.contains { $0.setType == .warmup })
+        #expect(!rows.contains { $0.weightKg == 40 })
+        #expect(rows[0].identity != first.identity)
+    }
+
     @Test func finishingOrDiscardingLeavesNoDraftsOnDisk() throws {
         let context = try makeContext()
         let storage = MemoryRestSnapshotStorage()
