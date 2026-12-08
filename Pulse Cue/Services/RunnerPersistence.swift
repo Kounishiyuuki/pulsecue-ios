@@ -62,6 +62,22 @@ struct RunnerPersistentState: Codable {
     /// Drops added after the one being entered (or, before the working set is
     /// recorded, all of them). Optional so older state decodes as none.
     var queuedDropCount: Int? = nil
+    /// The supersets as they were when the workout started (#295), so editing
+    /// the routine mid-workout never regroups it. Only grouped steps are
+    /// listed; plain steps run from the routine as before. Nil — older state,
+    /// or a routine without supersets — means no supersets.
+    var supersetMembers: [RunnerSupersetMember]? = nil
+}
+
+/// One grouped step frozen at the start of a workout: everything a round
+/// depends on (`SupersetPlan`), so the group, its order, its sets and its
+/// rest stay as they started.
+struct RunnerSupersetMember: Codable, Equatable {
+    var stepId: UUID
+    var groupId: UUID
+    var order: Int
+    var sets: Int
+    var restSeconds: Int
 }
 
 struct RunnerPersistence {

@@ -466,8 +466,10 @@ struct RoutineLibrarySection: View {
         let copy = Routine(name: routine.name + "（コピー）", isPinned: routine.isPinned)
         modelContext.insert(copy)
         var mapping: [UUID: UUID] = [:]
-        for step in sourceSteps {
-            let newStep = step.duplicated(routineId: copy.id, order: step.order)
+        let newSteps = sourceSteps.map { $0.duplicated(routineId: copy.id, order: $0.order) }
+        // The copy's supersets are its own: same grouping, new ids.
+        SupersetEditing.remapGroups(newSteps)
+        for (step, newStep) in zip(sourceSteps, newSteps) {
             mapping[step.id] = newStep.id
             modelContext.insert(newStep)
         }

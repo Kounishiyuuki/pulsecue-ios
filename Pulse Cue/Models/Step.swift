@@ -133,20 +133,23 @@ struct SupersetPlan: Equatable {
         let order: Int
         let sets: Int
         let restSeconds: Int
+        /// Nil for a warm-up exercise (`Step.isWarmup`): a whole warm-up
+        /// exercise is never part of a superset and runs plain.
         let groupId: UUID?
 
-        init(stepId: UUID, routineId: UUID, order: Int, sets: Int, restSeconds: Int, groupId: UUID?) {
+        init(stepId: UUID, routineId: UUID, order: Int, sets: Int, restSeconds: Int, groupId: UUID?,
+             isWarmup: Bool = false) {
             self.stepId = stepId
             self.routineId = routineId
             self.order = order
             self.sets = sets
             self.restSeconds = restSeconds
-            self.groupId = groupId
+            self.groupId = isWarmup ? nil : groupId
         }
 
         init(_ step: Step) {
             self.init(stepId: step.id, routineId: step.routineId, order: step.order, sets: step.sets,
-                      restSeconds: step.restSeconds, groupId: step.supersetGroupId)
+                      restSeconds: step.restSeconds, groupId: step.supersetGroupId, isWarmup: step.isWarmup)
         }
     }
 
@@ -326,5 +329,120 @@ struct SupersetPlan: Equatable {
                 return slot(record.stepId, setIndex: before.count)
             }
         }
+    }
+}
+
+// MARK: - Superset editing (#295)
+
+/// Routine editor operations on `Step.supersetGroupId` and `order`, for the
+/// steps of one routine. Every operation ends in `normalize`, so a user action
+/// never leaves a split group or a group of one.
+enum SupersetEditing {
+    /// The steps in run order.
+    static func sorted(_ steps: [Step]) -> [Step] {
+        steps.sorted { ($0.order, $0.id.uuidString) < ($1.order, $1.id.uuidString) }
+    }
+
+    /// Joins `step` with the step after it. Two groups meeting become one,
+    /// under the first's id; otherwise a new id is made. False when there is
+    /// no next step.
+    @discardableResult
+    static func linkWithNext(_ step: Step, in steps: [Step], newId: () -> UUID = UUID.init) -> Bool {
+        let ordered = sorted(steps)
+        guard let index = ordered.firstIndex(where: { $0.id == step.id }), index + 1 < ordered.count else { return false }
+        let next = ordered[index + 1]
+        guard canLink(step, next) else { return false }
+        let groupId = step.supersetGroupId ?? next.supersetGroupId ?? newId()
+        let absorbed = [step.supersetGroupId, next.supersetGroupId].compactMap { $0 }.filter { $0 != groupId }
+        for member in ordered where member.id == step.id || member.id == next.id
+            || absorbed.contains(where: { $0 == member.supersetGroupId }) {
+            member.supersetGroupId = groupId
+        }
+        normalize(ordered)
+        return true
+    }
+
+    /// A warm-up exercise (`Step.isWarmup`) is never grouped.
+    static func canLink(_ step: Step, _ next: Step) -> Bool {
+        !step.isWarmup && !next.isWarmup
+    }
+
+    /// Whether `step` can be linked with the step after it.
+    static func canLinkWithNext(_ step: Step, in steps: [Step]) -> Bool {
+        let ordered = sorted(steps)
+        guard let index = ordered.firstIndex(where: { $0.id == step.id }), index + 1 < ordered.count else { return false }
+        return canLink(step, ordered[index + 1])
+    }
+
+    /// Turns every member of the group back into a plain exercise.
+    static func ungroup(_ groupId: UUID, in steps: [Step]) {
+        for step in steps where step.supersetGroupId == groupId { step.supersetGroupId = nil }
+    }
+
+    /// Moves a step's whole block (its group, or itself) one block up (-1) or
+    /// down (+1), keeping the order of everything else. False at an end.
+    @discardableResult
+    static func moveBlock(of step: Step, by offset: Int, in steps: [Step]) -> Bool {
+        var blocks = self.blocks(sorted(steps))
+        guard let index = blocks.firstIndex(where: { $0.contains { $0.id == step.id } }),
+              offset == -1 || offset == 1, blocks.indices.contains(index + offset) else { return false }
+        blocks.swapAt(index, index + offset)
+        for (order, member) in blocks.joined().enumerated() { member.order = order }
+        return true
+    }
+
+    /// Renumbers `order` 0… in run order and repairs groups: each unbroken run
+    /// of one id is a group; a later run of an id already used gets a new id,
+    /// and a run of one becomes a plain exercise.
+    static func normalize(_ steps: [Step], newId: () -> UUID = UUID.init) {
+        let ordered = sorted(steps)
+        // A warm-up exercise leaves its group; the others stay where they are.
+        for step in ordered where step.isWarmup && step.supersetGroupId != nil { step.supersetGroupId = nil }
+        for (order, step) in ordered.enumerated() where step.order != order { step.order = order }
+        var used: Set<UUID> = []
+        for run in blocks(ordered) {
+            guard let groupId = run.first?.supersetGroupId else { continue }
+            if run.count < 2 {
+                run[0].supersetGroupId = nil
+            } else if !used.insert(groupId).inserted {
+                let fresh = newId()
+                for member in run { member.supersetGroupId = fresh }
+            }
+        }
+    }
+
+    /// Gives each group of `steps` a new id, the same for its members — for
+    /// steps copied into another routine, so no two routines share a group.
+    static func remapGroups(_ steps: [Step], newId: () -> UUID = UUID.init) {
+        var map: [UUID: UUID] = [:]
+        for step in steps {
+            guard let old = step.supersetGroupId else { continue }
+            if map[old] == nil { map[old] = newId() }
+            step.supersetGroupId = map[old]
+        }
+    }
+
+    /// Consecutive runs: a run of one id is one block, a plain step its own.
+    static func blocks(_ ordered: [Step]) -> [[Step]] {
+        var blocks: [[Step]] = []
+        for step in ordered {
+            if let groupId = step.supersetGroupId, let last = blocks.last?.last, last.supersetGroupId == groupId {
+                blocks[blocks.count - 1].append(step)
+            } else {
+                blocks.append([step])
+            }
+        }
+        return blocks
+    }
+
+    /// "A", "B", … for the groups of a routine in run order (valid groups only).
+    static func groupLetters(_ steps: [Step]) -> [UUID: String] {
+        var letters: [UUID: String] = [:]
+        for run in blocks(sorted(steps)) where run.count >= 2 {
+            guard let groupId = run[0].supersetGroupId, letters[groupId] == nil else { continue }
+            let index = letters.count
+            letters[groupId] = index < 26 ? String(UnicodeScalar(65 + index)!) : "\(index + 1)"
+        }
+        return letters
     }
 }
