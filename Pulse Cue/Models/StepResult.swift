@@ -71,6 +71,14 @@ final class StepResult {
     /// `nil` reads its parent from position (`DropParentLink`). Set only by
     /// `DropParentLink.linkMissing`; never rewritten to another parent.
     var dropParentResultId: UUID?
+    /// The superset the set was recorded in, and its exercise's 0-based
+    /// position in that group (schema V19+). Taken from the step when the
+    /// set is recorded and never rewritten, like the other `*AtExecution`
+    /// values, so a later routine edit never moves a past set into or out of
+    /// a group. `nil` for both: not in a superset — every pre-V19 result.
+    /// Unrelated to `dropParentResultId`.
+    var supersetGroupIdAtExecution: UUID?
+    var supersetPositionAtExecution: Int?
 
     init(
         id: UUID = UUID(),
@@ -88,7 +96,9 @@ final class StepResult {
         actualDurationSeconds: Int? = nil,
         repsInReserve: Int? = nil,
         setTypeRaw: String? = nil,
-        dropParentResultId: UUID? = nil
+        dropParentResultId: UUID? = nil,
+        supersetGroupIdAtExecution: UUID? = nil,
+        supersetPositionAtExecution: Int? = nil
     ) {
         self.id = id
         self.sessionId = sessionId
@@ -106,6 +116,8 @@ final class StepResult {
         self.repsInReserve = repsInReserve
         self.setTypeRaw = setTypeRaw
         self.dropParentResultId = dropParentResultId
+        self.supersetGroupIdAtExecution = supersetGroupIdAtExecution
+        self.supersetPositionAtExecution = supersetPositionAtExecution
     }
 
     /// The set's kind as stored: `nil` and any value this version does not
