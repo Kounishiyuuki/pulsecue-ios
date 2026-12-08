@@ -1664,9 +1664,35 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     // MARK: Sets
 
     func addSet(to stepId: UUID) {
+        // The values on screen now, read before the row is added: the new
+        // working set starts from this exercise's last working set as it
+        // stands — logged or still open — never a warm-up's or a drop's, and
+        // never another exercise's. With none, the defaults decide (the last
+        // performance, then the target), as before.
+        let above = cards.first { $0.id == stepId }?.rows.last { $0.setType == .working && $0.state != .skipped }
         guard let step = step(stepId), session.addSet(to: step) else { return }
         heldRest = nil
-        saveAndRebuild(select: RowKey(stepId: stepId, setIndex: step.sets - 1))
+        let key = RowKey(stepId: stepId, setIndex: step.sets - 1)
+        if let above {
+            // Only what the user decided is copied: a logged set's values, or
+            // the fields typed on an open one. An untouched field stays a
+            // default and keeps following the row (the last performance by
+            // working position, the set above), as before. A copied value is
+            // fixed when added, kept on reopen and across a relaunch (#294).
+            // RIR and state are not copied.
+            let typed = above.state == .done ? nil : drafts[above.key]
+            let copyWeight = above.state == .done || typed?.weightEdited == true
+            let copyReps = above.state == .done || typed?.repsEdited == true
+            let copyDuration = !tracksReps(step) && (above.state == .done || above.duration != DurationEntry())
+            if copyWeight || copyReps || copyDuration {
+                var draft = Draft(weightKg: copyWeight ? above.weightKg : nil, reps: copyReps ? above.reps : step.repsTarget,
+                                  edited: true, duration: copyDuration ? above.duration : DurationEntry())
+                draft.weightEdited = copyWeight
+                draft.repsEdited = copyReps
+                drafts[key] = draft
+            }
+        }
+        saveAndRebuild(select: key)
     }
 
     /// Whether the exercise can take a drop now: a rep-counted exercise whose

@@ -7894,3 +7894,121 @@ struct SupersetPlanTests {
         #expect(steps[0].duplicated().supersetGroupId == g)
     }
 }
+
+@MainActor
+struct FreeWorkoutNewSetValueTests {
+    private func fixture() throws -> (FreeWorkoutLauncher, ModelContext, FreeWorkoutDraftStore) {
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let clock = RestClock(), expiry = RestExpiryQueue()
+        let store = RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
+                                   lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                                   scheduleExpiry: { expiry.schedule($0, $1) })
+        let drafts = FreeWorkoutDraftStore()
+        let launcher = FreeWorkoutLauncher(drafts: drafts, restTimers: store)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        return (launcher, context, drafts)
+    }
+
+    private func rows(_ model: FreeWorkoutViewModel, _ id: UUID) -> [FreeWorkoutViewModel.SetRow] {
+        model.cards.first { $0.id == id }?.rows ?? []
+    }
+
+    /// A finished bench workout at 7.5 kg × 10: the last performance.
+    private func seedPrevious(_ launcher: FreeWorkoutLauncher) throws {
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        model.setWeight(7.5, for: rows(model, id)[0].ref)
+        model.complete(rows(model, id)[0].ref)
+        model.finish()
+        launcher.presented = nil
+    }
+
+    @Test func aNewWorkingSetStartsFromTheLastWorkingSetOnScreenNotTheLastWorkout() throws {
+        let (launcher, _, _) = try fixture()
+        try seedPrevious(launcher)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        #expect(rows(model, id)[0].weightKg == 7.5)              // the last performance
+        model.setWeight(10, for: rows(model, id)[0].ref)         // open, not logged
+        model.addSet(to: id)
+        #expect(rows(model, id)[1].weightKg == 10)
+        model.addSet(to: id)
+        #expect(rows(model, id)[2].weightKg == 10)
+        model.setWeight(12.5, for: rows(model, id)[2].ref)
+        model.addSet(to: id)
+        #expect(rows(model, id)[3].weightKg == 12.5)
+        // Rows already there keep their values.
+        #expect(rows(model, id).map(\.weightKg) == [10, 10, 12.5, 12.5])
+        model.setWeight(20, for: rows(model, id)[0].ref)
+        #expect(rows(model, id)[1].weightKg == 10, "a later edit above never changes an added row")
+    }
+
+    @Test func repsAndZeroKgCarryAndRIRAndStateDoNot() throws {
+        let (launcher, _, _) = try fixture()
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        let id = try #require(model.cards.first?.id)
+        model.setWeight(0, for: rows(model, id)[0].ref)
+        model.setReps(6, for: rows(model, id)[0].ref)
+        model.complete(rows(model, id)[0].ref)
+        model.setRepsInReserve(2, for: rows(model, id)[0].ref)
+        model.addSet(to: id)
+        let added = rows(model, id)[1]
+        #expect(added.weightKg == 0 && added.reps == 6)
+        #expect(added.state == .draft && added.repsInReserve == nil)
+    }
+
+    @Test func warmupsDropsSkipsAndOtherExercisesNeverSeedAWorkingSet() throws {
+        let (launcher, _, _) = try fixture()
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        model.addExercise(exerciseId: "pec_deck_fly", title: "ペックフライ")
+        let a = try #require(model.cards.first?.id), b = try #require(model.cards.last?.id)
+        model.setWeight(60, for: rows(model, a)[0].ref)
+        model.addDrop(to: a)
+        model.setWeight(40, for: rows(model, a)[1].ref)          // the drop
+        model.addSet(to: a)
+        #expect(rows(model, a)[2].weightKg == 60, "from the working set, not its drop")
+        let warm = rows(model, b)[0]
+        model.setSetType(.warmup, for: warm.identity, at: warm.key)
+        model.setWeight(5, for: rows(model, b)[0].ref)
+        model.addSet(to: b)
+        #expect(rows(model, b)[1].weightKg != 5, "never from a warm-up")
+        #expect(rows(model, b)[1].weightKg != 60, "never from another exercise")
+        // A drop added now still starts from the set above it.
+        model.setWeight(55, for: rows(model, a)[2].ref)
+        model.addDrop(to: a)
+        #expect(rows(model, a)[3].weightKg == 55)
+    }
+
+    @Test func anAddedSetsValueSurvivesAReopen() throws {
+        let (launcher, context, drafts) = try fixture()
+        try seedPrevious(launcher)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        model.setWeight(10, for: rows(model, id)[0].ref)
+        model.addSet(to: id)
+        let reopened = FreeWorkoutViewModel(session: model.session, context: context, drafts: drafts)
+        #expect(rows(reopened, id).map(\.weightKg) == [10, 10])
+    }
+
+    @Test func aTimedExerciseCarriesItsDuration() throws {
+        let (launcher, _, _) = try fixture()
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "treadmill_warmup", title: "トレッドミル")
+        let id = try #require(model.cards.first?.id)
+        model.setDuration(DurationEntry(totalSeconds: 300), for: rows(model, id)[0].ref)
+        model.addSet(to: id)
+        #expect(rows(model, id)[1].duration.totalSeconds == 300)
+    }
+}
