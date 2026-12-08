@@ -7260,7 +7260,7 @@ struct FreeWorkoutDropParentTests {
     }
 
     private func fixture() throws -> Fixture {
-        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
         let clock = RestClock(), expiry = RestExpiryQueue()
         let store = RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
@@ -7713,5 +7713,184 @@ struct FreeWorkoutDropParentTests {
         #expect(storage.writes == 1)
         let snapshot = try JSONDecoder().decode(FreeWorkoutDraftSnapshot.self, from: try #require(storage.data))
         #expect(snapshot.sessions.first?.rows.first?.reps == 5)
+    }
+}
+
+// MARK: - Superset plan (#295)
+
+struct SupersetPlanTests {
+    private typealias Item = SupersetPlan.Item
+    private let routine = UUID()
+
+    private func item(_ order: Int, sets: Int, rest: Int = 90, group: UUID? = nil,
+                      routine: UUID? = nil, id: UUID = UUID()) -> Item {
+        Item(stepId: id, routineId: routine ?? self.routine, order: order, sets: sets, restSeconds: rest, groupId: group)
+    }
+
+    private func names(_ plan: SupersetPlan, _ labels: [UUID: String]) -> [String] {
+        plan.slots.map { "\(labels[$0.stepId]!)\($0.setIndex + 1)" }
+    }
+
+    @Test func roundsSkipMembersWithNoSetLeftAndNothingIsMadeUp() {
+        let g = UUID()
+        let a = item(0, sets: 3, rest: 30, group: g), b = item(1, sets: 2, rest: 45, group: g), c = item(2, sets: 1, rest: 120, group: g)
+        let plan = SupersetPlan(routineId: routine, items: [c, a, b])
+        #expect(names(plan, [a.stepId: "A", b.stepId: "B", c.stepId: "C"]) == ["A1", "B1", "C1", "A2", "B2", "A3"])
+        // No rest inside a round; the group's rest (the last member's) after each round, also when C has no set left.
+        #expect(plan.slots.map(\.restAfterSeconds) == [0, 0, 120, 0, 120, 120])
+        #expect(plan.slots.map(\.endsRound) == [false, false, true, false, true, true])
+        #expect(plan.slots.map(\.endsGroup) == [false, false, false, false, false, true])
+        #expect(plan.slots.map(\.round) == [0, 0, 0, 1, 1, 2])
+        #expect(plan.slots.map(\.position) == [0, 1, 2, 0, 1, 0])
+        // Each member keeps exactly its planned sets.
+        #expect(plan.slots.filter { $0.stepId == a.stepId }.count == 3)
+        #expect(plan.slots.filter { $0.stepId == b.stepId }.count == 2)
+        #expect(plan.slots.filter { $0.stepId == c.stepId }.count == 1)
+    }
+
+    @Test func plainExercisesAndSeveralGroupsMixInOrder() {
+        let g1 = UUID(), g2 = UUID()
+        let warm = item(0, sets: 1, rest: 30)
+        let a = item(1, sets: 2, rest: 10, group: g1), b = item(2, sets: 2, rest: 60, group: g1)
+        let plain = item(3, sets: 2, rest: 90)
+        let c = item(4, sets: 1, rest: 15, group: g2), d = item(5, sets: 1, rest: 75, group: g2)
+        let plan = SupersetPlan(routineId: routine, items: [d, plain, b, warm, c, a].shuffled())
+        let labels = [warm.stepId: "W", a.stepId: "A", b.stepId: "B", plain.stepId: "P", c.stepId: "C", d.stepId: "D"]
+        #expect(names(plan, labels) == ["W1", "A1", "B1", "A2", "B2", "P1", "P2", "C1", "D1"])
+        #expect(plan.slots.map(\.restAfterSeconds) == [30, 0, 60, 0, 60, 90, 90, 0, 75])
+        #expect(plan.slots.filter { $0.groupId == nil }.allSatisfy { $0.position == nil && $0.round == nil })
+        #expect(plan.blocks.count == 4)
+    }
+
+    @Test func aGroupNeedsTwoMembersOfTheSameRoutine() {
+        let g = UUID()
+        let lone = item(0, sets: 2, group: g)
+        let elsewhere = item(1, sets: 2, group: g, routine: UUID())
+        let plan = SupersetPlan(routineId: routine, items: [lone, elsewhere])
+        #expect(plan.blocks == [.single(lone)])
+        #expect(plan.slots.allSatisfy { $0.groupId == nil })
+        #expect(plan.execution(of: lone.stepId) == nil)
+        #expect(plan.execution(of: elsewhere.stepId) == nil)
+    }
+
+    @Test func aSplitGroupRunsAsPlainExercisesWithNothingMovedLostOrRepeated() {
+        let g = UUID()
+        let a = item(0, sets: 2, rest: 5, group: g), x = item(1, sets: 1), b = item(2, sets: 1, rest: 50, group: g)
+        let plan = SupersetPlan(routineId: routine, items: [a, x, b])
+        #expect(names(plan, [a.stepId: "A", x.stepId: "X", b.stepId: "B"]) == ["A1", "A2", "X1", "B1"])
+        #expect(plan.slots.allSatisfy { $0.groupId == nil })
+        #expect(plan.slots.map(\.restAfterSeconds) == [5, 5, 90, 50])
+        #expect(plan.execution(of: a.stepId) == nil)
+    }
+
+    @Test func zeroSetMembersAndAGroupLeftWithOneMemberLoseNothing() {
+        let g = UUID(), h = UUID()
+        let a = item(0, sets: 0, group: g), b = item(1, sets: 2, rest: 40, group: g)
+        let lone = item(2, sets: 1, group: h)
+        let plan = SupersetPlan(routineId: routine, items: [a, b, lone])
+        #expect(names(plan, [a.stepId: "A", b.stepId: "B", lone.stepId: "L"]) == ["B1", "B2", "L1"])
+        #expect(plan.slots.map(\.position) == [1, 1, nil])
+        #expect(plan.slots.map(\.restAfterSeconds) == [40, 40, 90])
+        // Every planned set appears exactly once.
+        #expect(Set(plan.slots.map { "\($0.stepId)-\($0.setIndex)" }).count == plan.slots.count)
+    }
+
+    private typealias Rec = SupersetPlan.RecordedSet
+
+    @Test func aRunnerDropBelongsToItsParentsRoundAndStartsNoRestMidRound() {
+        let g = UUID()
+        let a = item(0, sets: 2, group: g), b = item(1, sets: 2, rest: 60, group: g)
+        let plan = SupersetPlan(routineId: routine, items: [a, b])
+        let a1 = Rec(id: UUID(), stepId: a.stepId, setIndex: 0)
+        // Runner drops sit past the planned range (setIndex 2, 3): never a round.
+        let d1 = Rec(id: UUID(), stepId: a.stepId, setIndex: 2, setType: .drop, dropParentResultId: a1.id)
+        let d2 = Rec(id: UUID(), stepId: a.stepId, setIndex: 3, setType: .drop, dropParentResultId: a1.id)
+        let records = [a1, d1, d2]
+        for drop in [d1, d2] {
+            let owner = plan.owningSlot(of: drop, among: records, numbering: .setIndex)
+            #expect(owner?.setIndex == 0 && owner?.round == 0)
+            // A1 → A1-D1 → A1-D2 → B1: no rest after the drops, B1 is next.
+            #expect(owner?.restAfterSeconds == 0 && owner?.endsRound == false)
+            #expect(plan.next(after: a.stepId, setIndex: owner!.setIndex)?.stepId == b.stepId)
+        }
+    }
+
+    @Test func aDropWithAWrongParentFallsBackToNothing() {
+        let g = UUID()
+        let a = item(0, sets: 2, group: g), b = item(1, sets: 2, group: g)
+        let plan = SupersetPlan(routineId: routine, items: [a, b])
+        let a1 = Rec(id: UUID(), stepId: a.stepId, setIndex: 0)
+        let b1 = Rec(id: UUID(), stepId: b.stepId, setIndex: 0)
+        let warm = Rec(id: UUID(), stepId: a.stepId, setIndex: 1, setType: .warmup)
+        let records = [a1, b1, warm]
+        for parent in [UUID(), b1.id, warm.id] as [UUID?] + [nil] {
+            let drop = Rec(id: UUID(), stepId: a.stepId, setIndex: 2, setType: .drop, dropParentResultId: parent)
+            #expect(plan.owningSlot(of: drop, among: records, numbering: .setIndex) == nil)
+        }
+        #expect(plan.owningSlot(of: warm, among: records, numbering: .setIndex) == nil)
+        // A working index past the plan is no slot either.
+        #expect(plan.owningSlot(of: Rec(id: UUID(), stepId: a.stepId, setIndex: 5), among: records, numbering: .setIndex) == nil)
+    }
+
+    @Test func freeWorkoutCountsWorkingSetsPastWarmupsAndDrops() {
+        let g = UUID()
+        let a = item(0, sets: 2, group: g), b = item(1, sets: 2, rest: 60, group: g)
+        let plan = SupersetPlan(routineId: routine, items: [a, b])
+        // Saved order: W(0) · A-1(1) · drop(2) · A-2 skipped(3).
+        let w = Rec(id: UUID(), stepId: a.stepId, setIndex: 0, setType: .warmup)
+        let first = Rec(id: UUID(), stepId: a.stepId, setIndex: 1)
+        let drop = Rec(id: UUID(), stepId: a.stepId, setIndex: 2, setType: .drop, dropParentResultId: first.id)
+        let second = Rec(id: UUID(), stepId: a.stepId, setIndex: 3)
+        let records = [w, first, drop, second]
+        #expect(plan.owningSlot(of: w, among: records, numbering: .workingOrdinal) == nil)
+        #expect(plan.owningSlot(of: first, among: records, numbering: .workingOrdinal)?.round == 0)
+        #expect(plan.owningSlot(of: drop, among: records, numbering: .workingOrdinal)?.round == 0)
+        #expect(plan.owningSlot(of: second, among: records, numbering: .workingOrdinal)?.round == 1)
+        // Raw index 1 would wrongly read as round 1.
+        #expect(plan.owningSlot(of: first, among: records, numbering: .setIndex)?.round == 1)
+    }
+
+    @Test func aRoutineWithoutGroupsRunsExactlyAsBefore() {
+        let a = item(0, sets: 3, rest: 45), b = item(1, sets: 2, rest: 90)
+        let plan = SupersetPlan(routineId: routine, items: [b, a])
+        #expect(names(plan, [a.stepId: "A", b.stepId: "B"]) == ["A1", "A2", "A3", "B1", "B2"])
+        #expect(plan.slots.map(\.restAfterSeconds) == [45, 45, 45, 90, 90])
+        #expect(plan.slots.allSatisfy { $0.groupId == nil && $0.round == nil && !$0.endsRound })
+    }
+
+    @Test func positionsAreZeroBasedAndTiesAreBrokenDeterministically() throws {
+        let g = UUID()
+        let first = item(0, sets: 1, group: g, id: try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001")))
+        let second = item(0, sets: 1, group: g, id: try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000002")))
+        let plan = SupersetPlan(routineId: routine, items: [second, first])
+        #expect(plan.execution(of: first.stepId)?.position == 0)
+        #expect(plan.execution(of: second.stepId)?.position == 1)
+        #expect(plan.execution(of: second.stepId)?.groupId == g)
+        #expect(plan == SupersetPlan(routineId: routine, items: [first, second]))
+    }
+
+    @Test func nextFollowsPlannedSetsAndNeverADrop() {
+        let g = UUID()
+        let a = item(0, sets: 2, group: g), b = item(1, sets: 2, rest: 60, group: g)
+        let plan = SupersetPlan(routineId: routine, items: [a, b])
+        #expect(plan.next(after: a.stepId, setIndex: 0)?.stepId == b.stepId)
+        let afterB1 = plan.next(after: b.stepId, setIndex: 0)
+        #expect(afterB1?.stepId == a.stepId && afterB1?.setIndex == 1)
+        #expect(plan.next(after: b.stepId, setIndex: 1) == nil)
+        // A drop of A1 is recorded past the planned range: not a slot.
+        #expect(plan.next(after: a.stepId, setIndex: 2) == nil)
+        #expect(plan.slot(a.stepId, setIndex: 2) == nil)
+    }
+
+    @Test func aPlanIsBuiltFromSteps() {
+        let g = UUID()
+        let steps = [
+            Step(routineId: routine, order: 0, title: "A", sets: 2, repsTarget: 8, restSeconds: 20, supersetGroupId: g),
+            Step(routineId: routine, order: 1, title: "B", sets: 2, repsTarget: 8, restSeconds: 70, supersetGroupId: g),
+        ]
+        let plan = SupersetPlan(routineId: routine, steps: steps)
+        #expect(plan.slots.count == 4)
+        #expect(plan.slots.map(\.restAfterSeconds) == [0, 70, 0, 70])
+        #expect(steps[0].duplicated().supersetGroupId == g)
     }
 }

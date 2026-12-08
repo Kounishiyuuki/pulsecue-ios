@@ -273,7 +273,7 @@ struct WeeklyPlanRoutineSaveTests {
 struct SavedTrainingPlanTests {
 
     private static func makeContext() throws -> ModelContext {
-        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
         let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
         return ModelContext(try ModelContainer(for: schema, configurations: [config]))
     }
@@ -334,7 +334,7 @@ struct SavedTrainingPlanTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("store.sqlite")
-        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
         let expectedSteps = Self.candidate().sessions.reduce(0) { $0 + $1.exercises.count }
 
         do {
@@ -690,7 +690,7 @@ struct SavedTrainingPlanMigrationTests {
             context.insert(PulseCueSchemaV5.Routine(id: manualID, name: "手作り", isPinned: true, storedOrigin: .userSaved))
             context.insert(PulseCueSchemaV5.Routine(id: generatedID, name: "Quick", storedOrigin: .workoutGenerated))
             context.insert(PulseCueSchemaV5.Routine(id: legacyID, name: "古い", storedOrigin: nil))
-            context.insert(Step(routineId: manualID, order: 0, title: "ベンチ", sets: 3, repsTarget: 10, restSeconds: 60))
+            context.insert(PulseCueSchemaV4.Step(routineId: manualID, order: 0, title: "ベンチ", sets: 3, repsTarget: 10, restSeconds: 60))
             try context.save()
         }
 
@@ -707,7 +707,7 @@ struct SavedTrainingPlanMigrationTests {
             #expect(routines.first { $0.id == manualID }?.isPinned == true)
             #expect(routines.first { $0.id == generatedID }?.origin == .workoutGenerated)
             #expect(routines.first { $0.id == legacyID }?.origin == .userSaved)
-            #expect(try context.fetchCount(FetchDescriptor<Step>()) == 1)
+            #expect(try context.fetchCount(FetchDescriptor<PulseCueSchemaV4.Step>()) == 1)
             #expect(try context.fetchCount(FetchDescriptor<SavedTrainingPlan>()) == 0)
 
             // The migrated store is usable: a plan written now survives reopening.
@@ -761,7 +761,7 @@ struct StepResultWeightMigrationTests {
             let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
             let context = ModelContext(container)
             context.insert(Routine(id: routineID, name: "既存"))
-            context.insert(Step(id: stepID, routineId: routineID, order: 0, title: "ベンチ", sets: 2, repsTarget: 10, restSeconds: 60))
+            context.insert(PulseCueSchemaV4.Step(id: stepID, routineId: routineID, order: 0, title: "ベンチ", sets: 2, repsTarget: 10, restSeconds: 60))
             context.insert(Session(id: sessionID, routineId: routineID, dayDate: Date(), ownerAccountID: owner))
             context.insert(PulseCueSchemaV6.StepResult(sessionId: sessionID, stepId: stepID, setIndex: 0, done: true, actualReps: 10, memo: "m", ownerAccountID: owner))
             context.insert(PulseCueSchemaV6.StepResult(sessionId: sessionID, stepId: stepID, setIndex: 1, done: false))
@@ -783,7 +783,7 @@ struct StepResultWeightMigrationTests {
             #expect(results.first?.memo == "m")
             #expect(results.first?.ownerAccountID == owner)
             #expect(try context.fetchCount(FetchDescriptor<Session>()) == 1)
-            #expect(try context.fetchCount(FetchDescriptor<Step>()) == 1)
+            #expect(try context.fetchCount(FetchDescriptor<PulseCueSchemaV4.Step>()) == 1)
             #expect(try context.fetchCount(FetchDescriptor<Routine>()) == 1)
             #expect(try context.fetchCount(FetchDescriptor<SavedTrainingPlan>()) == 1)
 
@@ -859,7 +859,7 @@ struct StepResultPlannedSetsMigrationTests {
             let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
             let context = ModelContext(container)
             context.insert(Routine(id: routineID, name: "既存"))
-            context.insert(Step(id: stepID, routineId: routineID, order: 0, title: "ベンチ", sets: 3, repsTarget: 10, restSeconds: 60))
+            context.insert(PulseCueSchemaV4.Step(id: stepID, routineId: routineID, order: 0, title: "ベンチ", sets: 3, repsTarget: 10, restSeconds: 60))
             context.insert(Session(id: sessionID, routineId: routineID, dayDate: Date(), ownerAccountID: owner))
             context.insert(PulseCueSchemaV12.StepResult(sessionId: sessionID, stepId: stepID, setIndex: 0, done: true, actualReps: 10, memo: "m", ownerAccountID: owner, weightKg: 60))
             context.insert(PulseCueSchemaV12.StepResult(sessionId: sessionID, stepId: stepID, setIndex: 1, done: false, ownerAccountID: owner))
@@ -884,7 +884,7 @@ struct StepResultPlannedSetsMigrationTests {
             // Legacy results are unknown, never backfilled from Step.sets (3).
             #expect(results.map(\.plannedSetsAtExecution) == [nil, nil])
             #expect(try context.fetchCount(FetchDescriptor<Session>()) == 1)
-            #expect(try context.fetchCount(FetchDescriptor<Step>()) == 1)
+            #expect(try context.fetchCount(FetchDescriptor<PulseCueSchemaV4.Step>()) == 1)
             #expect(try context.fetchCount(FetchDescriptor<Routine>()) == 1)
 
             context.insert(PulseCueSchemaV13.StepResult(sessionId: UUID(), stepId: stepID, setIndex: 0, done: true, actualReps: 8, plannedSetsAtExecution: 4))
@@ -971,7 +971,7 @@ struct StepResultExerciseSnapshotMigrationTests {
             let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
             let context = ModelContext(container)
             context.insert(Routine(id: routineID, name: "既存"))
-            context.insert(Step(id: stepID, routineId: routineID, order: 0, title: "ベンチ", sets: 3, repsTarget: 10, restSeconds: 60, exerciseId: "bench_press"))
+            context.insert(PulseCueSchemaV4.Step(id: stepID, routineId: routineID, order: 0, title: "ベンチ", sets: 3, repsTarget: 10, restSeconds: 60, exerciseId: "bench_press"))
             context.insert(Session(id: sessionID, routineId: routineID, dayDate: Date(), ownerAccountID: owner))
             context.insert(PulseCueSchemaV13.StepResult(sessionId: sessionID, stepId: stepID, setIndex: 0, done: true, actualReps: 10, memo: "m", ownerAccountID: owner, weightKg: 60, plannedSetsAtExecution: 3))
             context.insert(PulseCueSchemaV13.StepResult(sessionId: sessionID, stepId: stepID, setIndex: 1, done: false, ownerAccountID: owner))
@@ -997,7 +997,7 @@ struct StepResultExerciseSnapshotMigrationTests {
             // Legacy results are unknown, never backfilled from the live step.
             #expect(results.map(\.exerciseIdAtExecution) == [nil, nil])
             #expect(results.map(\.exerciseTitleAtExecution) == [nil, nil])
-            #expect(try context.fetch(FetchDescriptor<Step>()).first?.exerciseId == "bench_press")
+            #expect(try context.fetch(FetchDescriptor<PulseCueSchemaV4.Step>()).first?.exerciseId == "bench_press")
             #expect(try context.fetchCount(FetchDescriptor<Session>()) == 1)
             #expect(try context.fetchCount(FetchDescriptor<Routine>()) == 1)
 
@@ -1252,7 +1252,7 @@ struct StepResultSetTypeMigrationTests {
     }
 
     private static func openCurrent(_ url: URL) throws -> ModelContext {
-        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
         let container = try ModelContainer(
             for: schema, migrationPlan: PulseCueMigrationPlan.self,
             configurations: ModelConfiguration(schema: schema, url: url)
@@ -1392,7 +1392,7 @@ struct StepResultDropParentMigrationTests {
     }
 
     private static func openCurrent(_ url: URL) throws -> ModelContext {
-        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
         let container = try ModelContainer(
             for: schema, migrationPlan: PulseCueMigrationPlan.self,
             configurations: ModelConfiguration(schema: schema, url: url)
@@ -1430,7 +1430,7 @@ struct StepResultDropParentMigrationTests {
         }
         let v17Models = Set(PulseCueSchemaV17.models.map { ObjectIdentifier($0) })
         let v18Models = Set(PulseCueSchemaV18.models.map { ObjectIdentifier($0) })
-        #expect(v18Models.subtracting(v17Models) == [ObjectIdentifier(StepResult.self)])
+        #expect(v18Models.subtracting(v17Models) == [ObjectIdentifier(PulseCueSchemaV18.StepResult.self)])
         #expect(v17Models.subtracting(v18Models) == [ObjectIdentifier(PulseCueSchemaV17.StepResult.self)])
     }
 
@@ -1487,7 +1487,7 @@ struct StepResultDropParentMigrationTests {
 struct DropParentBackfillTests {
 
     private static func context() throws -> ModelContext {
-        let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
         return ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
     }
 
@@ -1610,5 +1610,143 @@ struct DropParentBackfillTests {
         let d1 = Self.insert(context, session: s, step: step.id, 1, "drop", parent: w0.id)
         #expect(StepResultWriter.recordSetType(.working, in: context, resultId: d1.id, sessionId: s, step: step) != nil)
         #expect(d1.dropParentResultId == nil && d1.setTypeRaw == nil)
+    }
+}
+
+// MARK: - V18 → V19 migration (supersets, #295)
+
+@MainActor
+struct SupersetSchemaMigrationTests {
+
+    private static func shape(_ schema: any VersionedSchema.Type, _ entity: String) -> Set<String> {
+        let attributes = Schema(versionedSchema: schema).entitiesByName[entity]?.attributes ?? []
+        return Set(attributes.map { "\($0.name)|\($0.isOptional)|\($0.isUnique)|\(String(describing: $0.valueType))" })
+    }
+
+    private static func storeURL(_ tag: String) throws -> (URL, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pulsecue-\(tag)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return (dir, dir.appendingPathComponent("store.sqlite"))
+    }
+
+    private static func openCurrent(_ url: URL) throws -> ModelContext {
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let container = try ModelContainer(
+            for: schema, migrationPlan: PulseCueMigrationPlan.self,
+            configurations: ModelConfiguration(schema: schema, url: url)
+        )
+        return ModelContext(container)
+    }
+
+    @Test("V19 adds exactly the three optional superset fields and changes nothing else")
+    func v19OnlyAddsSupersetFields() {
+        let uuid = String(describing: Optional<UUID>.self), int = String(describing: Optional<Int>.self)
+        #expect(Self.shape(PulseCueSchemaV19.self, "Step").subtracting(Self.shape(PulseCueSchemaV18.self, "Step"))
+                == ["supersetGroupId|true|false|\(uuid)"])
+        #expect(Self.shape(PulseCueSchemaV18.self, "Step").isSubset(of: Self.shape(PulseCueSchemaV19.self, "Step")))
+        #expect(Self.shape(PulseCueSchemaV19.self, "StepResult").subtracting(Self.shape(PulseCueSchemaV18.self, "StepResult"))
+                == ["supersetGroupIdAtExecution|true|false|\(uuid)", "supersetPositionAtExecution|true|false|\(int)"])
+        #expect(Self.shape(PulseCueSchemaV18.self, "StepResult").isSubset(of: Self.shape(PulseCueSchemaV19.self, "StepResult")))
+        let names = Set(Schema(versionedSchema: PulseCueSchemaV18.self).entitiesByName.keys)
+        #expect(names == Set(Schema(versionedSchema: PulseCueSchemaV19.self).entitiesByName.keys))
+        for name in names.subtracting(["Step", "StepResult"]) {
+            #expect(Self.shape(PulseCueSchemaV18.self, name) == Self.shape(PulseCueSchemaV19.self, name), "\(name)")
+        }
+    }
+
+    @Test("A real V18 store reaches V19 with every routine, step and result as it was, superset fields empty")
+    func v18StoreReachesV19() throws {
+        let (dir, url) = try Self.storeURL("v18to19")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let owner = UUID(), routineID = UUID(), sessionID = UUID()
+        let benchID = UUID(), plankID = UUID(), warmupID = UUID()
+        let parentID = UUID(), dropID = UUID(), skipID = UUID(), timedID = UUID(), warmupSetID = UUID()
+        let startedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        do {
+            let schema = Schema(versionedSchema: PulseCueSchemaV18.self)
+            let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
+            let context = ModelContext(container)
+            context.insert(Routine(id: routineID, name: "既存"))
+            context.insert(PulseCueSchemaV4.Step(id: warmupID, routineId: routineID, order: 0, title: "ウォームアップ", sets: 1, repsTarget: 10, restSeconds: 30, note: "n", isWarmup: true))
+            context.insert(PulseCueSchemaV4.Step(id: benchID, routineId: routineID, order: 1, title: "ベンチプレス", sets: 3, repsTarget: 8, restSeconds: 120, exerciseId: "bench_press"))
+            context.insert(PulseCueSchemaV4.Step(id: plankID, routineId: routineID, order: 2, title: "トレッドミル", sets: 1, repsTarget: 1, restSeconds: 60, exerciseId: "treadmill_warmup"))
+            let session = Session(id: sessionID, routineId: routineID, dayDate: startedAt, ownerAccountID: owner)
+            context.insert(session)
+            context.insert(PulseCueSchemaV18.StepResult(id: warmupSetID, sessionId: sessionID, stepId: benchID, setIndex: 0, done: true, actualReps: 10, ownerAccountID: owner, weightKg: 40, plannedSetsAtExecution: 3, exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "ベンチプレス", setTypeRaw: "warmup"))
+            context.insert(PulseCueSchemaV18.StepResult(id: parentID, sessionId: sessionID, stepId: benchID, setIndex: 1, done: true, actualReps: 8, memo: "m", ownerAccountID: owner, weightKg: 80, plannedSetsAtExecution: 3, exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "ベンチプレス", repsInReserve: 2))
+            context.insert(PulseCueSchemaV18.StepResult(id: dropID, sessionId: sessionID, stepId: benchID, setIndex: 3, done: true, actualReps: 6, ownerAccountID: owner, weightKg: 60, plannedSetsAtExecution: 3, exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "ベンチプレス", setTypeRaw: "drop", dropParentResultId: parentID))
+            context.insert(PulseCueSchemaV18.StepResult(id: skipID, sessionId: sessionID, stepId: benchID, setIndex: 2, done: false, ownerAccountID: owner, plannedSetsAtExecution: 3, exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "ベンチプレス"))
+            context.insert(PulseCueSchemaV18.StepResult(id: timedID, sessionId: sessionID, stepId: plankID, setIndex: 0, done: true, ownerAccountID: owner, plannedSetsAtExecution: 1, exerciseIdAtExecution: "treadmill_warmup", exerciseTitleAtExecution: "トレッドミル", actualDurationSeconds: 750))
+            try context.save()
+        }
+
+        do {
+            let context = try Self.openCurrent(url)
+            #expect(try context.fetchCount(FetchDescriptor<Routine>()) == 1)
+            let session = try #require(try context.fetch(FetchDescriptor<Session>()).first)
+            #expect(session.id == sessionID && session.routineId == routineID && session.ownerAccountID == owner)
+
+            let steps = try context.fetch(FetchDescriptor<Step>())
+            #expect(steps.count == 3)
+            #expect(steps.allSatisfy { $0.supersetGroupId == nil })
+            let warmup = try #require(steps.first { $0.id == warmupID })
+            #expect(warmup.order == 0 && warmup.isWarmup && warmup.note == "n" && warmup.sets == 1 && warmup.restSeconds == 30)
+            let bench = try #require(steps.first { $0.id == benchID })
+            #expect(bench.order == 1 && bench.sets == 3 && bench.repsTarget == 8 && bench.restSeconds == 120)
+            #expect(bench.exerciseId == "bench_press" && bench.title == "ベンチプレス" && bench.routineId == routineID)
+            #expect(steps.first { $0.id == plankID }?.order == 2)
+
+            let results = try context.fetch(FetchDescriptor<StepResult>())
+            #expect(results.count == 5)
+            #expect(results.allSatisfy { $0.supersetGroupIdAtExecution == nil && $0.supersetPositionAtExecution == nil })
+            #expect(results.allSatisfy { $0.ownerAccountID == owner && $0.sessionId == sessionID })
+            let warmupSet = try #require(results.first { $0.id == warmupSetID })
+            #expect(warmupSet.setType == .warmup && warmupSet.weightKg == 40 && warmupSet.actualReps == 10 && warmupSet.setIndex == 0)
+            let parent = try #require(results.first { $0.id == parentID })
+            #expect(parent.done && parent.actualReps == 8 && parent.weightKg == 80 && parent.memo == "m" && parent.repsInReserve == 2)
+            #expect(parent.setTypeRaw == nil && parent.plannedSetsAtExecution == 3 && parent.setIndex == 1)
+            #expect(parent.exerciseIdAtExecution == "bench_press" && parent.exerciseTitleAtExecution == "ベンチプレス")
+            let drop = try #require(results.first { $0.id == dropID })
+            #expect(drop.setType == .drop && drop.dropParentResultId == parentID && drop.setIndex == 3 && drop.weightKg == 60)
+            let skip = try #require(results.first { $0.id == skipID })
+            #expect(!skip.done && skip.actualReps == nil && skip.weightKg == nil && skip.setIndex == 2)
+            let timed = try #require(results.first { $0.id == timedID })
+            #expect(timed.actualDurationSeconds == 750 && timed.actualReps == nil)
+
+            bench.supersetGroupId = UUID()
+            parent.supersetGroupIdAtExecution = bench.supersetGroupId
+            parent.supersetPositionAtExecution = 0
+            try context.save()
+        }
+
+        let reopened = try Self.openCurrent(url)
+        let bench = try #require(try reopened.fetch(FetchDescriptor<Step>()).first { $0.id == benchID })
+        let parent = try #require(try reopened.fetch(FetchDescriptor<StepResult>()).first { $0.id == parentID })
+        #expect(bench.supersetGroupId != nil && parent.supersetGroupIdAtExecution == bench.supersetGroupId)
+        #expect(parent.supersetPositionAtExecution == 0)
+        #expect(try reopened.fetch(FetchDescriptor<StepResult>()).first { $0.id == dropID }?.dropParentResultId == parentID)
+    }
+
+    @Test("A V17 store reaches V19 through V18, every result intact")
+    func v17StoreReachesV19() throws {
+        let (dir, url) = try Self.storeURL("v17to19")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let owner = UUID(), sessionID = UUID(), routineID = UUID(), benchStep = UUID()
+        do {
+            let schema = Schema(versionedSchema: PulseCueSchemaV17.self)
+            let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url))
+            let context = ModelContext(container)
+            context.insert(Routine(id: routineID, name: "既存"))
+            context.insert(PulseCueSchemaV4.Step(id: benchStep, routineId: routineID, order: 0, title: "ベンチプレス", sets: 3, repsTarget: 8, restSeconds: 90))
+            context.insert(Session(id: sessionID, routineId: routineID, dayDate: Date(), ownerAccountID: owner))
+            context.insert(PulseCueSchemaV17.StepResult(sessionId: sessionID, stepId: benchStep, setIndex: 0, done: true, actualReps: 8, ownerAccountID: owner, weightKg: 60, plannedSetsAtExecution: 3, setTypeRaw: "warmup"))
+            try context.save()
+        }
+        let context = try Self.openCurrent(url)
+        let result = try #require(try context.fetch(FetchDescriptor<StepResult>()).first)
+        #expect(result.actualReps == 8 && result.weightKg == 60 && result.setType == .warmup && result.dropParentResultId == nil)
+        #expect(result.supersetGroupIdAtExecution == nil && result.supersetPositionAtExecution == nil)
+        #expect(try context.fetch(FetchDescriptor<Step>()).first?.supersetGroupId == nil)
     }
 }

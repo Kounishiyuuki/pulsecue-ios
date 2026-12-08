@@ -186,13 +186,13 @@ final class AppRuntime {
         }
         #endif
         let modelConfiguration = ModelConfiguration(
-            schema: Schema(versionedSchema: PulseCueSchemaV18.self),
+            schema: Schema(versionedSchema: PulseCueSchemaV19.self),
             isStoredInMemoryOnly: inMemory
         )
 
         do {
             let container = try ModelContainer(
-                for: Schema(versionedSchema: PulseCueSchemaV18.self),
+                for: Schema(versionedSchema: PulseCueSchemaV19.self),
                 migrationPlan: PulseCueMigrationPlan.self,
                 configurations: modelConfiguration
             )
@@ -729,10 +729,51 @@ enum PulseCueSchemaV3: VersionedSchema {
 
 enum PulseCueSchemaV4: VersionedSchema {
     static var versionIdentifier = Schema.Version(4, 0, 0)
+
+    /// `Step` exactly as it shipped from V4 (`exerciseId`) through V18.
+    /// Frozen when V19 added `supersetGroupId` so V4–V18 keep describing the
+    /// on-disk shape.
+    @Model
+    final class Step {
+        @Attribute(.unique) var id: UUID
+        var routineId: UUID
+        var order: Int
+        var title: String
+        var sets: Int
+        var repsTarget: Int
+        var restSeconds: Int
+        var note: String
+        var isWarmup: Bool
+        var exerciseId: String?
+
+        init(
+            id: UUID = UUID(),
+            routineId: UUID,
+            order: Int,
+            title: String,
+            sets: Int,
+            repsTarget: Int,
+            restSeconds: Int,
+            note: String = "",
+            isWarmup: Bool = false,
+            exerciseId: String? = nil
+        ) {
+            self.id = id
+            self.routineId = routineId
+            self.order = order
+            self.title = title
+            self.sets = sets
+            self.repsTarget = repsTarget
+            self.restSeconds = restSeconds
+            self.note = note
+            self.isWarmup = isWarmup
+            self.exerciseId = exerciseId
+        }
+    }
     static var models: [any PersistentModel.Type] {
         [
             PulseCueSchemaV1.Routine.self,
-            Step.self,
+            PulseCueSchemaV4.Step.self,
             PulseCueSchemaV1.Session.self,
             PulseCueSchemaV1.StepResult.self,
             PulseCueSchemaV1.DayLog.self,
@@ -784,7 +825,7 @@ enum PulseCueSchemaV5: VersionedSchema {
     static var models: [any PersistentModel.Type] {
         [
             PulseCueSchemaV5.Routine.self,
-            Step.self,
+            PulseCueSchemaV4.Step.self,
             PulseCueSchemaV1.Session.self,
             PulseCueSchemaV1.StepResult.self,
             PulseCueSchemaV1.DayLog.self,
@@ -850,7 +891,7 @@ enum PulseCueSchemaV6: VersionedSchema {
     static var models: [any PersistentModel.Type] {
         [
             PulseCueSchemaV5.Routine.self,
-            Step.self,
+            PulseCueSchemaV4.Step.self,
             Session.self,
             PulseCueSchemaV6.StepResult.self,
             PulseCueSchemaV1.DayLog.self,
@@ -877,7 +918,7 @@ enum PulseCueSchemaV7: VersionedSchema {
     static var models: [any PersistentModel.Type] {
         [
             PulseCueSchemaV5.Routine.self,
-            Step.self,
+            PulseCueSchemaV4.Step.self,
             Session.self,
             PulseCueSchemaV6.StepResult.self,
             PulseCueSchemaV1.DayLog.self,
@@ -970,7 +1011,7 @@ enum PulseCueSchemaV8: VersionedSchema {
     static var models: [any PersistentModel.Type] {
         [
             PulseCueSchemaV5.Routine.self,
-            Step.self,
+            PulseCueSchemaV4.Step.self,
             Session.self,
             PulseCueSchemaV6.StepResult.self,
             DayLog.self,
@@ -1400,9 +1441,88 @@ enum PulseCueSchemaV17: VersionedSchema {
 /// `step_results` table has no column for it.
 enum PulseCueSchemaV18: VersionedSchema {
     static var versionIdentifier = Schema.Version(18, 0, 0)
+
+    /// `StepResult` exactly as it shipped in V18. Frozen when V19 added the
+    /// superset fields so V18 keeps describing the on-disk shape.
+    @Model
+    final class StepResult {
+        @Attribute(.unique) var id: UUID
+        var sessionId: UUID
+        var stepId: UUID
+        var setIndex: Int
+        var done: Bool
+        var actualReps: Int?
+        var memo: String?
+        var ownerAccountID: UUID?
+        var weightKg: Double?
+        var plannedSetsAtExecution: Int?
+        var exerciseIdAtExecution: String?
+        var exerciseTitleAtExecution: String?
+        var actualDurationSeconds: Int?
+        var repsInReserve: Int?
+        var setTypeRaw: String?
+        var dropParentResultId: UUID?
+
+        init(
+            id: UUID = UUID(),
+            sessionId: UUID,
+            stepId: UUID,
+            setIndex: Int,
+            done: Bool,
+            actualReps: Int? = nil,
+            memo: String? = nil,
+            ownerAccountID: UUID? = nil,
+            weightKg: Double? = nil,
+            plannedSetsAtExecution: Int? = nil,
+            exerciseIdAtExecution: String? = nil,
+            exerciseTitleAtExecution: String? = nil,
+            actualDurationSeconds: Int? = nil,
+            repsInReserve: Int? = nil,
+            setTypeRaw: String? = nil,
+            dropParentResultId: UUID? = nil
+        ) {
+            self.id = id
+            self.sessionId = sessionId
+            self.stepId = stepId
+            self.setIndex = setIndex
+            self.done = done
+            self.actualReps = actualReps
+            self.memo = memo
+            self.ownerAccountID = ownerAccountID
+            self.weightKg = weightKg
+            self.plannedSetsAtExecution = plannedSetsAtExecution
+            self.exerciseIdAtExecution = exerciseIdAtExecution
+            self.exerciseTitleAtExecution = exerciseTitleAtExecution
+            self.actualDurationSeconds = actualDurationSeconds
+            self.repsInReserve = repsInReserve
+            self.setTypeRaw = setTypeRaw
+            self.dropParentResultId = dropParentResultId
+        }
+    }
+
     static var models: [any PersistentModel.Type] {
         PulseCueSchemaV17.models.map {
-            ObjectIdentifier($0) == ObjectIdentifier(PulseCueSchemaV17.StepResult.self) ? StepResult.self : $0
+            ObjectIdentifier($0) == ObjectIdentifier(PulseCueSchemaV17.StepResult.self) ? PulseCueSchemaV18.StepResult.self : $0
+        }
+    }
+}
+
+/// Adds supersets (#295): `Step.supersetGroupId`, and on `StepResult` the
+/// group and position the set was recorded in
+/// (`supersetGroupIdAtExecution`, `supersetPositionAtExecution`). All
+/// optional, so the stage is lightweight and every existing step and result
+/// migrates to `nil` — a plain exercise, exactly as before. Local only: the
+/// server has no column for them. A store opened at V19 cannot be opened by
+/// a V18 build again.
+enum PulseCueSchemaV19: VersionedSchema {
+    static var versionIdentifier = Schema.Version(19, 0, 0)
+    static var models: [any PersistentModel.Type] {
+        PulseCueSchemaV18.models.map { model -> any PersistentModel.Type in
+            switch ObjectIdentifier(model) {
+            case ObjectIdentifier(PulseCueSchemaV18.StepResult.self): return StepResult.self
+            case ObjectIdentifier(PulseCueSchemaV4.Step.self): return Step.self
+            default: return model
+            }
         }
     }
 }
@@ -1427,7 +1547,8 @@ enum PulseCueMigrationPlan: SchemaMigrationPlan {
             PulseCueSchemaV15.self,
             PulseCueSchemaV16.self,
             PulseCueSchemaV17.self,
-            PulseCueSchemaV18.self
+            PulseCueSchemaV18.self,
+            PulseCueSchemaV19.self
         ]
     }
 
@@ -1500,6 +1621,10 @@ enum PulseCueMigrationPlan: SchemaMigrationPlan {
             .lightweight(
                 fromVersion: PulseCueSchemaV17.self,
                 toVersion: PulseCueSchemaV18.self
+            ),
+            .lightweight(
+                fromVersion: PulseCueSchemaV18.self,
+                toVersion: PulseCueSchemaV19.self
             )
         ]
     }
