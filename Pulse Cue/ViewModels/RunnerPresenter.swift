@@ -1230,10 +1230,21 @@ struct FreeWorkoutDraftSnapshot: Codable, Equatable {
         var stepSets: Int? = nil
     }
 
+    /// A superset round's rest that has started (#295): the round is the
+    /// one this logged set belongs to now, so it follows the set when rows
+    /// are added or removed and never lands on another round.
+    struct RestedSet: Codable, Hashable {
+        let groupId: UUID
+        let resultId: UUID
+    }
+
     struct Session: Codable, Equatable {
         let sessionId: UUID
         let ownerAccountID: UUID?
         let rows: [Row]
+        /// Nil in files written before it was kept, and read as none.
+        /// Another build of version 1 ignores it.
+        var rested: [RestedSet]? = nil
     }
 
     var version = Self.currentVersion
@@ -1310,6 +1321,13 @@ final class FreeWorkoutDraftStore {
     }
 
     private var bySession: [UUID: Entry] = [:]
+    private struct RestedEntry: Equatable {
+        let ownerAccountID: UUID?
+        var sets: Set<FreeWorkoutDraftSnapshot.RestedSet>
+    }
+    /// Superset rounds whose rest has started, per workout. Kept apart from
+    /// the drafts: a workout with no open row can still have rested rounds.
+    private var restedBySession: [UUID: RestedEntry] = [:]
     /// Read from disk and not yet claimed by an open screen.
     private var unclaimed: Set<UUID> = []
 
@@ -1342,7 +1360,19 @@ final class FreeWorkoutDraftStore {
         }
     }
 
-    var sessionIds: Set<UUID> { Set(bySession.keys) }
+    var sessionIds: Set<UUID> { Set(bySession.keys).union(restedBySession.keys) }
+
+    func rested(for sessionId: UUID) -> Set<FreeWorkoutDraftSnapshot.RestedSet> {
+        restedBySession[sessionId]?.sets ?? []
+    }
+
+    func setRested(_ sets: Set<FreeWorkoutDraftSnapshot.RestedSet>, for sessionId: UUID, ownerAccountID: UUID?) {
+        let entry = sets.isEmpty ? nil : RestedEntry(ownerAccountID: ownerAccountID, sets: sets)
+        guard restedBySession[sessionId] != entry else { return }
+        restedBySession[sessionId] = entry
+        unclaimed.remove(sessionId)
+        changed()
+    }
 
     func drafts(for sessionId: UUID) -> [FreeWorkoutViewModel.RowKey: Draft] {
         bySession[sessionId]?.drafts ?? [:]
@@ -1359,7 +1389,9 @@ final class FreeWorkoutDraftStore {
 
     func clear(_ sessionId: UUID) {
         unclaimed.remove(sessionId)
-        guard bySession.removeValue(forKey: sessionId) != nil else { return }
+        let hadDrafts = bySession.removeValue(forKey: sessionId) != nil
+        let hadRested = restedBySession.removeValue(forKey: sessionId) != nil
+        guard hadDrafts || hadRested else { return }
         changed()
     }
 
@@ -1369,9 +1401,13 @@ final class FreeWorkoutDraftStore {
         let kept = bySession.filter { id, entry in
             sessionIds.contains(id) || !scope.matches(ownerAccountID: entry.ownerAccountID)
         }
-        guard kept.count != bySession.count else { return }
+        let keptRested = restedBySession.filter { id, entry in
+            sessionIds.contains(id) || !scope.matches(ownerAccountID: entry.ownerAccountID)
+        }
+        guard kept.count != bySession.count || keptRested.count != restedBySession.count else { return }
         bySession = kept
-        unclaimed.formIntersection(kept.keys)
+        restedBySession = keptRested
+        unclaimed.formIntersection(Set(kept.keys).union(keptRested.keys))
         changed()
     }
 
@@ -1382,9 +1418,19 @@ final class FreeWorkoutDraftStore {
     /// past the step's count, or of a step no longer there, is gone.
     /// A step whose row count is not the one its drafts were saved against
     /// loses them all: a lost value, never a value on another row.
-    func claim(_ sessionId: UUID, ownerAccountID: UUID?, stepSets: [UUID: Int],
+    func claim(_ sessionId: UUID, ownerAccountID: UUID?, stepSets: [UUID: Int], resultIds: Set<UUID> = [],
                isOpenRow: (FreeWorkoutViewModel.RowKey) -> Bool) {
-        guard unclaimed.remove(sessionId) != nil, let entry = bySession[sessionId] else { return }
+        guard unclaimed.remove(sessionId) != nil else { return }
+        // Rested rounds read from disk: the workout's own owner only, and
+        // only for sets still logged (a removed set takes its mark with it).
+        if let rested = restedBySession[sessionId] {
+            let kept = rested.ownerAccountID == ownerAccountID ? rested.sets.filter { resultIds.contains($0.resultId) } : Set()
+            if kept != rested.sets {
+                restedBySession[sessionId] = kept.isEmpty ? nil : RestedEntry(ownerAccountID: ownerAccountID, sets: kept)
+                changed()
+            }
+        }
+        guard let entry = bySession[sessionId] else { return }
         guard entry.ownerAccountID == ownerAccountID else {
             bySession[sessionId] = nil
             changed()
@@ -1419,10 +1465,14 @@ final class FreeWorkoutDraftStore {
             load()
             guard !snapshotUnread, !persistenceSuspended else { return }
         }
-        let snapshot = FreeWorkoutDraftSnapshot(sessions: bySession
-            .sorted { $0.key.uuidString < $1.key.uuidString }
-            .map { id, entry in
-                FreeWorkoutDraftSnapshot.Session(sessionId: id, ownerAccountID: entry.ownerAccountID, rows: entry.drafts
+        let ids = Set(bySession.keys).union(restedBySession.keys).sorted { $0.uuidString < $1.uuidString }
+        let snapshot = FreeWorkoutDraftSnapshot(sessions: ids
+            .map { id in
+                let entry = bySession[id] ?? Entry(ownerAccountID: restedBySession[id]?.ownerAccountID, drafts: [:])
+                let rested = restedBySession[id]?.sets.sorted {
+                    ($0.groupId.uuidString, $0.resultId.uuidString) < ($1.groupId.uuidString, $1.resultId.uuidString)
+                }
+                return FreeWorkoutDraftSnapshot.Session(sessionId: id, ownerAccountID: entry.ownerAccountID, rows: entry.drafts
                     .sorted { ($0.key.stepId.uuidString, $0.key.setIndex) < ($1.key.stepId.uuidString, $1.key.setIndex) }
                     .map { key, draft in
                         FreeWorkoutDraftSnapshot.Row(
@@ -1432,7 +1482,7 @@ final class FreeWorkoutDraftStore {
                             durationMinutes: draft.duration.minutes, durationSeconds: draft.duration.seconds,
                             setType: draft.setType.rawValue, stepSets: entry.stepSets[key.stepId]
                         )
-                    })
+                    }, rested: rested)
             })
         do {
             if snapshot.sessions.isEmpty {
@@ -1479,6 +1529,11 @@ final class FreeWorkoutDraftStore {
             Self.log.error("The saved drafts are damaged; dropped")
             try? storage.remove()
             return
+        }
+        for session in snapshot.sessions where restedBySession[session.sessionId] == nil {
+            guard let rested = session.rested, !rested.isEmpty else { continue }
+            restedBySession[session.sessionId] = RestedEntry(ownerAccountID: session.ownerAccountID, sets: Set(rested))
+            unclaimed.insert(session.sessionId)
         }
         for session in snapshot.sessions where bySession[session.sessionId] == nil {
             var drafts: [FreeWorkoutViewModel.RowKey: Draft] = [:]
@@ -1627,8 +1682,8 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         self.restTimers = restTimers ?? .shared
         // Drafts saved before a relaunch: logged rows keep their records.
         let steps = Dictionary(session.steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        drafts.claim(id, ownerAccountID: session.session.ownerAccountID,
-                     stepSets: steps.mapValues(\.sets)) { key in
+        drafts.claim(id, ownerAccountID: session.session.ownerAccountID, stepSets: steps.mapValues(\.sets),
+                     resultIds: Set(session.steps.flatMap { session.results(for: $0).map(\.id) })) { key in
             guard let step = steps[key.stepId], key.setIndex < step.sets else { return false }
             return !session.results(for: step).contains { $0.setIndex == key.setIndex }
         }
@@ -1636,6 +1691,10 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         // recomputed from the store as it is now.
         self.drafts = self.drafts.filter(\.value.isUserChoice)
         rebuild()
+        // A round already over when the workout opens has had its rest — or
+        // its mark was lost (the process ended, or the file could not be
+        // saved). The logged sets decide: it never rests again.
+        markEndedRoundsRested()
         selected = firstOpenRow()
     }
 
@@ -1740,7 +1799,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         }
         // A drop opens its set's round again, as it does a plain exercise's
         // group: completing it ends the round once more.
-        if let lastRound { restedRounds.remove(lastRound) }
+        if let lastRound { unmarkRested(lastRound) }
         saveAndRebuild(select: key)
     }
 
@@ -1756,8 +1815,12 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     }
     private var heldRest: HeldRest?
     /// Superset rounds whose rest has started, so a round rests once even
-    /// when a set is added to it and recorded later. In memory only.
-    fileprivate var restedRounds: Set<SupersetRound> = []
+    /// when a set is added to it and recorded later — across a relaunch too
+    /// (kept in `FreeWorkoutDraftStore`). Marked by the round's logged sets.
+    fileprivate var restedSets: Set<FreeWorkoutDraftSnapshot.RestedSet> {
+        get { draftStore.rested(for: id) }
+        set { draftStore.setRested(newValue, for: id, ownerAccountID: session.session.ownerAccountID) }
+    }
 
     /// After a removal: the held rest comes back, with the time it has left,
     /// once its exercise ends on a done set again — every drop added after
@@ -1771,7 +1834,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         heldRest = nil
         guard session.isActive, last.state == .done else { return }
         // The round's own rest is back: the round has rested.
-        if let round = held.round { restedRounds.insert(round) }
+        if let round = held.round { markRested(round) }
         restTimers.resume(sessionId: id, ownerAccountID: session.session.ownerAccountID, grant: session.scopeGrant,
                           countdown: held.countdown, exerciseTitle: held.exerciseTitle)
     }
@@ -2347,11 +2410,52 @@ extension FreeWorkoutViewModel {
         guard let plan = supersetPlan, let group = group(round.groupId, in: plan) else { return }
         let rows = rows(of: round, in: plan)
         guard !rows.isEmpty, rows.allSatisfy({ $0.state != .draft }), rows.contains(where: { $0.state == .done }),
-              !restedRounds.contains(round) else { return }
-        restedRounds.insert(round)
+              !isRested(round) else { return }
+        markRested(round)
+        // On disk before the rest starts: a process ending once the rest has
+        // started never brings this round's rest back.
+        draftStore.flush()
         let letter = supersetLetters(plan)[round.groupId] ?? ""
         restTimers.start(sessionId: id, ownerAccountID: session.session.ownerAccountID, grant: session.scopeGrant,
                          seconds: group.restSeconds, exerciseTitle: "スーパーセット \(letter)")
+    }
+
+    private func resultIds(of round: SupersetRound) -> [UUID] {
+        guard let plan = supersetPlan else { return [] }
+        return rows(of: round, in: plan).compactMap { row in
+            if case let .result(id) = row.identity, row.state == .done { return id } else { return nil }
+        }
+    }
+
+    private func isRested(_ round: SupersetRound) -> Bool {
+        let rested = restedSets
+        return resultIds(of: round).contains { rested.contains(.init(groupId: round.groupId, resultId: $0)) }
+    }
+
+    private func markRested(_ round: SupersetRound) {
+        restedSets.formUnion(resultIds(of: round).map { .init(groupId: round.groupId, resultId: $0) })
+    }
+
+    /// A drop reopens its set's round: the round may rest again once it ends.
+    private func unmarkRested(_ round: SupersetRound) {
+        guard let plan = supersetPlan else { return }
+        let ids = Set(rows(of: round, in: plan).compactMap { row -> UUID? in
+            if case let .result(id) = row.identity { return id } else { return nil }
+        })
+        restedSets = restedSets.filter { !($0.groupId == round.groupId && ids.contains($0.resultId)) }
+    }
+
+    private func markEndedRoundsRested() {
+        guard session.isActive, let plan = supersetPlan else { return }
+        for case let .superset(group) in plan.blocks {
+            for index in 0..<group.rounds {
+                let round = SupersetRound(groupId: group.id, round: index)
+                let rows = rows(of: round, in: plan)
+                if !rows.isEmpty, rows.allSatisfy({ $0.state != .draft }), rows.contains(where: { $0.state == .done }) {
+                    markRested(round)
+                }
+            }
+        }
     }
 
     private func supersetLetters(_ plan: SupersetPlan) -> [UUID: String] {

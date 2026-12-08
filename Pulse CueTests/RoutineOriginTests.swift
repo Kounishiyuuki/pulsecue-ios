@@ -8279,3 +8279,244 @@ struct FreeWorkoutNewSetValueTests {
         #expect(rows(model, id)[1].duration.totalSeconds == 300)
     }
 }
+
+/// A superset round rests once, across a relaunch too (#295): its mark is
+/// kept with the drafts and follows the round's logged sets.
+@MainActor
+struct FreeWorkoutSupersetRestPersistenceTests {
+    private struct Fixture {
+        let context: ModelContext
+        let launcher: FreeWorkoutLauncher
+        let storage: MemoryRestSnapshotStorage
+        let store: RestTimerStore
+    }
+
+    private func fixture(storage: MemoryRestSnapshotStorage = MemoryRestSnapshotStorage(),
+                         flushes: Bool = true) throws -> Fixture {
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let store = restTimers()
+        let drafts = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { work in if flushes { work() } })
+        let launcher = FreeWorkoutLauncher(drafts: drafts, restTimers: store)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        return Fixture(context: context, launcher: launcher, storage: storage, store: store)
+    }
+
+    private func restTimers() -> RestTimerStore {
+        let clock = RestClock(), expiry = RestExpiryQueue()
+        return RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
+                              lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                              scheduleExpiry: { expiry.schedule($0, $1) })
+    }
+
+    /// Linked exercises with these set counts, rest 180.
+    private func superset(_ fx: Fixture, _ sets: [Int]) throws -> (FreeWorkoutViewModel, [UUID]) {
+        fx.launcher.start()
+        let model = try #require(fx.launcher.presented)
+        var ids: [UUID] = []
+        for (index, count) in sets.enumerated() {
+            model.addExercise(exerciseId: "bench_press", title: "E\(index)")
+            let id = try #require(model.cards.last?.id)
+            for _ in 1..<count { model.addSet(to: id) }
+            model.setRestSeconds(180, for: id)
+            ids.append(id)
+        }
+        for id in ids.dropLast() { model.linkWithNext(id) }
+        return (model, ids)
+    }
+
+    private func rows(_ model: FreeWorkoutViewModel, _ id: UUID) -> [FreeWorkoutViewModel.SetRow] {
+        model.cards.first { $0.id == id }?.rows ?? []
+    }
+
+    private func complete(_ model: FreeWorkoutViewModel, _ id: UUID, _ index: Int) {
+        model.complete(rows(model, id)[index].ref)
+    }
+
+    private func endRest(_ model: FreeWorkoutViewModel) throws {
+        model.finishRest(token: try #require(model.activeRest?.token))
+    }
+
+    /// A new process: a new draft store and rest timer over the same files
+    /// and records.
+    private func relaunch(_ fx: Fixture, _ model: FreeWorkoutViewModel) -> FreeWorkoutViewModel {
+        let drafts = FreeWorkoutDraftStore(storage: fx.storage, scheduleFlush: { $0() })
+        return FreeWorkoutViewModel(session: model.session, context: fx.context, drafts: drafts, restTimers: restTimers())
+    }
+
+    /// A rested round with one member short: round 2 is A2 alone.
+    private func restedShortRound(_ fx: Fixture) throws -> (FreeWorkoutViewModel, [UUID]) {
+        let (model, ids) = try superset(fx, [2, 1])
+        complete(model, ids[0], 0)
+        complete(model, ids[1], 0)
+        try endRest(model)
+        complete(model, ids[0], 1)                                       // round 2 ends: A2 only
+        #expect(model.activeRest != nil)
+        try endRest(model)
+        return (model, ids)
+    }
+
+    @Test func aRestedRoundStaysRestedAfterARelaunch() throws {
+        let fx = try fixture()
+        let (model, ids) = try restedShortRound(fx)
+        let after = relaunch(fx, model)
+        #expect(after.activeRest == nil, "nothing starts on relaunch")
+        after.addSet(to: ids[1])                                         // B2 joins round 2
+        #expect(after.activeRest == nil)
+        complete(after, ids[1], 1)
+        #expect(after.activeRest == nil, "round 2 has rested")
+        // A new round still rests.
+        after.addSet(to: ids[0])
+        complete(after, ids[0], 2)
+        #expect(after.activeRest != nil)
+    }
+
+    @Test func aLostMarkFallsBackToTheLoggedSets() throws {
+        let storage = MemoryRestSnapshotStorage()
+        let fx = try fixture(storage: storage)
+        let (model, ids) = try restedShortRound(fx)
+        storage.data = nil                                               // a failed save removes the file
+        let after = relaunch(fx, model)
+        after.addSet(to: ids[1])
+        complete(after, ids[1], 1)
+        #expect(after.activeRest == nil, "an ended round never rests again")
+    }
+
+    @Test func theMarkIsOnDiskBeforeTheRestStarts() throws {
+        // No coalesced write ever runs: the process ends right after the rest starts.
+        let fx = try fixture(flushes: false)
+        let (model, ids) = try superset(fx, [2, 1])
+        complete(model, ids[0], 0)
+        complete(model, ids[1], 0)
+        try endRest(model)
+        complete(model, ids[0], 1)                                       // round 2 (A2 alone) rests
+        #expect(model.activeRest != nil)
+        let saved = try JSONDecoder().decode(FreeWorkoutDraftSnapshot.self, from: try #require(fx.storage.data))
+        #expect(saved.sessions.first?.rested?.count == 3)
+        model.addSet(to: ids[1])                                         // B2 reopens round 2; never written
+        let after = relaunch(fx, model)
+        complete(after, ids[1], 1)
+        #expect(after.activeRest == nil, "the saved mark, not the fallback, keeps round 2 rested")
+    }
+
+    @Test func removingASetNeverMovesTheMarkToAnotherRound() throws {
+        let fx = try fixture()
+        let (model, ids) = try superset(fx, [2, 2])
+        complete(model, ids[0], 0)
+        complete(model, ids[1], 0)
+        try endRest(model)
+        model.removeSet(rows(model, ids[0])[0].ref)                      // A2 moves into round 1
+        complete(model, ids[1], 1)                                       // B2 alone in round 2
+        #expect(model.activeRest != nil, "round 2 was never rested")
+    }
+
+    @Test func aNewGroupRestsAgainAndAnUngroupedExerciseRestsAsUsual() throws {
+        let fx = try fixture()
+        let (model, ids) = try superset(fx, [2, 1])
+        complete(model, ids[0], 0)
+        complete(model, ids[1], 0)
+        try endRest(model)
+        model.ungroup(ids[0])
+        model.addSet(to: ids[1])
+        complete(model, ids[1], 1)
+        #expect(model.activeRest != nil, "a plain exercise rests after its set")
+        try endRest(model)
+        model.linkWithNext(ids[0])                                       // a new group, new rounds
+        #expect(model.cards[0].superset != nil)
+        complete(model, ids[0], 1)                                       // round 2 of the new group: A2 + B2
+        #expect(model.activeRest != nil, "a regrouped round is not held back by the old group's mark")
+    }
+
+    @Test func aDropReopensTheRoundAndItsRestStaysOnceAcrossARelaunch() throws {
+        let fx = try fixture()
+        let (model, ids) = try superset(fx, [1, 1])
+        complete(model, ids[0], 0)
+        complete(model, ids[1], 0)
+        let first = try #require(model.activeRest)
+        model.addDrop(to: ids[1])                                        // held
+        #expect(model.activeRest == nil)
+        model.removeSet(rows(model, ids[1])[1].ref)                      // back to the same deadline
+        let resumed = try #require(model.activeRest)
+        #expect(resumed.countdown.deadline == first.countdown.deadline)
+        model.addDrop(to: ids[1])
+        complete(model, ids[1], 1)                                       // the drop ends the round again
+        let second = try #require(model.activeRest)
+        #expect(second.token != resumed.token)
+        model.finishRest(token: resumed.token)                           // a stale rest changes nothing
+        #expect(model.activeRest?.token == second.token)
+        try endRest(model)
+        let after = relaunch(fx, model)
+        after.addDrop(to: ids[0])
+        #expect(after.activeRest == nil)
+        complete(after, ids[0], 1)
+        #expect(after.activeRest != nil, "a drop completed later rests: the round was reopened")
+    }
+
+    @Test func anAllSkippedRoundDoesNotRestAndASkippedSetDoneLaterDoes() throws {
+        let fx = try fixture()
+        let (model, ids) = try superset(fx, [1, 1])
+        model.skip(rows(model, ids[0])[0].ref)
+        model.skip(rows(model, ids[1])[0].ref)
+        #expect(model.activeRest == nil)
+        let after = relaunch(fx, model)
+        complete(after, ids[0], 0)
+        #expect(after.activeRest != nil)
+    }
+
+    @Test func restedMarksAreKeptOnlyForTheOwnerAndLoggedSets() throws {
+        let storage = MemoryRestSnapshotStorage()
+        let owner = UUID(), session = UUID(), group = UUID(), kept = UUID(), gone = UUID()
+        let store = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        store.setRested([.init(groupId: group, resultId: kept), .init(groupId: group, resultId: gone)],
+                        for: session, ownerAccountID: owner)
+        let reread = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        reread.claim(session, ownerAccountID: owner, stepSets: [:], resultIds: [kept]) { _ in true }
+        #expect(reread.rested(for: session) == [.init(groupId: group, resultId: kept)])
+        let other = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        other.claim(session, ownerAccountID: UUID(), stepSets: [:], resultIds: [kept]) { _ in true }
+        #expect(other.rested(for: session).isEmpty)
+        other.clear(session)
+        #expect(storage.data == nil)
+    }
+
+    @Test func aVersion1FileWithoutMarksStillLoadsAndAnUnknownVersionIsLeftAlone() throws {
+        let storage = MemoryRestSnapshotStorage()
+        let session = UUID(), step = UUID()
+        let old = """
+        {"version":1,"sessions":[{"sessionId":"\(session)","rows":[{"stepId":"\(step)","setIndex":0,"rowId":"\(UUID())",\
+        "weightKg":10,"reps":8,"edited":true,"weightEdited":true,"repsEdited":true,"durationMinutes":"","durationSeconds":"",\
+        "setType":"working","stepSets":1}]}]}
+        """
+        storage.data = Data(old.utf8)
+        let store = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        store.claim(session, ownerAccountID: nil, stepSets: [step: 1]) { _ in true }
+        #expect(store.drafts(for: session).values.first?.weightKg == 10)
+        #expect(store.rested(for: session).isEmpty)
+
+        let future = Data(#"{"version":2,"sessions":[]}"#.utf8)
+        storage.data = future
+        let suspended = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        suspended.setRested([.init(groupId: UUID(), resultId: UUID())], for: session, ownerAccountID: nil)
+        #expect(storage.data == future)
+        storage.data = Data(old.utf8)
+        storage.failReads = true
+        let unread = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        storage.failReads = false
+        _ = unread
+        #expect(storage.data == Data(old.utf8), "an unreadable file is not written over")
+    }
+
+    @Test func eachMembersNewSetCarriesItsOwnValues() throws {
+        let fx = try fixture()
+        let (model, ids) = try superset(fx, [1, 1])
+        model.setWeight(10, for: rows(model, ids[0])[0].ref)
+        model.setWeight(30, for: rows(model, ids[1])[0].ref)
+        model.addSet(to: ids[0])
+        model.addSet(to: ids[1])
+        #expect(rows(model, ids[0])[1].weightKg == 10 && rows(model, ids[1])[1].weightKg == 30)
+        // Reps untouched: still the default, not copied.
+        let after = relaunch(fx, model)
+        after.addSet(to: ids[0])
+        #expect(rows(after, ids[0]).map(\.weightKg) == [10, 10, 10], "kept across a relaunch")
+    }
+}
