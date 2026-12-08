@@ -398,12 +398,43 @@ struct FreeWorkoutView: View {
 
     private func exerciseCard(_ card: FreeWorkoutViewModel.ExerciseCard) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let superset = card.superset, superset.isFirst {
+                supersetHeader(superset)
+            }
             HStack {
+                if let superset = card.superset {
+                    // Same badge as the routine editor; never "D1"-like.
+                    Text("\(superset.letter)\(superset.number)")
+                        .font(.caption.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(AppTheme.accent))
+                        .accessibilityLabel("スーパーセット \(superset.letter) の \(superset.number) 番目")
+                }
                 Text(card.title)
                     .font(.title3.weight(.bold))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Menu {
+                    if model.canLinkWithNext(card.id) {
+                        Button { model.linkWithNext(card.id) } label: {
+                            Label("次の種目とスーパーセット", systemImage: "link")
+                        }
+                    }
+                    if card.superset != nil {
+                        Button { model.ungroup(card.id) } label: {
+                            Label("グループ解除", systemImage: "link.badge.plus")
+                        }
+                    }
+                    if model.cards.count > 1 {
+                        Button { model.moveBlock(of: card.id, by: -1) } label: {
+                            Label(card.superset != nil ? "グループを上へ" : "上へ移動", systemImage: "arrow.up")
+                        }
+                        Button { model.moveBlock(of: card.id, by: 1) } label: {
+                            Label(card.superset != nil ? "グループを下へ" : "下へ移動", systemImage: "arrow.down")
+                        }
+                    }
                     Button(role: .destructive) {
                         model.removeExercise(card.id)
                     } label: {
@@ -417,7 +448,14 @@ struct FreeWorkoutView: View {
                 }
                 .accessibilityLabel("\(card.title)のメニュー")
             }
-            restMenu(card)
+            if let superset = card.superset, !superset.isLast {
+                // Inside a round there is no rest: only the last member's rest counts.
+                Label("休憩なしで次の種目へ（グループ休憩は最後の種目で設定）", systemImage: "arrow.down")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                restMenu(card)
+            }
             if let previous = card.previousText {
                 Text("前回: \(previous)")
                     .font(.caption)
@@ -470,7 +508,38 @@ struct FreeWorkoutView: View {
             }
         }
         .pulseGlass(level: .subtle, padding: 16)
+        .overlay(alignment: .leading) {
+            // The accent rail of the routine editor: the group's frame.
+            if card.superset != nil {
+                Rectangle().fill(AppTheme.accent).frame(width: 4).padding(.vertical, 6)
+            }
+        }
         .buttonStyle(.plain)
+    }
+
+    private func supersetHeader(_ superset: FreeWorkoutViewModel.SupersetBadge) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label("スーパーセット \(superset.letter)", systemImage: "link")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(AppTheme.accent)
+            Text(supersetProgressText(superset))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("freeWorkout.supersetHeader")
+    }
+
+    private func supersetProgressText(_ superset: FreeWorkoutViewModel.SupersetBadge) -> String {
+        var parts: [String] = []
+        if let round = superset.currentRound {
+            parts.append("ラウンド \(round) / \(superset.rounds)")
+        } else {
+            parts.append("全 \(superset.rounds) ラウンド完了")
+        }
+        if let next = superset.nextText { parts.append("次: \(next)") }
+        parts.append("ラウンド後の休憩 \(superset.restSeconds == 0 ? "なし" : "\(superset.restSeconds)秒")")
+        return parts.joined(separator: " ・ ")
     }
 
     /// The exercise's rest for its next sets. Not the running rest: that one
