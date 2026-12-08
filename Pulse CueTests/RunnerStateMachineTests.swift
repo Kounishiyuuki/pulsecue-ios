@@ -3280,6 +3280,67 @@ struct RunnerSupersetTests {
         #expect(Self.position(fx, vm) == "B1")
     }
 
+    @Test func theSetCountShownAndRecordedIsTheFrozenOneAfterAnEditAndARestart() throws {
+        let fx = try Self.makeFixture([(2, 30, 0, Self.bench), (2, 80, 0, Self.bench), (3, 60, nil, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        #expect(vm.currentPlannedSets == 2)
+        fx.steps[0].sets = 5                                // edited before the first set is written
+        fx.steps[1].sets = 4
+        try fx.context.save()
+        #expect(vm.currentPlannedSets == 2)
+        #expect(vm.nextStep.map(vm.plannedSets(for:)) == 2)
+        try Self.complete(vm)                              // A1
+        let resumed = Self.relaunch(fx)
+        #expect(Self.position(fx, resumed) == "B1" && resumed.currentPlannedSets == 2)
+        try Self.complete(resumed)
+        let rs = try Self.results(fx)
+        #expect(rs.allSatisfy { $0.plannedSetsAtExecution == 2 })
+        // A plain exercise still shows the routine's count, as before.
+        fx.steps[2].sets = 3
+        #expect(resumed.plannedSets(for: fx.steps[2]) == 3)
+    }
+
+    @Test func aWarmupExerciseInAGroupRunsPlainAndNothingIsLost() throws {
+        let fx = try Self.makeFixture([(1, 30, 0, Self.bench), (1, 40, 0, Self.bench), (1, 50, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        fx.steps[0].isWarmup = true                        // existing data: a warm-up at the group's edge
+        try fx.context.save()
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        #expect(vm.supersetStatus == nil)                  // A runs plain…
+        #expect(RunnerPersistence.load(scope: fx.scope)?.supersetMembers?.map(\.stepId) == [fx.steps[1].id, fx.steps[2].id])
+        try Self.complete(vm)
+        #expect(vm.phase == .rest)                         // …with its own rest
+        try Self.complete(vm)
+        #expect(Self.position(fx, vm) == "B1" && vm.supersetStatus?.memberCount == 2)
+        #expect(fx.steps[0].supersetGroupId != nil, "the run does not rewrite the routine")
+        try Self.complete(vm)
+        #expect(vm.phase == .exercise && Self.position(fx, vm) == "C1")
+    }
+
+    @Test func aStepDeletedMidWorkoutLeavesTheRestOfItsGroupSafe() throws {
+        let fx = try Self.makeFixture([(2, 30, 0, Self.bench), (2, 40, 0, Self.bench), (2, 80, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        try Self.complete(vm)                              // A1
+        fx.context.delete(fx.steps[1])                     // B deleted from the routine
+        try fx.context.save()
+        let resumed = Self.relaunch(fx)
+        var trail: [String] = []
+        while resumed.phase != .done && trail.count < 12 {
+            trail.append(resumed.phase == .rest ? "rest" : Self.position(fx, resumed))
+            try Self.complete(resumed)
+        }
+        // B's sets are gone with it; A and C keep theirs, each once.
+        #expect(trail == ["C1", "rest", "A2", "C2", "rest"])   // A1 was done before the restart
+        let rs = try Self.results(fx)
+        #expect(rs.count == 4)
+        #expect(Set(rs.map { "\($0.stepId)-\($0.setIndex)" }).count == 4)
+    }
+
     @Test func aLoneOrSplitGroupRunsPlain() throws {
         let fx = try Self.makeFixture([(2, 30, 0, Self.bench), (1, 40, nil, Self.bench), (1, 50, 0, Self.bench)])
         defer { RunnerPersistence.clear(scope: fx.scope) }
@@ -3374,6 +3435,35 @@ struct SupersetEditingTests {
         #expect(groups(copies) == ["A", "A", "B", "B"])
         #expect(Set(copies.compactMap(\.supersetGroupId)).isDisjoint(with: Set(s.compactMap(\.supersetGroupId))))
         #expect(copies[0].supersetGroupId == copies[1].supersetGroupId)
+    }
+
+    @Test func aWarmupExerciseIsNeverGroupedAndLeavesAGroupWhenMarked() {
+        let s = steps(4)
+        s[1].isWarmup = true
+        #expect(!SupersetEditing.canLinkWithNext(s[0], in: s))
+        #expect(!SupersetEditing.linkWithNext(s[1], in: s))
+        #expect(s.allSatisfy { $0.supersetGroupId == nil })
+        s[1].isWarmup = false
+        SupersetEditing.linkWithNext(s[0], in: s)
+        SupersetEditing.linkWithNext(s[1], in: s)          // S0 S1 S2
+        s[2].isWarmup = true                               // the last member becomes a warm-up
+        SupersetEditing.normalize(s)
+        #expect(groups(s) == ["A", "A", "-", "-"])
+        s[0].isWarmup = true                               // now one member is left
+        SupersetEditing.normalize(s)
+        #expect(s.allSatisfy { $0.supersetGroupId == nil } && s.count == 4)
+    }
+
+    @Test func aPlanNeverGroupsAWarmupExercise() {
+        let g = UUID(), r = UUID()
+        let items = [
+            SupersetPlan.Item(stepId: UUID(), routineId: r, order: 0, sets: 1, restSeconds: 10, groupId: g),
+            SupersetPlan.Item(stepId: UUID(), routineId: r, order: 1, sets: 1, restSeconds: 20, groupId: g, isWarmup: true),
+            SupersetPlan.Item(stepId: UUID(), routineId: r, order: 2, sets: 1, restSeconds: 30, groupId: g),
+        ]
+        let plan = SupersetPlan(routineId: r, items: items)
+        // The warm-up in the middle splits the group: all three run plain, none lost.
+        #expect(plan.slots.count == 3 && plan.slots.allSatisfy { $0.groupId == nil })
     }
 
     @Test func eachMemberKeepsItsOwnPrescription() {

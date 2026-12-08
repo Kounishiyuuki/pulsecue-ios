@@ -133,20 +133,23 @@ struct SupersetPlan: Equatable {
         let order: Int
         let sets: Int
         let restSeconds: Int
+        /// Nil for a warm-up exercise (`Step.isWarmup`): a whole warm-up
+        /// exercise is never part of a superset and runs plain.
         let groupId: UUID?
 
-        init(stepId: UUID, routineId: UUID, order: Int, sets: Int, restSeconds: Int, groupId: UUID?) {
+        init(stepId: UUID, routineId: UUID, order: Int, sets: Int, restSeconds: Int, groupId: UUID?,
+             isWarmup: Bool = false) {
             self.stepId = stepId
             self.routineId = routineId
             self.order = order
             self.sets = sets
             self.restSeconds = restSeconds
-            self.groupId = groupId
+            self.groupId = isWarmup ? nil : groupId
         }
 
         init(_ step: Step) {
             self.init(stepId: step.id, routineId: step.routineId, order: step.order, sets: step.sets,
-                      restSeconds: step.restSeconds, groupId: step.supersetGroupId)
+                      restSeconds: step.restSeconds, groupId: step.supersetGroupId, isWarmup: step.isWarmup)
         }
     }
 
@@ -348,6 +351,7 @@ enum SupersetEditing {
         let ordered = sorted(steps)
         guard let index = ordered.firstIndex(where: { $0.id == step.id }), index + 1 < ordered.count else { return false }
         let next = ordered[index + 1]
+        guard canLink(step, next) else { return false }
         let groupId = step.supersetGroupId ?? next.supersetGroupId ?? newId()
         let absorbed = [step.supersetGroupId, next.supersetGroupId].compactMap { $0 }.filter { $0 != groupId }
         for member in ordered where member.id == step.id || member.id == next.id
@@ -356,6 +360,18 @@ enum SupersetEditing {
         }
         normalize(ordered)
         return true
+    }
+
+    /// A warm-up exercise (`Step.isWarmup`) is never grouped.
+    static func canLink(_ step: Step, _ next: Step) -> Bool {
+        !step.isWarmup && !next.isWarmup
+    }
+
+    /// Whether `step` can be linked with the step after it.
+    static func canLinkWithNext(_ step: Step, in steps: [Step]) -> Bool {
+        let ordered = sorted(steps)
+        guard let index = ordered.firstIndex(where: { $0.id == step.id }), index + 1 < ordered.count else { return false }
+        return canLink(step, ordered[index + 1])
     }
 
     /// Turns every member of the group back into a plain exercise.
@@ -380,6 +396,8 @@ enum SupersetEditing {
     /// and a run of one becomes a plain exercise.
     static func normalize(_ steps: [Step], newId: () -> UUID = UUID.init) {
         let ordered = sorted(steps)
+        // A warm-up exercise leaves its group; the others stay where they are.
+        for step in ordered where step.isWarmup && step.supersetGroupId != nil { step.supersetGroupId = nil }
         for (order, step) in ordered.enumerated() where step.order != order { step.order = order }
         var used: Set<UUID> = []
         for run in blocks(ordered) {

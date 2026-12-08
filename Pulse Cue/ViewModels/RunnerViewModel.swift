@@ -1092,6 +1092,8 @@ final class RunnerViewModel: ObservableObject {
         let execution = supersetPlan?.execution(of: step.id)
         result.supersetGroupIdAtExecution = execution?.groupId
         result.supersetPositionAtExecution = execution?.position
+        // A superset member's plan is the one frozen at the start.
+        if execution != nil, let frozen = frozenSets(of: step.id) { result.plannedSetsAtExecution = frozen }
         return result
     }
 
@@ -1705,6 +1707,24 @@ extension RunnerViewModel {
         let plan = SupersetPlan(routineId: routineId, items: items)
         let hasGroup = plan.blocks.contains { if case .superset = $0 { return true } else { return false } }
         supersetPlan = hasGroup ? plan : nil
+    }
+
+    /// The planned sets of the exercise on screen: a superset member's frozen
+    /// count, else the routine's, as before.
+    var currentPlannedSets: Int {
+        guard let step = currentStep else { return 0 }
+        return plannedSets(for: step)
+    }
+
+    func plannedSets(for step: Step) -> Int {
+        frozenSets(of: step.id) ?? step.sets
+    }
+
+    /// A grouped member's sets as frozen at the start (nil for a plain step
+    /// or no superset).
+    fileprivate func frozenSets(of stepId: UUID) -> Int? {
+        guard let plan = supersetPlan, plan.execution(of: stepId) != nil else { return nil }
+        return supersetMembers.first { $0.stepId == stepId }?.sets
     }
 
     fileprivate var isInSuperset: Bool {

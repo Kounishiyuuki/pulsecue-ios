@@ -20,6 +20,8 @@ struct RunnerStatusChips: View {
     let currentStep: Step?
     let nextStep: Step?
     let currentSetIndex: Int
+    /// The current exercise's planned sets (a superset member's frozen count).
+    var plannedSets: Int? = nil
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -59,7 +61,7 @@ struct RunnerStatusChips: View {
         // currentSetIndex. Treat it as one set already done so the chip
         // counts down as the user expects.
         let setsDone = phase == .rest ? currentSetIndex + 1 : currentSetIndex
-        return "\(max(0, currentStep.sets - setsDone))"
+        return "\(max(0, (plannedSets ?? currentStep.sets) - setsDone))"
     }
 
     private var nextValue: String {

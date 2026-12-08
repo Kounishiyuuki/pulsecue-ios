@@ -150,7 +150,11 @@ struct RoutineEditorView: View {
                     onRestModeChanged: { override in
                         applyRestOverride(override, to: step)
                     },
-                    onChanged: markRoutineUpdated
+                    onChanged: markRoutineUpdated,
+                    onWarmupChanged: {
+                        // A warm-up exercise leaves its superset.
+                        SupersetEditing.normalize(steps)
+                    }
                 )
                 .listRowBackground(
                     rowBackground.overlay(alignment: .leading) {
@@ -167,7 +171,7 @@ struct RoutineEditorView: View {
                         }
                         .tint(.gray)
                     }
-                    if step.id != steps.last?.id {
+                    if SupersetEditing.canLinkWithNext(step, in: steps) {
                         Button { linkWithNext(step) } label: {
                             Label("次の種目とスーパーセット", systemImage: "link")
                         }
@@ -175,7 +179,7 @@ struct RoutineEditorView: View {
                     }
                 }
                 .contextMenu {
-                    if step.id != steps.last?.id {
+                    if SupersetEditing.canLinkWithNext(step, in: steps) {
                         Button { linkWithNext(step) } label: {
                             Label("次の種目とスーパーセット", systemImage: "link")
                         }
@@ -215,7 +219,7 @@ struct RoutineEditorView: View {
         } header: {
             PulseSectionHeader("種目と順番", icon: "dumbbell")
         } footer: {
-            Text("右上の「並び替え」で順番を変更し、左スワイプで複製・削除できます。右スワイプで次の種目とスーパーセットにできます（長押しでグループごと移動）。")
+            Text("右上の「並び替え」で順番を変更し、左スワイプで複製・削除できます。右スワイプで次の種目とスーパーセットにできます（長押しでグループごと移動）。ウォームアップ種目はスーパーセットにできません。")
         }
     }
 
@@ -418,6 +422,7 @@ private struct RoutineStepEditorCard: View {
     var superset: SupersetRole? = nil
     let onRestModeChanged: (Int?) -> Void
     let onChanged: () -> Void
+    var onWarmupChanged: () -> Void = {}
 
     private var usesIndividualRest: Bool { overrideRest != nil }
 
@@ -560,7 +565,7 @@ private struct RoutineStepEditorCard: View {
         Binding(get: { step.note }, set: { step.note = $0; onChanged() })
     }
     private var warmupBinding: Binding<Bool> {
-        Binding(get: { step.isWarmup }, set: { step.isWarmup = $0; onChanged() })
+        Binding(get: { step.isWarmup }, set: { step.isWarmup = $0; onWarmupChanged(); onChanged() })
     }
     private var individualRestBinding: Binding<Int> {
         Binding(

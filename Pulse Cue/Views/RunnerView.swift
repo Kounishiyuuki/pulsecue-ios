@@ -190,7 +190,8 @@ struct RunnerView: View {
             isRunning: runnerViewModel.isRunning,
             currentStep: runnerViewModel.currentStep,
             nextStep: runnerViewModel.nextStep,
-            currentSetIndex: runnerViewModel.currentSetIndex
+            currentSetIndex: runnerViewModel.currentSetIndex,
+            plannedSets: runnerViewModel.currentPlannedSets
         )
     }
 
@@ -272,8 +273,8 @@ struct RunnerView: View {
                     .accessibilityIdentifier("runner.dropCaption")
             } else if let step = runnerViewModel.currentStep {
                 Text(runnerViewModel.currentStepTracksReps
-                     ? "セット \(runnerViewModel.currentSetIndex + 1) / \(step.sets)   •   目標 \(step.repsTarget) 回"
-                     : "セット \(runnerViewModel.currentSetIndex + 1) / \(step.sets)")
+                     ? "セット \(runnerViewModel.currentSetIndex + 1) / \(runnerViewModel.currentPlannedSets)   •   目標 \(step.repsTarget) 回"
+                     : "セット \(runnerViewModel.currentSetIndex + 1) / \(runnerViewModel.currentPlannedSets)")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -823,7 +824,7 @@ struct RunnerView: View {
                 nextUpIdentity
                 Spacer(minLength: 8)
                 if let step = runnerViewModel.nextStep {
-                    Text("\(step.sets) セット × \(step.repsTarget) 回")
+                    Text("\(runnerViewModel.plannedSets(for: step)) セット × \(step.repsTarget) 回")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.trailing)
@@ -840,7 +841,7 @@ struct RunnerView: View {
                 Spacer()
                 if let step = runnerViewModel.nextStep {
                     VStack(alignment: .trailing, spacing: 2) {
-                        Text("\(step.sets) セット")
+                        Text("\(runnerViewModel.plannedSets(for: step)) セット")
                             .font(.subheadline.weight(.semibold))
                         Text("× \(step.repsTarget) 回")
                             .font(.caption)
