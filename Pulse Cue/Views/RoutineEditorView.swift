@@ -141,16 +141,57 @@ struct RoutineEditorView: View {
             }
 
             ForEach(steps, id: \.id) { step in
+                let superset = supersetRoles[step.id]
                 RoutineStepEditorCard(
                     step: step,
                     routineDefaultRest: routineDefaultRest,
                     overrideRest: restStore.stepOverride(for: step.id),
+                    superset: superset,
                     onRestModeChanged: { override in
                         applyRestOverride(override, to: step)
                     },
                     onChanged: markRoutineUpdated
                 )
-                .listRowBackground(rowBackground)
+                .listRowBackground(
+                    rowBackground.overlay(alignment: .leading) {
+                        // One accent rail runs down every member: the group's frame.
+                        if superset != nil {
+                            Rectangle().fill(AppTheme.accent).frame(width: 4)
+                        }
+                    }
+                )
+                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                    if let groupId = step.supersetGroupId, superset != nil {
+                        Button { ungroup(groupId) } label: {
+                            Label("グループ解除", systemImage: "link.badge.plus")
+                        }
+                        .tint(.gray)
+                    }
+                    if step.id != steps.last?.id {
+                        Button { linkWithNext(step) } label: {
+                            Label("次の種目とスーパーセット", systemImage: "link")
+                        }
+                        .tint(AppTheme.accentFilled)
+                    }
+                }
+                .contextMenu {
+                    if step.id != steps.last?.id {
+                        Button { linkWithNext(step) } label: {
+                            Label("次の種目とスーパーセット", systemImage: "link")
+                        }
+                    }
+                    if let groupId = step.supersetGroupId, superset != nil {
+                        Button { ungroup(groupId) } label: {
+                            Label("グループ解除", systemImage: "link.badge.plus")
+                        }
+                    }
+                    Button { moveBlock(of: step, by: -1) } label: {
+                        Label(superset != nil ? "グループを上へ" : "上へ移動", systemImage: "arrow.up")
+                    }
+                    Button { moveBlock(of: step, by: 1) } label: {
+                        Label(superset != nil ? "グループを下へ" : "下へ移動", systemImage: "arrow.down")
+                    }
+                }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     Button(role: .destructive) { deleteStep(step) } label: {
                         Label("削除", systemImage: "trash")
@@ -174,7 +215,7 @@ struct RoutineEditorView: View {
         } header: {
             PulseSectionHeader("種目と順番", icon: "dumbbell")
         } footer: {
-            Text("右上の「並び替え」で順番を変更し、左スワイプで複製・削除できます。")
+            Text("右上の「並び替え」で順番を変更し、左スワイプで複製・削除できます。右スワイプで次の種目とスーパーセットにできます（長押しでグループごと移動）。")
         }
     }
 
@@ -237,6 +278,34 @@ struct RoutineEditorView: View {
         markRoutineUpdated()
     }
 
+    /// Each grouped step's letter and place, for valid (consecutive) groups.
+    private var supersetRoles: [UUID: RoutineStepEditorCard.SupersetRole] {
+        let letters = SupersetEditing.groupLetters(steps)
+        var roles: [UUID: RoutineStepEditorCard.SupersetRole] = [:]
+        for run in SupersetEditing.blocks(SupersetEditing.sorted(steps)) where run.count >= 2 {
+            guard let groupId = run[0].supersetGroupId, let letter = letters[groupId] else { continue }
+            for (index, member) in run.enumerated() {
+                roles[member.id] = .init(letter: letter, number: index + 1, isFirst: index == 0, isLast: index == run.count - 1)
+            }
+        }
+        return roles
+    }
+
+    private func linkWithNext(_ step: Step) {
+        guard SupersetEditing.linkWithNext(step, in: steps) else { return }
+        markRoutineUpdated()
+    }
+
+    private func ungroup(_ groupId: UUID) {
+        SupersetEditing.ungroup(groupId, in: steps)
+        markRoutineUpdated()
+    }
+
+    private func moveBlock(of step: Step, by offset: Int) {
+        guard SupersetEditing.moveBlock(of: step, by: offset, in: steps) else { return }
+        markRoutineUpdated()
+    }
+
     private func addStep() {
         let newStep = Step(
             routineId: routine.id,
@@ -281,12 +350,16 @@ struct RoutineEditorView: View {
         var updated = steps
         updated.move(fromOffsets: source, toOffset: destination)
         for (index, step) in updated.enumerated() { step.order = index }
+        // A member dragged out of its group leaves it; never a split group.
+        SupersetEditing.normalize(updated)
         markRoutineUpdated()
     }
 
     private func reindexSteps(excluding excludedIDs: Set<UUID> = []) {
         let sorted = steps.filter { !excludedIDs.contains($0.id) }.sorted { $0.order < $1.order }
         for (index, step) in sorted.enumerated() { step.order = index }
+        // A group left with one member becomes a plain exercise.
+        SupersetEditing.normalize(sorted)
     }
 
     private func commitName() {
@@ -332,9 +405,17 @@ struct RoutineEditorView: View {
 }
 
 private struct RoutineStepEditorCard: View {
+    struct SupersetRole: Equatable {
+        let letter: String
+        let number: Int
+        let isFirst: Bool
+        let isLast: Bool
+    }
+
     @Bindable var step: Step
     let routineDefaultRest: Int
     let overrideRest: Int?
+    var superset: SupersetRole? = nil
     let onRestModeChanged: (Int?) -> Void
     let onChanged: () -> Void
 
@@ -346,6 +427,15 @@ private struct RoutineStepEditorCard: View {
                 Image(systemName: "line.3.horizontal")
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
+                if let superset {
+                    Text("\(superset.letter)\(superset.number)")
+                        .font(.caption.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(AppTheme.accent))
+                        .accessibilityLabel("スーパーセット \(superset.letter) の \(superset.number) 番目")
+                }
                 TextField("種目名", text: titleBinding)
                     .font(.headline.weight(.bold))
                 if step.isWarmup {
@@ -358,6 +448,12 @@ private struct RoutineStepEditorCard: View {
                 }
             }
 
+            if let superset, superset.isFirst {
+                Label("スーパーセット \(superset.letter)", systemImage: "link")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(AppTheme.accent)
+            }
+
             Toggle("ウォームアップ種目", isOn: warmupBinding)
                 .font(.subheadline.weight(.semibold))
                 .tint(AppTheme.accent)
@@ -367,7 +463,17 @@ private struct RoutineStepEditorCard: View {
                 VStack(spacing: 10) { prescriptionControls }
             }
 
+            if let superset, !superset.isLast {
+                // Inside a round there is no rest: only the last member's rest counts.
+                Label("休憩なしで次の種目へ（グループ休憩は最後の種目で設定）", systemImage: "arrow.down")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
             VStack(alignment: .leading, spacing: 10) {
+                if superset != nil {
+                    Text("グループ休憩（各ラウンドの後）")
+                        .font(.subheadline.weight(.semibold))
+                }
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 8) {
                         restModeButton(title: "標準 \(restText(routineDefaultRest))", selected: !usesIndividualRest, useIndividual: false)
@@ -394,6 +500,7 @@ private struct RoutineStepEditorCard: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
+            }
             }
 
             TextField("メモ（フォームや重量の目安など）", text: noteBinding, axis: .vertical)

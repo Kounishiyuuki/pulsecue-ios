@@ -2977,3 +2977,409 @@ struct RunnerDropSetTests {
         #expect(WorkingSetSelection.performedWorkingSets(all).map(\.id) == [s1.id, s2.id, s3.id])
     }
 }
+
+// MARK: - Runner supersets (#295)
+
+@MainActor
+struct RunnerSupersetTests {
+
+    private struct Fixture {
+        let viewModel: RunnerViewModel
+        let routine: Routine
+        let steps: [Step]
+        let context: ModelContext
+        let clock: TestClock
+        let scope: WorkoutDataScope
+    }
+
+    /// `spec`: (sets, rest, group index or nil, exerciseId). Steps sharing a
+    /// group index share a superset.
+    private static func makeFixture(_ spec: [(Int, Int, Int?, String?)]) throws -> Fixture {
+        let scope = WorkoutDataScope.account(UUID())
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let routine = Routine(name: "Supersets")
+        context.insert(routine)
+        let groups = (0..<4).map { _ in UUID() }
+        var steps: [Step] = []
+        for (index, entry) in spec.enumerated() {
+            let step = Step(routineId: routine.id, order: index, title: "Step \(index)", sets: entry.0, repsTarget: 10,
+                            restSeconds: entry.1, exerciseId: entry.3, supersetGroupId: entry.2.map { groups[$0] })
+            context.insert(step)
+            steps.append(step)
+        }
+        try context.save()
+        let clock = TestClock()
+        return Fixture(viewModel: runner(context: context, clock: clock, scope: scope), routine: routine, steps: steps,
+                       context: context, clock: clock, scope: scope)
+    }
+
+    private static func runner(context: ModelContext, clock: TestClock, scope: WorkoutDataScope) -> RunnerViewModel {
+        let settings = SettingsStore(defaults: UserDefaults(suiteName: "test.runner.superset.\(UUID().uuidString)")!)
+        settings.notificationsEnabled = false
+        let viewModel = RunnerViewModel(settings: settings, now: { clock.now }, lifecycle: NotificationCenter(), initiallyActive: true)
+        viewModel.configure(modelContext: context, scope: scope)
+        return viewModel
+    }
+
+    private static func relaunch(_ fx: Fixture) -> RunnerViewModel {
+        fx.viewModel.appDidEnterBackground()
+        return runner(context: fx.context, clock: fx.clock, scope: fx.scope)
+    }
+
+    private static func complete(_ vm: RunnerViewModel) throws {
+        vm.handle(action: .complete, context: try #require(vm.completeContext))
+    }
+
+    private static func skip(_ vm: RunnerViewModel) throws {
+        vm.handle(action: .skip)
+    }
+
+    private static func position(_ fx: Fixture, _ vm: RunnerViewModel) -> String {
+        guard let step = vm.currentStep, let index = fx.steps.firstIndex(where: { $0.id == step.id }) else { return "-" }
+        return "\(["A", "B", "C", "D", "E"][index])\(vm.currentSetIndex + 1)"
+    }
+
+    private static func results(_ fx: Fixture) throws -> [StepResult] {
+        try fx.context.fetch(FetchDescriptor<StepResult>())
+    }
+
+    private static let bench = "bench_press"
+
+    @Test func roundsRunAcrossMembersWithTheGroupRestOnlyAtEachRoundsEnd() throws {
+        let fx = try Self.makeFixture([(3, 30, 0, Self.bench), (2, 45, 0, Self.bench), (1, 120, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        var trail: [String] = []
+        var rests: [Int] = []
+        while vm.phase != .done {
+            if vm.phase == .rest {
+                rests.append(Int(vm.restDeadline!.timeIntervalSince(fx.clock.now)))
+                trail.append("rest")
+            } else {
+                trail.append(Self.position(fx, vm))
+            }
+            try Self.complete(vm)
+        }
+        #expect(trail == ["A1", "B1", "C1", "rest", "A2", "B2", "rest", "A3", "rest"])
+        // The group's rest (C's) after every round, even when C has no set in it.
+        #expect(rests == [120, 120, 120])
+        #expect(fx.steps.map(\.sets) == [3, 2, 1])
+        let rs = try Self.results(fx)
+        #expect(rs.count == 6 && rs.allSatisfy(\.done))
+        let group = fx.steps[0].supersetGroupId
+        #expect(rs.allSatisfy { $0.supersetGroupIdAtExecution == group })
+        let positions = Dictionary(grouping: rs, by: \.stepId).mapValues { Set($0.compactMap(\.supersetPositionAtExecution)) }
+        #expect(positions[fx.steps[0].id] == [0] && positions[fx.steps[1].id] == [1] && positions[fx.steps[2].id] == [2])
+    }
+
+    @Test func plainExercisesAroundASupersetKeepTheirOwnRestsAndStayUnstamped() throws {
+        let fx = try Self.makeFixture([(2, 60, nil, Self.bench), (1, 10, 0, Self.bench), (1, 90, 0, Self.bench), (1, 75, nil, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        var trail: [String] = []
+        while vm.phase != .done {
+            trail.append(vm.phase == .rest ? "rest\(Int(vm.restDeadline!.timeIntervalSince(fx.clock.now)))" : Self.position(fx, vm))
+            try Self.complete(vm)
+        }
+        #expect(trail == ["A1", "rest60", "A2", "rest60", "B1", "C1", "rest90", "D1", "rest75"])
+        let rs = try Self.results(fx)
+        let plain = Set([fx.steps[0].id, fx.steps[3].id])
+        #expect(rs.filter { plain.contains($0.stepId) }.allSatisfy { $0.supersetGroupIdAtExecution == nil && $0.supersetPositionAtExecution == nil })
+        #expect(rs.filter { !plain.contains($0.stepId) }.allSatisfy { $0.supersetGroupIdAtExecution == fx.steps[1].supersetGroupId })
+    }
+
+    @Test func aRoundAllSkippedHasNoRestAndAPartlyDoneRoundRests() throws {
+        let fx = try Self.makeFixture([(2, 30, 0, Self.bench), (2, 80, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        try Self.skip(vm)                                  // A1
+        #expect(Self.position(fx, vm) == "B1" && vm.phase == .exercise)
+        try Self.skip(vm)                                  // B1: nothing done this round
+        #expect(Self.position(fx, vm) == "A2" && vm.phase == .exercise && vm.restDeadline == nil)
+        try Self.complete(vm)                              // A2
+        try Self.skip(vm)                                  // B2: A2 was done
+        #expect(vm.phase == .rest)
+        let rs = try Self.results(fx)
+        #expect(rs.count == 4 && rs.filter(\.done).count == 1)
+        #expect(fx.steps.map(\.sets) == [2, 2])
+    }
+
+    @Test func aDropBelongsToItsSetsRoundAndOnlyTheRoundsEndRests() throws {
+        let fx = try Self.makeFixture([(2, 30, 0, Self.bench), (2, 80, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        vm.addDrop()
+        try Self.complete(vm)                              // A1
+        #expect(vm.drop?.number == 1)
+        try Self.complete(vm)                              // A1-D1
+        try Self.complete(vm)                              // A1-D2: B1 remains, no rest
+        #expect(vm.phase == .exercise && vm.restDeadline == nil && Self.position(fx, vm) == "B1")
+        vm.addDrop()
+        try Self.complete(vm)                              // B1
+        try Self.complete(vm)                              // B1-D1: the round's end
+        #expect(vm.phase == .rest && Int(vm.restDeadline!.timeIntervalSince(fx.clock.now)) == 80)
+        let rs = try Self.results(fx)
+        let drops = rs.filter { $0.setType == .drop }
+        #expect(drops.count == 3)
+        // A drop carries its working set's place, past the planned range.
+        for drop in drops {
+            let parent = try #require(rs.first { $0.id == drop.dropParentResultId })
+            #expect(drop.supersetGroupIdAtExecution == parent.supersetGroupIdAtExecution && drop.supersetGroupIdAtExecution != nil)
+            #expect(drop.supersetPositionAtExecution == parent.supersetPositionAtExecution)
+            #expect(drop.setIndex >= 2)
+        }
+        try Self.complete(vm)                              // end the rest
+        #expect(Self.position(fx, vm) == "A2")
+    }
+
+    @Test func aRestartMidRoundKeepsTheFrozenGroupsWhateverTheRoutineBecame() throws {
+        let fx = try Self.makeFixture([(2, 30, 0, Self.bench), (2, 80, 0, Self.bench), (1, 60, nil, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        try Self.complete(vm)                              // A1
+        // The routine is edited mid-workout: B leaves the group, A gets 5 sets.
+        let group = fx.steps[0].supersetGroupId
+        fx.steps[1].supersetGroupId = nil
+        fx.steps[0].sets = 5
+        fx.steps[1].restSeconds = 5
+        try fx.context.save()
+        #expect(vm.supersetStatus?.round == 1)
+        let resumed = Self.relaunch(fx)
+        #expect(Self.position(fx, resumed) == "B1")
+        #expect(resumed.supersetStatus?.letter == "A" && resumed.supersetStatus?.rounds == 2)
+        try Self.complete(resumed)                         // B1: the frozen rest, 80
+        #expect(resumed.phase == .rest && Int(resumed.restDeadline!.timeIntervalSince(fx.clock.now)) == 80)
+        try Self.complete(resumed)
+        #expect(Self.position(fx, resumed) == "A2")
+        try Self.complete(resumed)
+        try Self.complete(resumed)                         // B2
+        try Self.complete(resumed)                         // rest
+        #expect(Self.position(fx, resumed) == "C1", "A's frozen 2 sets, not the edited 5")
+        let rs = try Self.results(fx)
+        #expect(rs.filter { $0.stepId == fx.steps[1].id }.allSatisfy { $0.supersetGroupIdAtExecution == group && $0.supersetPositionAtExecution == 1 })
+    }
+
+    @Test func aRestartDuringADropComesBackToTheDropInItsRound() throws {
+        let fx = try Self.makeFixture([(2, 30, 0, Self.bench), (2, 80, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)                              // A1, drop open
+        #expect(vm.drop != nil)
+        let resumed = Self.relaunch(fx)
+        #expect(resumed.drop != nil && Self.position(fx, resumed) == "A1")
+        try Self.complete(resumed)                         // the drop
+        #expect(resumed.phase == .exercise && Self.position(fx, resumed) == "B1")
+        #expect(try Self.results(fx).filter { $0.setType == .drop }.count == 1)
+    }
+
+    @Test func aDropWhoseSaveFailsStaysOnScreenAndTheRoundDoesNotMove() throws {
+        let fx = try Self.makeFixture([(2, 30, 0, Self.bench), (2, 80, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try Self.complete(vm)                              // A1
+        struct Failure: Error {}
+        vm.saveContext = { _ in throw Failure() }
+        try Self.complete(vm)
+        #expect(vm.drop != nil && Self.position(fx, vm) == "A1" && vm.phase == .exercise)
+        #expect(try Self.results(fx).filter { $0.setType == .drop }.isEmpty)
+        vm.saveContext = { try $0.save() }
+        try Self.complete(vm)
+        #expect(vm.drop == nil && Self.position(fx, vm) == "B1")
+        #expect(try Self.results(fx).filter { $0.setType == .drop }.count == 1)
+    }
+
+    @Test func aStaleCompleteFromAnEarlierRoundPositionIsRefused() throws {
+        let fx = try Self.makeFixture([(2, 30, 0, Self.bench), (2, 80, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        let stale = try #require(vm.completeContext)       // A1
+        try Self.complete(vm)
+        vm.handle(action: .complete, context: stale)       // a second tap on A1
+        #expect(Self.position(fx, vm) == "B1")
+        #expect(try Self.results(fx).count == 1)
+    }
+
+    @Test func backWalksTheRoundsInRunOrder() throws {
+        let fx = try Self.makeFixture([(2, 0, 0, Self.bench), (2, 0, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        try Self.complete(vm)
+        try Self.complete(vm)                              // rest 0: straight to A2
+        #expect(Self.position(fx, vm) == "A2")
+        vm.handle(action: .back)
+        #expect(Self.position(fx, vm) == "B1")
+        vm.handle(action: .back)
+        #expect(Self.position(fx, vm) == "A1")
+    }
+
+    @Test func timedAndRepMembersMixAndATimedSetNeedsItsDuration() throws {
+        let fx = try Self.makeFixture([(1, 30, 0, "treadmill_warmup"), (1, 50, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        #expect(!vm.currentStepTracksReps)
+        #expect(vm.completeContext == nil)                 // no duration yet: nothing to complete
+        #expect(Self.position(fx, vm) == "A1")
+        vm.setCurrentDuration(DurationEntry(totalSeconds: 120))
+        try Self.complete(vm)
+        #expect(Self.position(fx, vm) == "B1" && vm.phase == .exercise)
+        try Self.complete(vm)
+        #expect(vm.phase == .rest)
+        let rs = try Self.results(fx)
+        #expect(rs.first { $0.stepId == fx.steps[0].id }?.actualDurationSeconds == 120)
+    }
+
+    @Test func aWorkoutEndsOnItsLastRoundsRestAsBefore() throws {
+        let fx = try Self.makeFixture([(1, 30, 0, Self.bench), (1, 40, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        try Self.complete(vm)
+        try Self.complete(vm)
+        #expect(vm.phase == .rest)
+        try Self.complete(vm)
+        #expect(vm.phase == .done)
+        #expect(vm.completion != nil)
+        #expect(RunnerPersistence.load(scope: fx.scope) == nil)
+    }
+
+    @Test func savedStateCarriesTheFrozenGroupsAndOlderStateStillDecodes() throws {
+        let fx = try Self.makeFixture([(1, 30, 0, Self.bench), (1, 40, 0, Self.bench), (1, 40, nil, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        fx.viewModel.start(routine: fx.routine)
+        let saved = try #require(RunnerPersistence.load(scope: fx.scope))
+        #expect(saved.supersetMembers?.map(\.stepId) == [fx.steps[0].id, fx.steps[1].id])
+        #expect(saved.supersetMembers?.map(\.restSeconds) == [30, 40])
+        // State written before supersets: no key at all.
+        let old = #"{"sessionId":"\#(UUID().uuidString)","routineId":"\#(UUID().uuidString)","phase":"exercise","stepIndex":0,"setIndex":0,"lastUpdatedAt":0}"#
+        let decoded = try JSONDecoder().decode(RunnerPersistentState.self, from: Data(old.utf8))
+        #expect(decoded.supersetMembers == nil)
+    }
+
+    @Test func aRoutineWithoutSupersetsSavesNoGroupsAndRunsAsBefore() throws {
+        let fx = try Self.makeFixture([(2, 30, nil, Self.bench), (1, 40, nil, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        #expect(RunnerPersistence.load(scope: fx.scope)?.supersetMembers == nil)
+        #expect(vm.supersetStatus == nil)
+        try Self.skip(vm)                                  // skips the rest of A, as before
+        #expect(Self.position(fx, vm) == "B1")
+    }
+
+    @Test func aLoneOrSplitGroupRunsPlain() throws {
+        let fx = try Self.makeFixture([(2, 30, 0, Self.bench), (1, 40, nil, Self.bench), (1, 50, 0, Self.bench)])
+        defer { RunnerPersistence.clear(scope: fx.scope) }
+        let vm = fx.viewModel
+        vm.start(routine: fx.routine)
+        #expect(vm.supersetStatus == nil)
+        #expect(RunnerPersistence.load(scope: fx.scope)?.supersetMembers == nil)
+        try Self.complete(vm)
+        #expect(vm.phase == .rest)
+    }
+}
+
+// MARK: - Superset editing (#295)
+
+@MainActor
+struct SupersetEditingTests {
+    private let routine = UUID()
+
+    private func steps(_ count: Int) -> [Step] {
+        (0..<count).map { Step(routineId: routine, order: $0, title: "S\($0)", sets: 3, repsTarget: 10, restSeconds: 60) }
+    }
+
+    private func groups(_ steps: [Step]) -> [String] {
+        let letters = SupersetEditing.groupLetters(steps)
+        return SupersetEditing.sorted(steps).map { $0.supersetGroupId.flatMap { letters[$0] } ?? "-" }
+    }
+
+    @Test func linkingMakesGroupsAndJoinsNeighbours() {
+        let s = steps(5)
+        #expect(SupersetEditing.linkWithNext(s[0], in: s))
+        #expect(groups(s) == ["A", "A", "-", "-", "-"])
+        SupersetEditing.linkWithNext(s[1], in: s)          // a third member
+        #expect(groups(s) == ["A", "A", "A", "-", "-"])
+        SupersetEditing.linkWithNext(s[3], in: s)          // a second group
+        #expect(groups(s) == ["A", "A", "A", "B", "B"])
+        SupersetEditing.linkWithNext(s[2], in: s)          // the two meet: one group
+        #expect(groups(s) == ["A", "A", "A", "A", "A"])
+        #expect(Set(s.compactMap(\.supersetGroupId)).count == 1)
+        #expect(!SupersetEditing.linkWithNext(s[4], in: s), "the last step has nothing after it")
+    }
+
+    @Test func ungroupingAndDeletingDownToOneLeavePlainExercises() {
+        let s = steps(4)
+        SupersetEditing.linkWithNext(s[0], in: s)
+        SupersetEditing.linkWithNext(s[2], in: s)
+        SupersetEditing.ungroup(s[0].supersetGroupId!, in: s)
+        #expect(groups(s) == ["-", "-", "A", "A"])
+        // S3 deleted: S2 is alone.
+        let remaining = Array(s.prefix(3))
+        SupersetEditing.normalize(remaining)
+        #expect(remaining[2].supersetGroupId == nil)
+        #expect(remaining.map(\.order) == [0, 1, 2])
+    }
+
+    @Test func draggingAMemberOutNeverLeavesASplitGroup() {
+        let s = steps(4)
+        SupersetEditing.linkWithNext(s[0], in: s)
+        SupersetEditing.linkWithNext(s[1], in: s)          // A = S0 S1 S2
+        // S1 dragged to the end: S0 · S2 · S3 · S1.
+        s[2].order = 1; s[3].order = 2; s[1].order = 3
+        SupersetEditing.normalize(s)
+        #expect(groups(s) == ["A", "A", "-", "-"])         // S0 S2 still a group, S1 left
+        #expect(s[1].supersetGroupId == nil)
+        // A member dragged between two members of another run is split off safely.
+        let t = steps(4)
+        SupersetEditing.linkWithNext(t[0], in: t)          // T0 T1
+        t[3].supersetGroupId = t[0].supersetGroupId        // invalid: T3 far away
+        SupersetEditing.normalize(t)
+        #expect(t[3].supersetGroupId == nil)
+        #expect(groups(t) == ["A", "A", "-", "-"])
+    }
+
+    @Test func aGroupMovesAsOneBlock() {
+        let s = steps(4)
+        SupersetEditing.linkWithNext(s[1], in: s)          // S1 S2 grouped
+        #expect(SupersetEditing.moveBlock(of: s[2], by: -1, in: s))
+        #expect(SupersetEditing.sorted(s).map(\.title) == ["S1", "S2", "S0", "S3"])
+        #expect(SupersetEditing.moveBlock(of: s[1], by: 1, in: s))
+        #expect(SupersetEditing.moveBlock(of: s[1], by: 1, in: s))
+        #expect(SupersetEditing.sorted(s).map(\.title) == ["S0", "S3", "S1", "S2"])
+        #expect(!SupersetEditing.moveBlock(of: s[2], by: 1, in: s))
+        #expect(groups(s) == ["-", "-", "A", "A"])
+    }
+
+    @Test func aCopiedRoutineGetsItsOwnGroupIds() {
+        let s = steps(4)
+        SupersetEditing.linkWithNext(s[0], in: s)
+        SupersetEditing.linkWithNext(s[2], in: s)
+        let other = UUID()
+        let copies = s.map { $0.duplicated(routineId: other, order: $0.order) }
+        SupersetEditing.remapGroups(copies)
+        #expect(groups(copies) == ["A", "A", "B", "B"])
+        #expect(Set(copies.compactMap(\.supersetGroupId)).isDisjoint(with: Set(s.compactMap(\.supersetGroupId))))
+        #expect(copies[0].supersetGroupId == copies[1].supersetGroupId)
+    }
+
+    @Test func eachMemberKeepsItsOwnPrescription() {
+        let s = steps(2)
+        s[0].sets = 5; s[1].repsTarget = 15
+        SupersetEditing.linkWithNext(s[0], in: s)
+        #expect(s.map(\.sets) == [5, 3] && s.map(\.repsTarget) == [10, 15] && s.map(\.restSeconds) == [60, 60])
+    }
+}

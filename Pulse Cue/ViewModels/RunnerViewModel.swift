@@ -109,6 +109,11 @@ final class RunnerViewModel: ObservableObject {
     private var scope: WorkoutDataScope = .guest
     private var routine: Routine?
     private var steps: [Step] = []
+    /// The supersets frozen when the workout started (#295) and the plan they
+    /// make with the steps. A nil plan — no superset — leaves the Runner
+    /// exactly as it ran before supersets.
+    private var supersetMembers: [RunnerSupersetMember] = []
+    private var supersetPlan: SupersetPlan?
     private var session: Session?
     private var timer: Timer?
     private var restNotificationGeneration = 0
@@ -270,6 +275,8 @@ final class RunnerViewModel: ObservableObject {
         self.routine = routine
         self.routineId = routine.id
         self.steps = fetchSteps(routineId: routine.id)
+        self.supersetMembers = Self.freezeSupersets(steps, routineId: routine.id)
+        rebuildSupersetPlan()
         self.currentStepIndex = 0
         self.currentSetIndex = 0
         self.currentReps = steps.first?.repsTarget ?? 0
@@ -564,6 +571,10 @@ final class RunnerViewModel: ObservableObject {
     }
 
     var nextStep: Step? {
+        if supersetPlan != nil {
+            guard let slot = nextSlot(), let index = stepIndex(of: slot.stepId) else { return nil }
+            return steps[index]
+        }
         let nextIndex = currentStepIndex + 1
         guard steps.indices.contains(nextIndex) else { return nil }
         return steps[nextIndex]
@@ -773,7 +784,7 @@ final class RunnerViewModel: ObservableObject {
             saveState()
             return
         }
-        startRest(for: step)
+        restAfterSet(step, anyDone: true)
     }
 
     private func skipCurrent() {
@@ -784,10 +795,15 @@ final class RunnerViewModel: ObservableObject {
         if phase == .rest {
             stopTimer()
             restDeadline = nil
-            advanceToNextStepSkippingSets()
+            if isInSuperset {
+                // A superset's rest ends; the next round starts.
+                advanceAfterRest()
+            } else {
+                advanceToNextStepSkippingSets()
+            }
             return
         }
-        guard currentStep != nil else {
+        guard let step = currentStep else {
             finishSession(completed: true)
             return
         }
@@ -797,6 +813,12 @@ final class RunnerViewModel: ObservableObject {
         }
         clearDrops()
         recordStepResult(done: false, actualReps: nil, weightKg: nil)
+        if isInSuperset {
+            // Only this set is skipped: it is processed, and the round goes
+            // on. The round's rest still comes when anything in it was done.
+            restAfterSet(step, anyDone: false, offerFinalSet: false)
+            return
+        }
         // A workout that ends on a skipped set has no final set to rate.
         advanceToNextStepSkippingSets(offerFinalSet: false)
     }
@@ -850,7 +872,13 @@ final class RunnerViewModel: ObservableObject {
         invalidateAttention()
         cancelRestNotification()
         var moved = false
-        if currentSetIndex > 0 {
+        if supersetPlan != nil {
+            // The set before in run order, across a superset's rounds.
+            guard let slot = previousSlot(), let index = stepIndex(of: slot.stepId) else { return }
+            currentStepIndex = index
+            currentSetIndex = slot.setIndex
+            moved = true
+        } else if currentSetIndex > 0 {
             currentSetIndex -= 1
             moved = true
         } else if currentStepIndex > 0 {
@@ -867,8 +895,12 @@ final class RunnerViewModel: ObservableObject {
     }
 
     private func startRest(for step: Step) {
+        startRest(seconds: step.restSeconds)
+    }
+
+    private func startRest(seconds: Int) {
         invalidateAttention()
-        if step.restSeconds <= 0 {
+        if seconds <= 0 {
             cancelRestNotification()
             advanceAfterRest()
             return
@@ -878,7 +910,7 @@ final class RunnerViewModel: ObservableObject {
         soundedDeadline = nil
         restIdentity = UUID()
         restStartedAt = now()
-        restDeadline = now().addingTimeInterval(TimeInterval(step.restSeconds))
+        restDeadline = now().addingTimeInterval(TimeInterval(seconds))
         startTimer()
         scheduleRestNotification()
         saveState()
@@ -892,10 +924,19 @@ final class RunnerViewModel: ObservableObject {
         advanceAfterRest()
     }
 
-    private func advanceAfterRest() {
+    private func advanceAfterRest(offerFinalSet: Bool = true) {
         clearDrops()
         guard let step = currentStep else {
             finishSession(completed: true)
+            return
+        }
+
+        if supersetPlan != nil {
+            guard let slot = nextSlot(), let index = stepIndex(of: slot.stepId) else {
+                finishSession(completed: true, offerFinalSet: offerFinalSet)
+                return
+            }
+            move(toStepIndex: index, setIndex: slot.setIndex, from: step)
             return
         }
 
@@ -921,6 +962,16 @@ final class RunnerViewModel: ObservableObject {
 
     private func advanceToNextStepSkippingSets(offerFinalSet: Bool = true) {
         clearDrops()
+        if let plan = supersetPlan, let step = currentStep {
+            // The rest of a plain exercise: the next set of another exercise.
+            let after = slotsAfterCurrent(in: plan).first { $0.stepId != step.id }
+            guard let slot = after, let index = stepIndex(of: slot.stepId) else {
+                finishSession(completed: true, offerFinalSet: offerFinalSet)
+                return
+            }
+            move(toStepIndex: index, setIndex: slot.setIndex, from: step)
+            return
+        }
         currentSetIndex = 0
         currentStepIndex += 1
         currentWeightKg = nil
@@ -1012,6 +1063,8 @@ final class RunnerViewModel: ObservableObject {
         routineId = nil
         routine = nil
         steps = []
+        supersetMembers = []
+        supersetPlan = nil
         session = nil
         lastCompletedSet = nil
         RunnerPersistence.clear(scope: scope)
@@ -1023,7 +1076,7 @@ final class RunnerViewModel: ObservableObject {
         // Snapshot rules (first-written planned sets, first-sibling exercise
         // identity, owner from the parent session) live in `StepResultWriter`,
         // shared with Free Workout.
-        return StepResultWriter.record(
+        let result = StepResultWriter.record(
             in: modelContext,
             sessionId: sessionId,
             ownerAccountID: session?.ownerAccountID,
@@ -1035,6 +1088,11 @@ final class RunnerViewModel: ObservableObject {
             actualDurationSeconds: actualDurationSeconds,
             plannedSets: .firstWritten
         )
+        // From the workout's frozen supersets, never the routine as it is now.
+        let execution = supersetPlan?.execution(of: step.id)
+        result.supersetGroupIdAtExecution = execution?.groupId
+        result.supersetPositionAtExecution = execution?.position
+        return result
     }
 
     private func restoredRepsForCurrentPosition() -> Int {
@@ -1314,6 +1372,11 @@ final class RunnerViewModel: ObservableObject {
         case let .alreadyRecorded(existing):
             result = existing
         case let .inserted(inserted):
+            // A drop runs in its working set's place in the superset.
+            if let parent = parentResult(entry.parentResultId) {
+                inserted.supersetGroupIdAtExecution = parent.supersetGroupIdAtExecution
+                inserted.supersetPositionAtExecution = parent.supersetPositionAtExecution
+            }
             do {
                 try saveContext(modelContext)
             } catch {
@@ -1363,11 +1426,7 @@ final class RunnerViewModel: ObservableObject {
             finishSession(completed: true)
             return
         }
-        if groupHasDoneSet(parentResultId) {
-            startRest(for: step)
-        } else {
-            advanceAfterRest()
-        }
+        restAfterSet(step, anyDone: groupHasDoneSet(parentResultId))
     }
 
     private func resumeRest(_ held: (deadline: Date, startedAt: Date?)) {
@@ -1478,7 +1537,8 @@ final class RunnerViewModel: ObservableObject {
             restStartedAt: phase == .rest ? restStartedAt : heldRest?.startedAt,
             currentDropParentResultId: drop?.parentResultId,
             currentDropResultId: drop?.resultId,
-            queuedDropCount: queuedDropCount > 0 ? queuedDropCount : nil
+            queuedDropCount: queuedDropCount > 0 ? queuedDropCount : nil,
+            supersetMembers: supersetMembers.isEmpty ? nil : supersetMembers
         )
         RunnerPersistence.save(state, scope: scope)
     }
@@ -1513,6 +1573,9 @@ final class RunnerViewModel: ObservableObject {
         self.sessionId = session.id
         self.routineId = routine.id
         self.steps = fetchSteps(routineId: routine.id)
+        // The supersets it started with; older state had none.
+        self.supersetMembers = state.supersetMembers ?? []
+        rebuildSupersetPlan()
         self.currentStepIndex = min(state.stepIndex, max(0, steps.count - 1))
         self.currentSetIndex = max(0, state.setIndex)
         self.currentReps = max(0, state.currentReps ?? currentStep?.repsTarget ?? 0)
@@ -1550,7 +1613,7 @@ final class RunnerViewModel: ObservableObject {
                 restIdentity = state.restIdentity ?? UUID()
                 // Older state has no start; the step's rest is the best
                 // estimate. Never later than now.
-                let seconds = TimeInterval(currentStep?.restSeconds ?? 0)
+                let seconds = TimeInterval(currentRestSeconds)
                 restStartedAt = min(now(), state.restStartedAt ?? deadline.addingTimeInterval(-seconds))
                 startTimer()
                 scheduleRestNotification()
@@ -1567,3 +1630,191 @@ final class RunnerViewModel: ObservableObject {
         }
     }
 }
+
+// MARK: - Supersets (#295)
+
+extension RunnerViewModel {
+    /// What the superset on screen is, for the Runner: its letter, the round
+    /// and how many rounds it has. Nil outside a superset.
+    struct SupersetStatus: Equatable {
+        let letter: String
+        let round: Int
+        let rounds: Int
+        let position: Int
+        let memberCount: Int
+        /// The rest after this set: 0 inside a round.
+        let restsAfter: Bool
+    }
+
+    var supersetStatus: SupersetStatus? {
+        guard let plan = supersetPlan, let step = currentStep,
+              let slot = plan.slot(step.id, setIndex: currentSetIndex),
+              let groupId = slot.groupId, let round = slot.round, let position = slot.position else { return nil }
+        var letters: [UUID: String] = [:]
+        for case let .superset(group) in plan.blocks where letters[group.id] == nil {
+            letters[group.id] = letters.count < 26 ? String(UnicodeScalar(65 + letters.count)!) : "\(letters.count + 1)"
+        }
+        guard let letter = letters[groupId],
+              let group = plan.blocks.lazy.compactMap({ block -> SupersetPlan.Group? in
+                  if case let .superset(group) = block, group.id == groupId { return group }
+                  return nil
+              }).first else { return nil }
+        return SupersetStatus(letter: letter, round: round + 1, rounds: group.rounds, position: position,
+                              memberCount: group.members.count, restsAfter: slot.endsRound)
+    }
+
+    /// The grouped steps of a routine as they are at the start: valid groups
+    /// only (`SupersetPlan`), so invalid data runs as plain exercises.
+    fileprivate static func freezeSupersets(_ steps: [Step], routineId: UUID) -> [RunnerSupersetMember] {
+        let plan = SupersetPlan(routineId: routineId, steps: steps)
+        return plan.blocks.flatMap { block -> [RunnerSupersetMember] in
+            guard case let .superset(group) = block else { return [] }
+            return group.members.map {
+                RunnerSupersetMember(stepId: $0.stepId, groupId: group.id, order: $0.order, sets: $0.sets, restSeconds: $0.restSeconds)
+            }
+        }
+    }
+
+    /// The plan from the frozen members and the steps. A frozen member keeps
+    /// its group, place, sets and rest; a step not frozen runs plain, as the
+    /// routine has it. A member no longer in the routine drops out (a group
+    /// left with one member runs plain, `SupersetPlan`).
+    fileprivate func rebuildSupersetPlan() {
+        guard !supersetMembers.isEmpty, let routineId else {
+            supersetPlan = nil
+            return
+        }
+        let frozen = Dictionary(supersetMembers.map { ($0.stepId, $0) }, uniquingKeysWith: { first, _ in first })
+        // A group stands where its first member stands now; inside it, the
+        // members keep their frozen order.
+        var anchors: [UUID: Int] = [:]
+        for (index, step) in steps.enumerated() {
+            if let member = frozen[step.id], anchors[member.groupId] == nil { anchors[member.groupId] = index }
+        }
+        let ranks = Dictionary(supersetMembers.sorted { ($0.order, $0.stepId.uuidString) < ($1.order, $1.stepId.uuidString) }
+            .enumerated().map { ($0.element.stepId, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let width = supersetMembers.count + 1
+        let items = steps.enumerated().map { index, step -> SupersetPlan.Item in
+            if let member = frozen[step.id], let anchor = anchors[member.groupId] {
+                return SupersetPlan.Item(stepId: step.id, routineId: routineId, order: anchor * width + (ranks[step.id] ?? 0),
+                                         sets: member.sets, restSeconds: member.restSeconds, groupId: member.groupId)
+            }
+            return SupersetPlan.Item(stepId: step.id, routineId: routineId, order: index * width,
+                                     sets: step.sets, restSeconds: step.restSeconds, groupId: nil)
+        }
+        let plan = SupersetPlan(routineId: routineId, items: items)
+        let hasGroup = plan.blocks.contains { if case .superset = $0 { return true } else { return false } }
+        supersetPlan = hasGroup ? plan : nil
+    }
+
+    fileprivate var isInSuperset: Bool {
+        guard let plan = supersetPlan, let step = currentStep else { return false }
+        return plan.slot(step.id, setIndex: currentSetIndex)?.groupId != nil
+    }
+
+    /// The rest after the current set, as it would start.
+    fileprivate var currentRestSeconds: Int {
+        guard let step = currentStep else { return 0 }
+        if let slot = supersetPlan?.slot(step.id, setIndex: currentSetIndex), slot.groupId != nil {
+            return slot.restAfterSeconds
+        }
+        return step.restSeconds
+    }
+
+    fileprivate func stepIndex(of stepId: UUID) -> Int? {
+        steps.firstIndex { $0.id == stepId }
+    }
+
+    /// The slots after the current position. Off the plan (the routine
+    /// changed under a restored workout), the slots of later exercises and of
+    /// later sets of this one.
+    fileprivate func slotsAfterCurrent(in plan: SupersetPlan) -> ArraySlice<SupersetPlan.Slot> {
+        guard let step = currentStep else { return [] }
+        if let index = plan.slots.firstIndex(where: { $0.stepId == step.id && $0.setIndex == currentSetIndex }) {
+            return plan.slots[(index + 1)...]
+        }
+        let current = currentStepIndex
+        let set = currentSetIndex
+        guard let first = plan.slots.firstIndex(where: { slot in
+            guard let index = stepIndex(of: slot.stepId) else { return false }
+            return index > current || (index == current && slot.setIndex > set)
+        }) else { return [] }
+        return plan.slots[first...]
+    }
+
+    fileprivate func nextSlot() -> SupersetPlan.Slot? {
+        guard let plan = supersetPlan else { return nil }
+        return slotsAfterCurrent(in: plan).first
+    }
+
+    fileprivate func previousSlot() -> SupersetPlan.Slot? {
+        guard let plan = supersetPlan, let step = currentStep else { return nil }
+        if let index = plan.slots.firstIndex(where: { $0.stepId == step.id && $0.setIndex == currentSetIndex }) {
+            return index > 0 ? plan.slots[index - 1] : nil
+        }
+        let current = currentStepIndex
+        let set = currentSetIndex
+        return plan.slots.last { slot in
+            guard let index = stepIndex(of: slot.stepId) else { return false }
+            return index < current || (index == current && slot.setIndex < set)
+        }
+    }
+
+    /// Onto a planned set in superset order. Changing exercise brings that
+    /// exercise's last recorded load back, never the other exercise's.
+    fileprivate func move(toStepIndex index: Int, setIndex: Int, from step: Step) {
+        let changesExercise = steps[index].id != step.id
+        currentStepIndex = index
+        currentSetIndex = setIndex
+        if changesExercise { currentWeightKg = lastRecordedWeight(for: steps[index]) }
+        phase = .exercise
+        currentReps = currentStep?.repsTarget ?? 0
+        currentDuration = DurationEntry()
+        saveState()
+    }
+
+    private func lastRecordedWeight(for step: Step) -> Double? {
+        guard let modelContext, let sessionId else { return nil }
+        return StepResultWriter.results(in: modelContext, sessionId: sessionId, stepId: step.id)
+            .filter { $0.done && DropParentLink.isWorking($0) && $0.weightKg != nil }
+            .max { $0.setIndex < $1.setIndex }?.weightKg
+    }
+
+    /// After a set (and its drops) is processed. In a superset there is no
+    /// rest inside a round; at the round's end its rest starts once, when
+    /// anything in the round was done, and is skipped when all of it was
+    /// skipped. A plain exercise rests as before when anything was done.
+    fileprivate func restAfterSet(_ step: Step, anyDone: Bool, offerFinalSet: Bool = true) {
+        if let plan = supersetPlan, let slot = plan.slot(step.id, setIndex: currentSetIndex), slot.groupId != nil {
+            if slot.endsRound, roundHasDoneSet(slot, in: plan) {
+                startRest(seconds: slot.restAfterSeconds)
+            } else {
+                advanceAfterRest(offerFinalSet: offerFinalSet)
+            }
+            return
+        }
+        if anyDone {
+            startRest(for: step)
+        } else {
+            advanceAfterRest(offerFinalSet: offerFinalSet)
+        }
+    }
+
+    /// Whether a working set or a drop of this round was done, by this
+    /// session's owner. A drop counts for its parent's round.
+    private func roundHasDoneSet(_ slot: SupersetPlan.Slot, in plan: SupersetPlan) -> Bool {
+        guard let modelContext, let sessionId, let groupId = slot.groupId, let round = slot.round else { return false }
+        let members = Set(plan.slots.filter { $0.groupId == groupId }.map(\.stepId))
+        let owner = session?.ownerAccountID
+        let results = members.flatMap { StepResultWriter.results(in: modelContext, sessionId: sessionId, stepId: $0) }
+            .filter { $0.ownerAccountID == owner }
+        let records = results.map(SupersetPlan.RecordedSet.init)
+        return results.contains { result in
+            guard result.done,
+                  let owning = plan.owningSlot(of: SupersetPlan.RecordedSet(result), among: records, numbering: .setIndex)
+            else { return false }
+            return owning.groupId == groupId && owning.round == round
+        }
+    }
+}
+

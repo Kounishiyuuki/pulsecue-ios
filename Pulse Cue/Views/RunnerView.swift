@@ -252,6 +252,18 @@ struct RunnerView: View {
                 }
             }
 
+            if let superset = runnerViewModel.supersetStatus {
+                // Named by its letter and round, never "D1"-like, so it does
+                // not read as a drop.
+                Label("スーパーセット \(superset.letter) ・ ラウンド \(superset.round) / \(superset.rounds)",
+                      systemImage: "link")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .monospacedDigit()
+                    .accessibilityLabel("スーパーセット \(superset.letter)、ラウンド \(superset.round) / \(superset.rounds)、\(superset.memberCount) 種目中 \(superset.position + 1) 番目\(superset.restsAfter ? "、この後休憩" : "、休憩なしで次の種目へ")")
+                    .accessibilityIdentifier("runner.supersetCaption")
+            }
+
             if let drop = runnerViewModel.drop {
                 // The planned set number stays; the drop is named after it.
                 Text("セット \(drop.setNumber)のドロップ\(drop.number)")
