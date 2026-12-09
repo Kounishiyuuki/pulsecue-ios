@@ -131,6 +131,71 @@ enum SessionHistoryPresentation {
     }
 }
 
+// MARK: - Supersets (#295)
+
+extension SessionHistoryPresentation {
+    /// An exercise's superset as it was performed: read only from its
+    /// records' `supersetGroupIdAtExecution` / `supersetPositionAtExecution`,
+    /// never from the routine as it is now. No round: Free Workout rows added
+    /// or removed during the workout leave no exact round in V19.
+    struct SupersetTag: Equatable {
+        let groupId: UUID
+        let letter: String
+        /// A1 / A2 …; nil when the records do not give one exercise one place.
+        let number: Int?
+        let isFirst: Bool
+        let isLast: Bool
+
+        var badge: String { number.map { "\(letter)\($0)" } ?? letter }
+    }
+
+    /// The superset of each exercise group, by group id. An exercise whose
+    /// records name more than one group, or one place in it, is shown
+    /// without one: nothing is guessed. Groups keep their exercises' order;
+    /// members are kept together where the first one is.
+    static func supersets(_ groups: [ExerciseResultGroup]) -> (order: [ExerciseResultGroup], tags: [UUID: SupersetTag]) {
+        var stamp: [UUID: (groupId: UUID, position: Int?)] = [:]
+        for group in groups {
+            let ids = Set(group.results.compactMap(\.supersetGroupIdAtExecution))
+            guard ids.count == 1, let groupId = ids.first else { continue }
+            let positions = Set(group.results.filter { $0.supersetGroupIdAtExecution == groupId }
+                .map(\.supersetPositionAtExecution))
+            let position = positions.count == 1 ? positions.first ?? nil : nil
+            stamp[group.id] = (groupId, position.flatMap { $0 >= 0 ? $0 : nil })
+        }
+        // Members together, at the first member's place, in their recorded order.
+        var order: [ExerciseResultGroup] = []
+        var placed = Set<UUID>()
+        for group in groups where !placed.contains(group.id) {
+            guard let groupId = stamp[group.id]?.groupId else {
+                order.append(group); placed.insert(group.id); continue
+            }
+            let members = groups.filter { stamp[$0.id]?.groupId == groupId }
+            let sorted = members.enumerated().sorted { lhs, rhs in
+                let l = stamp[lhs.element.id]?.position ?? Int.max, r = stamp[rhs.element.id]?.position ?? Int.max
+                return l != r ? l < r : lhs.offset < rhs.offset
+            }.map(\.element)
+            order += sorted
+            placed.formUnion(members.map(\.id))
+        }
+        var tags: [UUID: SupersetTag] = [:]
+        var letters: [UUID: String] = [:]
+        for group in order {
+            guard let (groupId, position) = stamp[group.id].map({ ($0.groupId, $0.position) }) else { continue }
+            if letters[groupId] == nil {
+                letters[groupId] = letters.count < 26 ? String(UnicodeScalar(65 + letters.count)!) : "\(letters.count + 1)"
+            }
+            let members = order.filter { stamp[$0.id]?.groupId == groupId }
+            let positions = members.compactMap { stamp[$0.id]?.position }
+            // Two exercises in one place: neither number is true.
+            let number = position.flatMap { p in positions.filter { $0 == p }.count == 1 ? p + 1 : nil }
+            tags[group.id] = SupersetTag(groupId: groupId, letter: letters[groupId] ?? "", number: number,
+                                         isFirst: members.first?.id == group.id, isLast: members.last?.id == group.id)
+        }
+        return (order, tags)
+    }
+}
+
 /// One completed workout, ordered as identity → exercises → performed sets.
 struct SessionDetailView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -175,10 +240,13 @@ struct SessionDetailView: View {
                             .font(.headline)
                             .accessibilityAddTraits(.isHeader)
 
+                        let layout = SessionHistoryPresentation.supersets(resultGroups)
                         VStack(spacing: 0) {
-                            ForEach(resultGroups) { group in
-                                exerciseGroup(group)
-                                if group.id != resultGroups.last?.id {
+                            ForEach(layout.order) { group in
+                                let tag = layout.tags[group.id]
+                                exerciseGroup(group, superset: tag)
+                                // One frame per superset: no line between its exercises.
+                                if group.id != layout.order.last?.id, tag == nil || tag?.isLast == true {
                                     Divider()
                                 }
                             }
@@ -268,13 +336,33 @@ struct SessionDetailView: View {
         }
     }
 
-    private func exerciseGroup(_ group: SessionHistoryPresentation.ExerciseResultGroup) -> some View {
+    private func exerciseGroup(_ group: SessionHistoryPresentation.ExerciseResultGroup,
+                               superset: SessionHistoryPresentation.SupersetTag? = nil) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(group.title)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(group.isOrphaned ? .secondary : .primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel(group.isOrphaned ? "\(group.title)（元の種目は削除されています）" : group.title)
+            if let superset, superset.isFirst {
+                Text("スーパーセット \(superset.letter)")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppTheme.accent)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if let superset {
+                    // The same badge as the workout screens.
+                    Text(superset.badge)
+                        .font(.caption.weight(.heavy).monospacedDigit())
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(AppTheme.accent))
+                        .accessibilityLabel(superset.number.map { "スーパーセット \(superset.letter) の \($0) 番目" }
+                            ?? "スーパーセット \(superset.letter)")
+                }
+                Text(group.title)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(group.isOrphaned ? .secondary : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(group.isOrphaned ? "\(group.title)（元の種目は削除されています）" : group.title)
+            }
 
             VStack(alignment: .leading, spacing: 8) {
                 let labels = SessionHistoryPresentation.setLabels(group)
@@ -301,6 +389,16 @@ struct SessionDetailView: View {
             }
         }
         .padding(.vertical, 18)
+        .padding(.leading, superset == nil ? 0 : 14)
+        .overlay(alignment: .leading) {
+            if superset != nil {
+                // The accent rail of the workout screens: the group's frame.
+                Rectangle().fill(AppTheme.accent).frame(width: 4)
+                    .padding(.top, superset?.isFirst == true ? 18 : 0)
+                    .padding(.bottom, superset?.isLast == true ? 18 : 0)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     private func resultIdentity(_ result: StepResult, label: SetTypeNumbering.Label) -> some View {

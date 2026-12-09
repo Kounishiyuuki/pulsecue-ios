@@ -8555,6 +8555,31 @@ struct FreeWorkoutSupersetRestPersistenceTests {
         #expect(after.activeRest != nil)
     }
 
+    /// End to end: what a Free Workout records is what History shows, after
+    /// the group is undone and the exercises moved.
+    @Test func historyShowsTheRecordedSupersetAfterUngroupingAndMoving() throws {
+        let fx = try fixture()
+        let (model, pair) = try superset(fx, [1, 1])
+        model.addExercise(exerciseId: "bench_press", title: "C")         // C is plain
+        let ids = pair + [try #require(model.cards.last?.id)]
+        complete(model, ids[0], 0)
+        model.addDrop(to: ids[0])
+        complete(model, ids[0], 1)
+        model.skip(rows(model, ids[1])[0].ref)
+        complete(model, ids[2], 0)
+        model.ungroup(ids[0])
+        model.moveBlock(of: ids[2], by: -2)
+        let all = (try? fx.context.fetch(FetchDescriptor<StepResult>())) ?? []
+        let groups = SessionHistoryPresentation.groupedResults(results: all.filter { $0.sessionId == model.id },
+                                                               steps: model.session.steps)
+        let laid = SessionHistoryPresentation.supersets(groups)
+        #expect(laid.tags[ids[0]]?.badge == "A1" && laid.tags[ids[1]]?.badge == "A2" && laid.tags[ids[2]] == nil)
+        let a = laid.order.firstIndex { $0.id == ids[0] }!, b = laid.order.firstIndex { $0.id == ids[1] }!
+        #expect(b == a + 1)
+        let drop = all.first { $0.setType == .drop }
+        #expect(drop?.supersetGroupIdAtExecution == laid.tags[ids[0]]?.groupId && drop?.supersetPositionAtExecution == 0)
+    }
+
     @Test func restedMarksAreKeptOnlyForTheOwnerAndLoggedSets() throws {
         let storage = MemoryRestSnapshotStorage()
         let owner = UUID(), session = UUID(), group = UUID(), kept = UUID(), gone = UUID()
