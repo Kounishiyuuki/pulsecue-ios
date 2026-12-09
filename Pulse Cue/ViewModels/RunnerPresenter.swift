@@ -1900,6 +1900,16 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         edit(ref.key, row: row) { $0.weightKg = value; $0.weightEdited = true }
     }
 
+    /// The plate calculator's "apply": the same edit as typing the weight,
+    /// but only onto a row still open (never a logged set) and still the row
+    /// the sheet was opened for. False when refused.
+    func applyPlateWeight(_ kg: Double, for ref: RowRef) -> Bool {
+        guard session.isActive, let row = current(ref), row.state == .draft,
+              let value = SetWeight.validated(kg) else { return false }
+        setWeight(value, for: ref)
+        return current(ref)?.weightKg == value
+    }
+
     func adjustReps(by delta: Int, for ref: RowRef) {
         guard let row = current(ref) else { return }
         setReps(row.reps + delta, for: ref)

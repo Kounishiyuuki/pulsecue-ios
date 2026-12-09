@@ -30,6 +30,8 @@ struct RunnerView: View {
     @State private var showEndAlert = false
     @State private var showWeightEntry = false
     @State private var weightEntryText = ""
+    /// The set the plate calculator sheet was opened for; nil = closed.
+    @State private var plateTarget: RunnerViewModel.PlateWeightTarget?
     /// Non-nil while the Form Guide sheet is shown for the current step.
     /// Resolved ONLY from the persisted `Step.exerciseId` (never from title
     /// or equipment). Presenting it is observational — no workout state,
@@ -107,6 +109,16 @@ struct RunnerView: View {
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("このセットで使う重量です。0〜\(SetWeight.number(SetWeight.maximumKg)) kg")
+        }
+        .sheet(isPresented: Binding(get: { plateTarget != nil }, set: { if !$0 { plateTarget = nil } })) {
+            if let target = plateTarget {
+                PlateCalculatorSheet(
+                    exerciseTitle: runnerViewModel.currentStep?.title,
+                    initialKg: runnerViewModel.currentWeightKg
+                ) { kg in
+                    runnerViewModel.applyPlateWeight(kg, expecting: target)
+                }
+            }
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
@@ -288,6 +300,19 @@ struct RunnerView: View {
 
             if runnerViewModel.isRunning, runnerViewModel.phase == .exercise, runnerViewModel.currentStepAcceptsWeight {
                 weightRow
+                if let target = runnerViewModel.plateWeightTarget {
+                    // Small and secondary: most sets never need it.
+                    Button {
+                        plateTarget = target
+                    } label: {
+                        Label("プレート計算", systemImage: "circle.grid.2x1")
+                            .font(.caption.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("runner.plateCalculator")
+                }
             }
         }
         .padding(.horizontal, dynamicTypeSize.isAccessibilitySize ? 16 : 22)

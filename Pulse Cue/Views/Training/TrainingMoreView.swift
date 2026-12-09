@@ -205,6 +205,8 @@ struct FreeWorkoutView: View {
     @State private var isReordering = false
     @State private var weightEntry: FreeWorkoutViewModel.RowRef?
     @State private var repsEntry: FreeWorkoutViewModel.RowRef?
+    /// The open set the plate calculator sheet was opened for; nil = closed.
+    @State private var plateEntry: (ref: FreeWorkoutViewModel.RowRef, title: String, kg: Double?)?
     /// A set whose removal also removes its drops, waiting for a yes.
     @State private var pendingRemoval: FreeWorkoutViewModel.RowRef?
     @State private var entryText = ""
@@ -270,6 +272,13 @@ struct FreeWorkoutView: View {
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("0〜\(SetWeight.number(SetWeight.maximumKg)) kg")
+        }
+        .sheet(isPresented: Binding(get: { plateEntry != nil }, set: { if !$0 { plateEntry = nil } })) {
+            if let entry = plateEntry {
+                PlateCalculatorSheet(exerciseTitle: entry.title, initialKg: entry.kg) { kg in
+                    model.applyPlateWeight(kg, for: entry.ref)
+                }
+            }
         }
         .alert("回数", isPresented: entryBinding($repsEntry)) {
             TextField("例: 10", text: $entryText).keyboardType(.numberPad)
@@ -793,6 +802,19 @@ struct FreeWorkoutView: View {
                         weightEntry = row.ref
                     }
                 )
+                if row.state == .draft {
+                    // Small and secondary: most sets never need it.
+                    Button {
+                        plateEntry = (row.ref, card.title, row.weightKg)
+                    } label: {
+                        Label("プレート計算", systemImage: "circle.grid.2x1")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("freeWorkout.plateCalculator")
+                }
             }
             if card.tracksReps {
                 stepper(
