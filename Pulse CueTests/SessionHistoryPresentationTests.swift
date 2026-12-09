@@ -325,3 +325,103 @@ struct SessionHistoryRIRTests {
         #expect(SessionHistoryPresentation.setRIRText(result("assisted_pull_up", weight: 20, rir: 3)) == "RIR 3")
     }
 }
+
+/// History shows each exercise's superset as recorded (#295): from the
+/// records' `…AtExecution` fields only, never from the routine as it is now.
+@MainActor
+struct SupersetHistoryPresentationTests {
+    private let session = UUID()
+
+    private func result(_ step: UUID, _ index: Int, group: UUID? = nil, position: Int? = nil, done: Bool = true,
+                        type: WorkoutSetType = .working, parent: UUID? = nil, reps: Int = 10, weight: Double = 50) -> StepResult {
+        StepResult(sessionId: session, stepId: step, setIndex: index, done: done, actualReps: reps, weightKg: weight,
+                   exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "E",
+                   setTypeRaw: type.storedRawValue, dropParentResultId: parent,
+                   supersetGroupIdAtExecution: group, supersetPositionAtExecution: position)
+    }
+
+    private func steps(_ ids: [UUID]) -> [Step] {
+        let routine = UUID()
+        return ids.enumerated().map { Step(id: $0.element, routineId: routine, order: $0.offset, title: "E\($0.offset)", sets: 1,
+                                           repsTarget: 10, restSeconds: 60, exerciseId: "bench_press") }
+    }
+
+    private func layout(_ results: [StepResult], _ steps: [Step]) -> (order: [UUID], tags: [UUID: SessionHistoryPresentation.SupersetTag]) {
+        let laid = SessionHistoryPresentation.supersets(SessionHistoryPresentation.groupedResults(results: results, steps: steps))
+        return (laid.order.map(\.id), laid.tags)
+    }
+
+    @Test func groupsTwoSupersetsAndPlainExercisesFromTheRecords() {
+        let a = UUID(), b = UUID(), plain = UUID(), c = UUID(), d = UUID(), g1 = UUID(), g2 = UUID()
+        let results = [
+            result(a, 0, group: g1, position: 0), result(b, 0, group: g1, position: 1),
+            result(plain, 0),
+            result(c, 0, group: g2, position: 0), result(d, 0, group: g2, position: 1),
+        ]
+        let (order, tags) = layout(results, steps([a, b, plain, c, d]))
+        #expect(order == [a, b, plain, c, d])
+        #expect(tags[a]?.badge == "A1" && tags[a]?.isFirst == true && tags[b]?.badge == "A2" && tags[b]?.isLast == true)
+        #expect(tags[plain] == nil)
+        #expect(tags[c]?.badge == "B1" && tags[d]?.badge == "B2")
+    }
+
+    @Test func theRecordedGroupWinsOverTheRoutineAsItIsNow() {
+        // Since the workout the routine ungrouped them and moved B first.
+        let a = UUID(), b = UUID(), plain = UUID(), g = UUID()
+        let results = [result(a, 0, group: g, position: 0), result(b, 0, group: g, position: 1), result(plain, 0)]
+        let now = steps([b, plain, a])                                   // live order, no group ids
+        let (order, tags) = layout(results, now)
+        #expect(order == [a, b, plain], "together, at the first member's place, in recorded order")
+        #expect(tags[a]?.badge == "A1" && tags[b]?.badge == "A2" && tags[plain] == nil)
+    }
+
+    @Test func dropsAndWarmupsStayWithTheirExerciseAndKeepTheirLabels() {
+        let a = UUID(), b = UUID(), g = UUID()
+        let warm = result(a, 0, type: .warmup)                           // not in a round: no stamp
+        let working = result(a, 1, group: g, position: 0)
+        let drop = result(a, 2, group: g, position: 0, type: .drop, parent: working.id)
+        let skipped = result(b, 0, group: g, position: 1, done: false)
+        let groups = SessionHistoryPresentation.groupedResults(results: [warm, working, drop, skipped], steps: steps([a, b]))
+        let laid = SessionHistoryPresentation.supersets(groups)
+        #expect(laid.tags[a]?.badge == "A1" && laid.tags[b]?.badge == "A2")
+        let labels = SessionHistoryPresentation.setLabels(groups[0])
+        #expect(labels[warm.id] == .warmup && labels[working.id] == .working(1))
+        #expect(labels[drop.id]?.text.hasPrefix("ドロップ") == true, "a drop keeps its own label, never a superset badge")
+    }
+
+    @Test func inconsistentRecordsShowNoGuessedPlace() {
+        let a = UUID(), b = UUID(), c = UUID(), g = UUID(), other = UUID()
+        let results = [
+            result(a, 0, group: g, position: 0), result(a, 1, group: other, position: 0),   // two groups
+            result(b, 0, group: g, position: 1), result(c, 0, group: g, position: 1),       // one place twice
+        ]
+        let (_, tags) = layout(results, steps([a, b, c]))
+        #expect(tags[a] == nil, "an exercise in two groups is shown without one")
+        #expect(tags[b]?.number == nil && tags[c]?.number == nil && tags[b]?.badge == "A")
+        let negative = [result(a, 0, group: g, position: -1)]
+        #expect(layout(negative, steps([a])).tags[a]?.number == nil)
+    }
+
+    @Test func aWorkoutWithoutSupersetsIsUnchanged() {
+        let a = UUID(), b = UUID()
+        let results = [result(a, 0), result(b, 0)]
+        let groups = SessionHistoryPresentation.groupedResults(results: results, steps: steps([a, b]))
+        let laid = SessionHistoryPresentation.supersets(groups)
+        #expect(laid.order.map(\.id) == groups.map(\.id) && laid.tags.isEmpty)
+    }
+
+    @Test func totalsCountEachSetOnce() {
+        let a = UUID(), b = UUID(), g = UUID()
+        let working = result(a, 0, group: g, position: 0, reps: 10, weight: 50)
+        let results = [working, result(a, 1, group: g, position: 0, type: .drop, parent: working.id, reps: 5, weight: 30),
+                       result(b, 0, group: g, position: 1, reps: 8, weight: 20), result(b, 1, group: g, position: 1, done: false)]
+        let plain = results.map {
+            StepResult(sessionId: session, stepId: $0.stepId, setIndex: $0.setIndex, done: $0.done, actualReps: $0.actualReps,
+                       weightKg: $0.weightKg, exerciseIdAtExecution: "bench_press", setTypeRaw: $0.setTypeRaw)
+        }
+        let grouped = WorkoutCompletionSummary.make(sessionId: session, duration: 600, results: results, steps: steps([a, b]))
+        let ungrouped = WorkoutCompletionSummary.make(sessionId: session, duration: 600, results: plain, steps: steps([a, b]))
+        #expect(grouped == ungrouped)
+        #expect(grouped.completedSetCount == ungrouped.completedSetCount && grouped.totalReps == 23)
+    }
+}
