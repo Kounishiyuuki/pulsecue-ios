@@ -948,8 +948,9 @@ struct FreeWorkoutViewModelTests {
         model.complete(key(model, card: 0, set: 1))
         #expect(model.cards[0].rows.map(\.state) == [.done, .done, .draft, .draft])
         #expect(model.cards[0].rows.map(\.number) == [1, 2, 3, 4])
-        // An untouched draft takes the set above it.
-        #expect(model.cards[0].rows[2].weightKg == 80)
+        // Added with ＋ before 80 was typed: it keeps what the row above
+        // showed then (#298) — a later edit above never changes it.
+        #expect(model.cards[0].rows[2].weightKg == nil)
         #expect(model.selected == key(model, card: 0, set: 2))
     }
 
@@ -3011,6 +3012,18 @@ struct FreeWorkoutSetTypeControlTests {
     }
 
     /// A workout with one bench card of `sets` rows.
+    /// A workout whose bench rows were there from the start (not added by
+    /// the user with ＋): their values come from the last performance by
+    /// working position.
+    private func plannedBenchWorkout(_ launcher: FreeWorkoutLauncher, sets: Int) throws -> (FreeWorkoutViewModel, UUID) {
+        launcher.start()
+        let started = try #require(launcher.presented)
+        let step = try #require(started.session.addExercise(exerciseId: "bench_press", title: "ベンチプレス", initialSets: sets))
+        launcher.workoutScreenClosed(started)
+        launcher.resume(try #require(launcher.candidates.first { $0.id == started.id }))
+        return (try #require(launcher.presented), step.id)
+    }
+
     private func benchWorkout(_ launcher: FreeWorkoutLauncher, sets: Int) throws -> (FreeWorkoutViewModel, UUID) {
         launcher.start()
         let model = try #require(launcher.presented)
@@ -3308,11 +3321,11 @@ struct FreeWorkoutSetTypeControlTests {
     @Test func workingRowsPrefillByWorkingPositionAndWarmupsGetNoWorkingValues() throws {
         let context = try makeContext()
         pastBench(context, [(80, 10), (80, 8), (77.5, 10)])
-        let (model, bench) = try benchWorkout(launcher(context), sets: 2)
+        let (model, bench) = try plannedBenchWorkout(launcher(context), sets: 6)
         let step = try #require(model.session.steps.first)
         model.session.completeSet(at: 0, of: step, reps: 15, weightKg: 20, setType: .warmup)
         model.session.completeSet(at: 1, of: step, reps: 10, weightKg: 40, setType: .warmup)
-        for _ in 0..<4 { model.addSet(to: bench) }
+        model.setReps(10, for: rows(model, bench)[5].key)                // any action rebuilds the rows
         let values = rows(model, bench).map { ($0.weightKg, $0.reps) }
         #expect(values[2] == (80, 10))
         #expect(values[3] == (80, 8))
@@ -3323,7 +3336,7 @@ struct FreeWorkoutSetTypeControlTests {
     @Test func openWarmupRowsShowNoWorkingDefaultsAndManualValuesStay() throws {
         let context = try makeContext()
         pastBench(context, [(80, 10), (80, 8), (77.5, 10)])
-        let (model, bench) = try benchWorkout(launcher(context), sets: 4)
+        let (model, bench) = try plannedBenchWorkout(launcher(context), sets: 4)
         // Working-only: the old physical rule.
         #expect(rows(model, bench).map(\.weightKg) == [80, 80, 77.5, 77.5])
         // Untouched → warm-up: working defaults removed.
@@ -3360,7 +3373,7 @@ struct FreeWorkoutSetTypeControlTests {
     @Test func doneSetsNeverChangeWhenRowsAboveChangeKind() throws {
         let context = try makeContext()
         pastBench(context, [(80, 10), (60, 8)])
-        let (model, bench) = try benchWorkout(launcher(context), sets: 2)
+        let (model, bench) = try plannedBenchWorkout(launcher(context), sets: 2)
         model.complete(rows(model, bench)[1].key)
         model.setRepsInReserve(3, for: rows(model, bench)[1].key)
         let done = try #require(results(context).first { $0.sessionId == model.id })
@@ -7892,5 +7905,710 @@ struct SupersetPlanTests {
         #expect(plan.slots.count == 4)
         #expect(plan.slots.map(\.restAfterSeconds) == [0, 70, 0, 70])
         #expect(steps[0].duplicated().supersetGroupId == g)
+    }
+}
+
+// MARK: - Free Workout supersets (#295)
+
+@MainActor
+struct FreeWorkoutSupersetTests {
+    private struct Fixture {
+        let context: ModelContext
+        let launcher: FreeWorkoutLauncher
+        let drafts: FreeWorkoutDraftStore
+        let store: RestTimerStore
+    }
+
+    private func fixture() throws -> Fixture {
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let clock = RestClock(), expiry = RestExpiryQueue()
+        let store = RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
+                                   lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                                   scheduleExpiry: { expiry.schedule($0, $1) })
+        let drafts = FreeWorkoutDraftStore()
+        let launcher = FreeWorkoutLauncher(drafts: drafts, restTimers: store)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        return Fixture(context: context, launcher: launcher, drafts: drafts, store: store)
+    }
+
+    /// Exercises with (sets, rest); all bench-like rep exercises.
+    private func workout(_ fx: Fixture, _ spec: [(Int, Int)]) throws -> (FreeWorkoutViewModel, [UUID]) {
+        fx.launcher.start()
+        let model = try #require(fx.launcher.presented)
+        var ids: [UUID] = []
+        for (index, entry) in spec.enumerated() {
+            model.addExercise(exerciseId: "bench_press", title: "E\(index)")
+            let id = try #require(model.cards.last?.id)
+            for _ in 1..<entry.0 { model.addSet(to: id) }
+            model.setRestSeconds(entry.1, for: id)
+            ids.append(id)
+        }
+        return (model, ids)
+    }
+
+    private func rows(_ model: FreeWorkoutViewModel, _ id: UUID) -> [FreeWorkoutViewModel.SetRow] {
+        model.cards.first { $0.id == id }?.rows ?? []
+    }
+
+    private func ref(_ model: FreeWorkoutViewModel, _ id: UUID, _ index: Int) -> FreeWorkoutViewModel.RowRef {
+        rows(model, id)[index].ref
+    }
+
+    private func results(_ fx: Fixture) -> [StepResult] {
+        (try? fx.context.fetch(FetchDescriptor<StepResult>())) ?? []
+    }
+
+    private func restSeconds(_ model: FreeWorkoutViewModel) -> Int? {
+        model.activeRest.map { Int($0.countdown.initialDuration) }
+    }
+
+    @Test func groupingShowsTheEditorsLabelsAndARoundRestsOnceWhenProcessed() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(3, 30), (2, 90)])
+        #expect(model.canLinkWithNext(ids[0]) && !model.canLinkWithNext(ids[1]))
+        model.linkWithNext(ids[0])
+        let a = try #require(model.cards[0].superset), b = try #require(model.cards[1].superset)
+        #expect(a.letter == "A" && a.number == 1 && a.isFirst && b.number == 2 && b.isLast)
+        #expect(a.rounds == 3 && a.restSeconds == 90 && a.currentRound == 1)
+        model.complete(ref(model, ids[0], 0))                    // A1: no rest mid-round
+        #expect(model.activeRest == nil)
+        #expect(model.selected == rows(model, ids[1])[0].key, "B1 is suggested next")
+        model.complete(ref(model, ids[1], 0))                    // B1: the round ends
+        #expect(restSeconds(model) == 90)
+        #expect(model.cards[0].superset?.currentRound == 2)
+        model.finishRest(token: try #require(model.activeRest?.token))
+        // Round 3 holds A3 alone: it ends the round and the group.
+        model.complete(ref(model, ids[0], 1))
+        model.complete(ref(model, ids[1], 1))
+        #expect(restSeconds(model) == 90)
+        model.finishRest(token: try #require(model.activeRest?.token))
+        model.complete(ref(model, ids[0], 2))
+        #expect(restSeconds(model) == 90)
+        #expect(model.cards[0].superset?.currentRound == nil)
+    }
+
+    @Test func anyOrderKeepsEachSetInItsOwnRoundAndRestsOnlyWhenARoundEnds() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(2, 30), (2, 60)])
+        model.linkWithNext(ids[0])
+        model.complete(ref(model, ids[1], 0))                    // B1 before A1
+        #expect(model.activeRest == nil)
+        model.complete(ref(model, ids[0], 1))                    // A2 before A1: round 2, still open
+        #expect(model.activeRest == nil)
+        model.complete(ref(model, ids[0], 0))                    // A1 ends round 1
+        #expect(restSeconds(model) == 60)
+        model.finishRest(token: try #require(model.activeRest?.token))
+        model.complete(ref(model, ids[1], 1))                    // B2 ends round 2
+        #expect(restSeconds(model) == 60)
+        let group = model.cards[0].superset.map { _ in fx.context }
+        #expect(group != nil)
+        let rs = results(fx)
+        #expect(rs.count == 4 && rs.allSatisfy { $0.supersetGroupIdAtExecution != nil })
+        #expect(rs.filter { $0.stepId == ids[0] }.allSatisfy { $0.supersetPositionAtExecution == 0 })
+        #expect(rs.filter { $0.stepId == ids[1] }.allSatisfy { $0.supersetPositionAtExecution == 1 })
+    }
+
+    @Test func anAllSkippedRoundHasNoRestAndAPartlyDoneOneRests() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(2, 30), (2, 60)])
+        model.linkWithNext(ids[0])
+        model.skip(ref(model, ids[0], 0))
+        model.skip(ref(model, ids[1], 0))
+        #expect(model.activeRest == nil)
+        model.complete(ref(model, ids[0], 1))
+        model.skip(ref(model, ids[1], 1))
+        #expect(restSeconds(model) == 60)
+        // A skipped set is processed, never counted as done.
+        #expect(results(fx).filter(\.done).count == 1)
+    }
+
+    @Test func aRoundRestsOnceEvenWhenASetIsAddedToItLater() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(1, 30), (1, 60)])
+        model.linkWithNext(ids[0])
+        model.complete(ref(model, ids[0], 0))
+        model.complete(ref(model, ids[1], 0))
+        #expect(restSeconds(model) == 60)
+        model.finishRest(token: try #require(model.activeRest?.token))
+        // Adding a set alone never starts a rest.
+        model.addSet(to: ids[0])
+        #expect(model.activeRest == nil)
+        // A2 opens round 2 (A only): its completion rests for round 2, once.
+        model.complete(ref(model, ids[0], 1))
+        #expect(restSeconds(model) == 60)
+        model.finishRest(token: try #require(model.activeRest?.token))
+        // Re-recording a done set never rests again.
+        model.setWeight(50, for: ref(model, ids[0], 1))
+        #expect(model.activeRest == nil)
+    }
+
+    @Test func dropsBelongToTheirSetsRoundAndTheRoundsLastDropEndsIt() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(1, 30), (1, 60)])
+        model.linkWithNext(ids[0])
+        model.complete(ref(model, ids[1], 0))                    // B1 first
+        model.addDrop(to: ids[0])
+        model.addDrop(to: ids[0])
+        model.complete(ref(model, ids[0], 0))                    // A1: its drops are open
+        #expect(model.activeRest == nil)
+        model.complete(ref(model, ids[0], 1))                    // A1-D1
+        #expect(model.activeRest == nil)
+        model.complete(ref(model, ids[0], 2))                    // A1-D2 ends round 1
+        #expect(restSeconds(model) == 60)
+        #expect(rows(model, ids[0]).map(\.label.shortText) == ["1", "D1", "D2"])
+        let rs = results(fx)
+        let a1 = try #require(rs.first { $0.stepId == ids[0] && $0.setType == .working })
+        for drop in rs.filter({ $0.setType == .drop }) {
+            #expect(drop.dropParentResultId == a1.id)
+            #expect(drop.supersetGroupIdAtExecution == a1.supersetGroupIdAtExecution && drop.supersetPositionAtExecution == 0)
+        }
+    }
+
+    @Test func aDropAddedDuringTheRoundsRestHoldsItAndRemovingItBringsItBack() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(1, 30), (1, 60)])
+        model.linkWithNext(ids[0])
+        model.complete(ref(model, ids[0], 0))
+        model.complete(ref(model, ids[1], 0))
+        let deadline = try #require(model.activeRest?.countdown.deadline)
+        model.addDrop(to: ids[1])                                // B1's drop: the round is open again
+        #expect(model.activeRest == nil)
+        model.removeSet(ref(model, ids[1], 1))
+        #expect(model.activeRest?.countdown.deadline == deadline, "the held rest is back, its deadline unchanged")
+        // A new drop, now completed, ends the round again: one rest.
+        model.finishRest(token: try #require(model.activeRest?.token))
+        model.addDrop(to: ids[1])
+        model.complete(ref(model, ids[1], 1))
+        #expect(restSeconds(model) == 60)
+    }
+
+    @Test func warmupRowsAreOutsideTheRoundsAndAWarmupExerciseIsNeverGrouped() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(2, 30), (1, 60)])
+        model.linkWithNext(ids[0])
+        let first = rows(model, ids[0])[0]
+        model.setSetType(.warmup, for: first.identity, at: first.key)  // A: W · 1
+        #expect(model.cards[0].superset?.rounds == 1)
+        model.complete(ref(model, ids[0], 0))                    // the warm-up: not a round
+        #expect(model.supersetRound(of: rows(model, ids[0])[0].key) == nil)
+        model.complete(ref(model, ids[0], 1))                    // A's first working set
+        #expect(model.supersetRound(of: rows(model, ids[0])[1].key)?.round == 0)
+        model.complete(ref(model, ids[1], 0))
+        #expect(restSeconds(model) == 60)
+        let warm = try #require(results(fx).first { $0.setType == .warmup })
+        #expect(warm.supersetGroupIdAtExecution == nil, "a warm-up row runs outside the superset")
+        // A whole warm-up exercise (Step.isWarmup) cannot be grouped.
+        let steps = (try? fx.context.fetch(FetchDescriptor<Step>())) ?? []
+        let other = try #require(steps.first { $0.id == ids[1] })
+        model.ungroup(ids[0])
+        other.isWarmup = true
+        #expect(!model.canLinkWithNext(ids[0]))
+        model.linkWithNext(ids[0])
+        #expect(model.cards.allSatisfy { $0.superset == nil })
+    }
+
+    @Test func regroupingNeverRewritesWhatWasRecorded() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(2, 30), (2, 60), (1, 45)])
+        model.linkWithNext(ids[0])
+        model.complete(ref(model, ids[0], 0))
+        let group = try #require(results(fx).first?.supersetGroupIdAtExecution)
+        model.ungroup(ids[0])
+        #expect(model.cards.allSatisfy { $0.superset == nil })
+        model.setWeight(70, for: ref(model, ids[0], 0))          // re-record the done set
+        model.complete(ref(model, ids[0], 1))                    // a plain set now
+        let a = results(fx).filter { $0.stepId == ids[0] }.sorted { $0.setIndex < $1.setIndex }
+        #expect(a[0].supersetGroupIdAtExecution == group && a[0].supersetPositionAtExecution == 0)
+        #expect(a[1].supersetGroupIdAtExecution == nil)
+        // Linking the other way joins a new group; the old record stays.
+        model.linkWithNext(ids[1])
+        #expect(model.cards[1].superset?.letter == "A" && model.cards[0].superset == nil)
+        #expect(results(fx).first { $0.id == a[0].id }?.supersetGroupIdAtExecution == group)
+    }
+
+    @Test func movingAndRemovingNeverLeavesASplitOrLoneGroup() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(1, 30), (1, 60), (1, 45)])
+        model.linkWithNext(ids[0])                               // A = E0 E1
+        model.moveBlock(of: ids[1], by: 1)                       // the group moves below E2
+        #expect(model.cards.map(\.id) == [ids[2], ids[0], ids[1]])
+        #expect(model.cards[1].superset?.number == 1 && model.cards[2].superset?.number == 2)
+        model.moveExercises(fromOffsets: [2], toOffset: 0)       // a member dragged out
+        #expect(model.cards.allSatisfy { $0.superset == nil })
+        model.linkWithNext(ids[1])                               // E1 E2
+        model.removeExercise(ids[2])                             // E1 left alone
+        #expect(model.cards.allSatisfy { $0.superset == nil })
+        #expect(model.cards.count == 2)
+    }
+
+    @Test func plainExercisesKeepTheirOwnRestsBesideASuperset() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(1, 180), (1, 60), (1, 90)])
+        model.linkWithNext(ids[1])                               // E1 E2 grouped
+        model.complete(ref(model, ids[0], 0))
+        #expect(restSeconds(model) == 180)
+        #expect(results(fx).first?.supersetGroupIdAtExecution == nil)
+    }
+
+    @Test func revokedOrFinishedWorkoutsTakeNoGroupingChanges() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(1, 30), (1, 60)])
+        model.finish()
+        model.linkWithNext(ids[0])
+        let steps = (try? fx.context.fetch(FetchDescriptor<Step>())) ?? []
+        #expect(steps.allSatisfy { $0.supersetGroupId == nil })
+    }
+
+    @Test func draftsOfAGroupedWorkoutComeBackOnTheirRowsAfterAReopen() throws {
+        let fx = try fixture()
+        let (model, ids) = try workout(fx, [(2, 30), (2, 60)])
+        model.linkWithNext(ids[0])
+        model.setWeight(42.5, for: ref(model, ids[1], 1))
+        model.complete(ref(model, ids[0], 0))
+        let reopened = FreeWorkoutViewModel(session: model.session, context: fx.context, drafts: fx.drafts, restTimers: fx.store)
+        #expect(rows(reopened, ids[1])[1].weightKg == 42.5)
+        #expect(reopened.cards[0].superset?.letter == "A")
+        #expect(reopened.activeRest == nil, "reopening starts no rest")
+    }
+}
+
+// MARK: - Free Workout new-set values (device feedback)
+
+@MainActor
+struct FreeWorkoutNewSetValueTests {
+    private func fixture() throws -> (FreeWorkoutLauncher, ModelContext, FreeWorkoutDraftStore) {
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let clock = RestClock(), expiry = RestExpiryQueue()
+        let store = RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
+                                   lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                                   scheduleExpiry: { expiry.schedule($0, $1) })
+        let drafts = FreeWorkoutDraftStore()
+        let launcher = FreeWorkoutLauncher(drafts: drafts, restTimers: store)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        return (launcher, context, drafts)
+    }
+
+    private func rows(_ model: FreeWorkoutViewModel, _ id: UUID) -> [FreeWorkoutViewModel.SetRow] {
+        model.cards.first { $0.id == id }?.rows ?? []
+    }
+
+    /// A finished bench workout at 7.5 kg × 10: the last performance.
+    private func seedPrevious(_ launcher: FreeWorkoutLauncher) throws {
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        model.setWeight(7.5, for: rows(model, id)[0].ref)
+        model.complete(rows(model, id)[0].ref)
+        model.finish()
+        launcher.presented = nil
+    }
+
+    @Test func aNewWorkingSetStartsFromTheLastWorkingSetOnScreenNotTheLastWorkout() throws {
+        let (launcher, _, _) = try fixture()
+        try seedPrevious(launcher)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        #expect(rows(model, id)[0].weightKg == 7.5)              // the last performance
+        model.setWeight(10, for: rows(model, id)[0].ref)         // open, not logged
+        model.addSet(to: id)
+        #expect(rows(model, id)[1].weightKg == 10)
+        model.addSet(to: id)
+        #expect(rows(model, id)[2].weightKg == 10)
+        model.setWeight(12.5, for: rows(model, id)[2].ref)
+        model.addSet(to: id)
+        #expect(rows(model, id)[3].weightKg == 12.5)
+        // Rows already there keep their values.
+        #expect(rows(model, id).map(\.weightKg) == [10, 10, 12.5, 12.5])
+        model.setWeight(20, for: rows(model, id)[0].ref)
+        #expect(rows(model, id)[1].weightKg == 10, "a later edit above never changes an added row")
+    }
+
+    @Test func repsAndZeroKgCarryAndRIRAndStateDoNot() throws {
+        let (launcher, _, _) = try fixture()
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        let id = try #require(model.cards.first?.id)
+        model.setWeight(0, for: rows(model, id)[0].ref)
+        model.setReps(6, for: rows(model, id)[0].ref)
+        model.complete(rows(model, id)[0].ref)
+        model.setRepsInReserve(2, for: rows(model, id)[0].ref)
+        model.addSet(to: id)
+        let added = rows(model, id)[1]
+        #expect(added.weightKg == 0 && added.reps == 6)
+        #expect(added.state == .draft && added.repsInReserve == nil)
+    }
+
+    @Test func warmupsDropsSkipsAndOtherExercisesNeverSeedAWorkingSet() throws {
+        let (launcher, _, _) = try fixture()
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        model.addExercise(exerciseId: "pec_deck_fly", title: "ペックフライ")
+        let a = try #require(model.cards.first?.id), b = try #require(model.cards.last?.id)
+        model.setWeight(60, for: rows(model, a)[0].ref)
+        model.addDrop(to: a)
+        model.setWeight(40, for: rows(model, a)[1].ref)          // the drop
+        model.addSet(to: a)
+        #expect(rows(model, a)[2].weightKg == 60, "from the working set, not its drop")
+        let warm = rows(model, b)[0]
+        model.setSetType(.warmup, for: warm.identity, at: warm.key)
+        model.setWeight(5, for: rows(model, b)[0].ref)
+        model.addSet(to: b)
+        #expect(rows(model, b)[1].weightKg != 5, "never from a warm-up")
+        #expect(rows(model, b)[1].weightKg != 60, "never from another exercise")
+        // A drop added now still starts from the set above it.
+        model.setWeight(55, for: rows(model, a)[2].ref)
+        model.addDrop(to: a)
+        #expect(rows(model, a)[3].weightKg == 55)
+    }
+
+    @Test func anAddedSetsValueSurvivesAReopen() throws {
+        let (launcher, context, drafts) = try fixture()
+        try seedPrevious(launcher)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        model.setWeight(10, for: rows(model, id)[0].ref)
+        model.addSet(to: id)
+        let reopened = FreeWorkoutViewModel(session: model.session, context: context, drafts: drafts)
+        #expect(rows(reopened, id).map(\.weightKg) == [10, 10])
+    }
+
+    /// A finished chest press: 15 kg × 10, then 7.5 kg × 12.
+    private func seedFifteenThenSevenAndAHalf(_ launcher: FreeWorkoutLauncher) throws {
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        model.setWeight(15, for: rows(model, id)[0].ref)
+        model.setReps(10, for: rows(model, id)[0].ref)
+        model.complete(rows(model, id)[0].ref)
+        model.addSet(to: id)
+        model.setWeight(7.5, for: rows(model, id)[1].ref)
+        model.setReps(12, for: rows(model, id)[1].ref)
+        model.complete(rows(model, id)[1].ref)
+        model.finish()
+        launcher.presented = nil
+    }
+
+    /// Device QA: an untouched, open 15 kg row gave an added set 7.5 kg (the
+    /// last workout's second set).
+    @Test func anAddedSetTakesTheUntouchedOpenRowAboveNotTheLastWorkoutsNextSet() throws {
+        let (launcher, context, drafts) = try fixture()
+        try seedFifteenThenSevenAndAHalf(launcher)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        #expect(rows(model, id)[0].weightKg == 15 && rows(model, id)[0].reps == 10)   // first row: the last performance
+        model.addSet(to: id)
+        #expect(rows(model, id)[1].weightKg == 15 && rows(model, id)[1].reps == 10)
+        model.addSet(to: id)
+        #expect(rows(model, id)[2].weightKg == 15)
+        model.setWeight(20, for: rows(model, id)[2].ref)
+        model.addSet(to: id)
+        #expect(rows(model, id)[3].weightKg == 20)
+        model.addSet(to: id)
+        #expect(rows(model, id).map(\.weightKg) == [15, 15, 20, 20, 20])
+        #expect(rows(model, id).allSatisfy { $0.state == .draft })
+        // Reopened: the carried values stay.
+        let reopened = FreeWorkoutViewModel(session: model.session, context: context, drafts: drafts)
+        #expect(rows(reopened, id).map(\.weightKg) == [15, 15, 20, 20, 20])
+        reopened.addSet(to: id)
+        #expect(rows(reopened, id)[5].weightKg == 20)
+    }
+
+    @Test func aCarriedRowTurnedWarmupDropsItsWorkingValuesAndGetsThemBack() throws {
+        let (launcher, _, _) = try fixture()
+        try seedFifteenThenSevenAndAHalf(launcher)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        model.addSet(to: id)
+        let added = rows(model, id)[1]
+        model.setSetType(.warmup, for: added.identity, at: added.key)
+        #expect(rows(model, id)[1].weightKg == nil && rows(model, id)[1].reps == FreeWorkoutSession.defaultRepsTarget)
+        let warm = rows(model, id)[1]
+        model.setSetType(.working, for: warm.identity, at: warm.key)
+        #expect(rows(model, id)[1].weightKg == 15)
+    }
+
+    @Test func carriedValuesSurviveARelaunch() throws {
+        let storage = MemoryRestSnapshotStorage()
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let drafts = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        let launcher = FreeWorkoutLauncher(drafts: drafts)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        try seedFifteenThenSevenAndAHalf(launcher)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        model.addSet(to: id)
+        model.addSet(to: id)
+        let relaunched = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        let after = FreeWorkoutViewModel(session: model.session, context: context, drafts: relaunched)
+        #expect(rows(after, id).map(\.weightKg) == [15, 15, 15])
+    }
+
+    @Test func aTimedExerciseCarriesItsDuration() throws {
+        let (launcher, _, _) = try fixture()
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "treadmill_warmup", title: "トレッドミル")
+        let id = try #require(model.cards.first?.id)
+        model.setDuration(DurationEntry(totalSeconds: 300), for: rows(model, id)[0].ref)
+        model.addSet(to: id)
+        #expect(rows(model, id)[1].duration.totalSeconds == 300)
+    }
+}
+
+/// A superset round rests once, across a relaunch too (#295): its mark is
+/// kept with the drafts and follows the round's logged sets.
+@MainActor
+struct FreeWorkoutSupersetRestPersistenceTests {
+    private struct Fixture {
+        let context: ModelContext
+        let launcher: FreeWorkoutLauncher
+        let storage: MemoryRestSnapshotStorage
+        let store: RestTimerStore
+    }
+
+    private func fixture(storage: MemoryRestSnapshotStorage = MemoryRestSnapshotStorage(),
+                         flushes: Bool = true) throws -> Fixture {
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let store = restTimers()
+        let drafts = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { work in if flushes { work() } })
+        let launcher = FreeWorkoutLauncher(drafts: drafts, restTimers: store)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        return Fixture(context: context, launcher: launcher, storage: storage, store: store)
+    }
+
+    private func restTimers() -> RestTimerStore {
+        let clock = RestClock(), expiry = RestExpiryQueue()
+        return RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
+                              lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                              scheduleExpiry: { expiry.schedule($0, $1) })
+    }
+
+    /// Linked exercises with these set counts, rest 180.
+    private func superset(_ fx: Fixture, _ sets: [Int]) throws -> (FreeWorkoutViewModel, [UUID]) {
+        fx.launcher.start()
+        let model = try #require(fx.launcher.presented)
+        var ids: [UUID] = []
+        for (index, count) in sets.enumerated() {
+            model.addExercise(exerciseId: "bench_press", title: "E\(index)")
+            let id = try #require(model.cards.last?.id)
+            for _ in 1..<count { model.addSet(to: id) }
+            model.setRestSeconds(180, for: id)
+            ids.append(id)
+        }
+        for id in ids.dropLast() { model.linkWithNext(id) }
+        return (model, ids)
+    }
+
+    private func rows(_ model: FreeWorkoutViewModel, _ id: UUID) -> [FreeWorkoutViewModel.SetRow] {
+        model.cards.first { $0.id == id }?.rows ?? []
+    }
+
+    private func complete(_ model: FreeWorkoutViewModel, _ id: UUID, _ index: Int) {
+        model.complete(rows(model, id)[index].ref)
+    }
+
+    private func endRest(_ model: FreeWorkoutViewModel) throws {
+        model.finishRest(token: try #require(model.activeRest?.token))
+    }
+
+    /// A new process: a new draft store and rest timer over the same files
+    /// and records.
+    private func relaunch(_ fx: Fixture, _ model: FreeWorkoutViewModel) -> FreeWorkoutViewModel {
+        let drafts = FreeWorkoutDraftStore(storage: fx.storage, scheduleFlush: { $0() })
+        return FreeWorkoutViewModel(session: model.session, context: fx.context, drafts: drafts, restTimers: restTimers())
+    }
+
+    /// A rested round with one member short: round 2 is A2 alone.
+    private func restedShortRound(_ fx: Fixture) throws -> (FreeWorkoutViewModel, [UUID]) {
+        let (model, ids) = try superset(fx, [2, 1])
+        complete(model, ids[0], 0)
+        complete(model, ids[1], 0)
+        try endRest(model)
+        complete(model, ids[0], 1)                                       // round 2 ends: A2 only
+        #expect(model.activeRest != nil)
+        try endRest(model)
+        return (model, ids)
+    }
+
+    @Test func aRestedRoundStaysRestedAfterARelaunch() throws {
+        let fx = try fixture()
+        let (model, ids) = try restedShortRound(fx)
+        let after = relaunch(fx, model)
+        #expect(after.activeRest == nil, "nothing starts on relaunch")
+        after.addSet(to: ids[1])                                         // B2 joins round 2
+        #expect(after.activeRest == nil)
+        complete(after, ids[1], 1)
+        #expect(after.activeRest == nil, "round 2 has rested")
+        // A new round still rests.
+        after.addSet(to: ids[0])
+        complete(after, ids[0], 2)
+        #expect(after.activeRest != nil)
+    }
+
+    @Test func aLostMarkFallsBackToTheLoggedSets() throws {
+        let storage = MemoryRestSnapshotStorage()
+        let fx = try fixture(storage: storage)
+        let (model, ids) = try restedShortRound(fx)
+        storage.data = nil                                               // a failed save removes the file
+        let after = relaunch(fx, model)
+        after.addSet(to: ids[1])
+        complete(after, ids[1], 1)
+        #expect(after.activeRest == nil, "an ended round never rests again")
+    }
+
+    @Test func theMarkIsOnDiskBeforeTheRestStarts() throws {
+        // No coalesced write ever runs: the process ends right after the rest starts.
+        let fx = try fixture(flushes: false)
+        let (model, ids) = try superset(fx, [2, 1])
+        complete(model, ids[0], 0)
+        complete(model, ids[1], 0)
+        try endRest(model)
+        complete(model, ids[0], 1)                                       // round 2 (A2 alone) rests
+        #expect(model.activeRest != nil)
+        let saved = try JSONDecoder().decode(FreeWorkoutDraftSnapshot.self, from: try #require(fx.storage.data))
+        #expect(saved.sessions.first?.rested?.count == 3)
+        model.addSet(to: ids[1])                                         // B2 reopens round 2; never written
+        let after = relaunch(fx, model)
+        complete(after, ids[1], 1)
+        #expect(after.activeRest == nil, "the saved mark, not the fallback, keeps round 2 rested")
+    }
+
+    @Test func removingASetNeverMovesTheMarkToAnotherRound() throws {
+        let fx = try fixture()
+        let (model, ids) = try superset(fx, [2, 2])
+        complete(model, ids[0], 0)
+        complete(model, ids[1], 0)
+        try endRest(model)
+        model.removeSet(rows(model, ids[0])[0].ref)                      // A2 moves into round 1
+        complete(model, ids[1], 1)                                       // B2 alone in round 2
+        #expect(model.activeRest != nil, "round 2 was never rested")
+    }
+
+    @Test func aNewGroupRestsAgainAndAnUngroupedExerciseRestsAsUsual() throws {
+        let fx = try fixture()
+        let (model, ids) = try superset(fx, [2, 1])
+        complete(model, ids[0], 0)
+        complete(model, ids[1], 0)
+        try endRest(model)
+        model.ungroup(ids[0])
+        model.addSet(to: ids[1])
+        complete(model, ids[1], 1)
+        #expect(model.activeRest != nil, "a plain exercise rests after its set")
+        try endRest(model)
+        model.linkWithNext(ids[0])                                       // a new group, new rounds
+        #expect(model.cards[0].superset != nil)
+        complete(model, ids[0], 1)                                       // round 2 of the new group: A2 + B2
+        #expect(model.activeRest != nil, "a regrouped round is not held back by the old group's mark")
+    }
+
+    @Test func aDropReopensTheRoundAndItsRestStaysOnceAcrossARelaunch() throws {
+        let fx = try fixture()
+        let (model, ids) = try superset(fx, [1, 1])
+        complete(model, ids[0], 0)
+        complete(model, ids[1], 0)
+        let first = try #require(model.activeRest)
+        model.addDrop(to: ids[1])                                        // held
+        #expect(model.activeRest == nil)
+        model.removeSet(rows(model, ids[1])[1].ref)                      // back to the same deadline
+        let resumed = try #require(model.activeRest)
+        #expect(resumed.countdown.deadline == first.countdown.deadline)
+        model.addDrop(to: ids[1])
+        complete(model, ids[1], 1)                                       // the drop ends the round again
+        let second = try #require(model.activeRest)
+        #expect(second.token != resumed.token)
+        model.finishRest(token: resumed.token)                           // a stale rest changes nothing
+        #expect(model.activeRest?.token == second.token)
+        try endRest(model)
+        let after = relaunch(fx, model)
+        after.addDrop(to: ids[0])
+        #expect(after.activeRest == nil)
+        complete(after, ids[0], 1)
+        #expect(after.activeRest != nil, "a drop completed later rests: the round was reopened")
+    }
+
+    @Test func anAllSkippedRoundDoesNotRestAndASkippedSetDoneLaterDoes() throws {
+        let fx = try fixture()
+        let (model, ids) = try superset(fx, [1, 1])
+        model.skip(rows(model, ids[0])[0].ref)
+        model.skip(rows(model, ids[1])[0].ref)
+        #expect(model.activeRest == nil)
+        let after = relaunch(fx, model)
+        complete(after, ids[0], 0)
+        #expect(after.activeRest != nil)
+    }
+
+    @Test func restedMarksAreKeptOnlyForTheOwnerAndLoggedSets() throws {
+        let storage = MemoryRestSnapshotStorage()
+        let owner = UUID(), session = UUID(), group = UUID(), kept = UUID(), gone = UUID()
+        let store = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        store.setRested([.init(groupId: group, resultId: kept), .init(groupId: group, resultId: gone)],
+                        for: session, ownerAccountID: owner)
+        let reread = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        reread.claim(session, ownerAccountID: owner, stepSets: [:], resultIds: [kept]) { _ in true }
+        #expect(reread.rested(for: session) == [.init(groupId: group, resultId: kept)])
+        let other = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        other.claim(session, ownerAccountID: UUID(), stepSets: [:], resultIds: [kept]) { _ in true }
+        #expect(other.rested(for: session).isEmpty)
+        other.clear(session)
+        #expect(storage.data == nil)
+    }
+
+    @Test func aVersion1FileWithoutMarksStillLoadsAndAnUnknownVersionIsLeftAlone() throws {
+        let storage = MemoryRestSnapshotStorage()
+        let session = UUID(), step = UUID()
+        let old = """
+        {"version":1,"sessions":[{"sessionId":"\(session)","rows":[{"stepId":"\(step)","setIndex":0,"rowId":"\(UUID())",\
+        "weightKg":10,"reps":8,"edited":true,"weightEdited":true,"repsEdited":true,"durationMinutes":"","durationSeconds":"",\
+        "setType":"working","stepSets":1}]}]}
+        """
+        storage.data = Data(old.utf8)
+        let store = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        store.claim(session, ownerAccountID: nil, stepSets: [step: 1]) { _ in true }
+        #expect(store.drafts(for: session).values.first?.weightKg == 10)
+        #expect(store.rested(for: session).isEmpty)
+
+        let future = Data(#"{"version":2,"sessions":[]}"#.utf8)
+        storage.data = future
+        let suspended = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        suspended.setRested([.init(groupId: UUID(), resultId: UUID())], for: session, ownerAccountID: nil)
+        #expect(storage.data == future)
+        storage.data = Data(old.utf8)
+        storage.failReads = true
+        let unread = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        storage.failReads = false
+        _ = unread
+        #expect(storage.data == Data(old.utf8), "an unreadable file is not written over")
+    }
+
+    @Test func eachMembersNewSetCarriesItsOwnValues() throws {
+        let fx = try fixture()
+        let (model, ids) = try superset(fx, [1, 1])
+        model.setWeight(10, for: rows(model, ids[0])[0].ref)
+        model.setWeight(30, for: rows(model, ids[1])[0].ref)
+        model.addSet(to: ids[0])
+        model.addSet(to: ids[1])
+        #expect(rows(model, ids[0])[1].weightKg == 10 && rows(model, ids[1])[1].weightKg == 30)
+        // Reps untouched: still the default, not copied.
+        let after = relaunch(fx, model)
+        after.addSet(to: ids[0])
+        #expect(rows(after, ids[0]).map(\.weightKg) == [10, 10, 10], "kept across a relaunch")
     }
 }

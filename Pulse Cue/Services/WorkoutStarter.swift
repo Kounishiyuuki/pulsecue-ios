@@ -236,7 +236,10 @@ final class FreeWorkoutSession {
     func removeExercise(_ step: Step) -> Bool {
         guard canRemoveExercise(step) else { return false }
         context.delete(step)
-        renumber(steps.filter { $0.id != step.id })
+        let remaining = steps.filter { $0.id != step.id }
+        renumber(remaining)
+        // A superset left with one member becomes a plain exercise.
+        SupersetEditing.normalize(remaining)
         return true
     }
 
@@ -249,7 +252,34 @@ final class FreeWorkoutSession {
         let moved = ordered.remove(at: source)
         ordered.insert(moved, at: destination)
         renumber(ordered)
+        // A member moved out of its superset leaves it: never a split group.
+        SupersetEditing.normalize(ordered)
         return true
+    }
+
+    // MARK: Supersets (#295)
+
+    /// Groups the exercise with the next one (`SupersetEditing`). Results
+    /// already written keep the group they were recorded in.
+    @discardableResult
+    func linkWithNext(_ step: Step) -> Bool {
+        guard isActive, owns(step) else { return false }
+        return SupersetEditing.linkWithNext(step, in: steps)
+    }
+
+    /// Turns the exercise's superset back into plain exercises.
+    @discardableResult
+    func ungroup(_ step: Step) -> Bool {
+        guard isActive, owns(step), let groupId = step.supersetGroupId else { return false }
+        SupersetEditing.ungroup(groupId, in: steps)
+        return true
+    }
+
+    /// Moves the exercise's block — its superset, or itself — one block up or down.
+    @discardableResult
+    func moveBlock(of step: Step, by offset: Int) -> Bool {
+        guard isActive, owns(step) else { return false }
+        return SupersetEditing.moveBlock(of: step, by: offset, in: steps)
     }
 
     private func renumber(_ ordered: [Step]) {

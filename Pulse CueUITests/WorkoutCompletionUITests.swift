@@ -218,6 +218,29 @@ final class FreeWorkoutSetTypeUITests: XCTestCase {
         option.tap()
     }
 
+    /// The rows as shown: a set added with ＋ starts from the weight shown on
+    /// the working set above it, and keeps it for later ＋ (#298).
+    @MainActor
+    func testAddedSetsCarryTheWeightShownAbove() throws {
+        let app = openWorkout(adding: "ベンチプレス", search: "ベンチ")
+        let plus = app.buttons["2.5キログラム増やす"].firstMatch
+        XCTAssertTrue(plus.waitForExistence(timeout: 10), "weight stepper not found")
+        for _ in 0..<12 where !element(app, labelBeginsWith: "セット 1、15キログラム").exists { plus.tap() }
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 1、15キログラム").exists, "set 1 is not 15 kg")
+        app.buttons["セットを追加"].firstMatch.tap()
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 2、15キログラム").waitForExistence(timeout: 5), "set 2 did not take 15 kg")
+        app.buttons["セットを追加"].firstMatch.tap()
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 3、15キログラム").waitForExistence(timeout: 5), "set 3 did not take 15 kg")
+        plus.tap(); plus.tap()                                           // set 3 (selected) → 20 kg
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 3、20キログラム").waitForExistence(timeout: 5), "set 3 is not 20 kg")
+        app.buttons["セットを追加"].firstMatch.tap()
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 4、20キログラム").waitForExistence(timeout: 5), "set 4 did not take 20 kg")
+        app.buttons["セットを追加"].firstMatch.tap()
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 5、20キログラム").waitForExistence(timeout: 5), "set 5 did not take 20 kg")
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 2、15キログラム").exists, "an existing row changed")
+        snapshot("carried-weights")
+    }
+
     @MainActor
     func testWarmupAndWorkingSetsAreNumberedLoggedAndShownInHistory() throws {
         let app = openWorkout(adding: "ベンチプレス", search: "ベンチ")
