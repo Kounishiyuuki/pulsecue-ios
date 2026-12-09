@@ -1228,6 +1228,9 @@ struct FreeWorkoutDraftSnapshot: Codable, Equatable {
         /// dropped instead. Nil in files written before it was kept: such a
         /// row cannot be checked and is dropped when its workout opens.
         var stepSets: Int? = nil
+        /// `Draft.carried`; nil when none, and in older files.
+        var carriedReps: Int? = nil
+        var carriedWeightKg: Double? = nil
     }
 
     /// A superset round's rest that has started (#295): the round is the
@@ -1309,8 +1312,18 @@ final class FreeWorkoutDraftStore {
             self.setType = setType
         }
 
+        /// The working values this row took from the set above it when the
+        /// user added it (`addSet`): its working default from then on, in
+        /// place of the last performance. Not a value the user set, so a
+        /// warm-up still drops it.
+        struct Carried: Equatable {
+            let weightKg: Double?
+            let reps: Int
+        }
+        var carried: Carried? = nil
+
         /// Worth keeping when the screen is reopened: anything the user chose.
-        var isUserChoice: Bool { edited || setType != .working }
+        var isUserChoice: Bool { edited || setType != .working || carried != nil }
     }
 
     private struct Entry: Equatable {
@@ -1480,7 +1493,8 @@ final class FreeWorkoutDraftStore {
                             weightKg: draft.weightKg, reps: draft.reps, edited: draft.edited,
                             weightEdited: draft.weightEdited, repsEdited: draft.repsEdited,
                             durationMinutes: draft.duration.minutes, durationSeconds: draft.duration.seconds,
-                            setType: draft.setType.rawValue, stepSets: entry.stepSets[key.stepId]
+                            setType: draft.setType.rawValue, stepSets: entry.stepSets[key.stepId],
+                            carriedReps: draft.carried?.reps, carriedWeightKg: draft.carried?.weightKg
                         )
                     }, rested: rested)
             })
@@ -1545,6 +1559,7 @@ final class FreeWorkoutDraftStore {
                                   setType: setType)
                 draft.weightEdited = row.weightEdited
                 draft.repsEdited = row.repsEdited
+                if let reps = row.carriedReps { draft.carried = .init(weightKg: row.carriedWeightKg, reps: reps) }
                 drafts[FreeWorkoutViewModel.RowKey(stepId: row.stepId, setIndex: row.setIndex)] = draft
                 if let sets = row.stepSets { stepSets[row.stepId] = sets }
             }
@@ -1752,23 +1767,15 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         heldRest = nil
         let key = RowKey(stepId: stepId, setIndex: step.sets - 1)
         if let above {
-            // Only what the user decided is copied: a logged set's values, or
-            // the fields typed on an open one. An untouched field stays a
-            // default and keeps following the row (the last performance by
-            // working position, the set above), as before. A copied value is
-            // fixed when added, kept on reopen and across a relaunch (#294).
-            // RIR and state are not copied.
-            let typed = above.state == .done ? nil : drafts[above.key]
-            let copyWeight = above.state == .done || typed?.weightEdited == true
-            let copyReps = above.state == .done || typed?.repsEdited == true
-            let copyDuration = !tracksReps(step) && (above.state == .done || above.duration != DurationEntry())
-            if copyWeight || copyReps || copyDuration {
-                var draft = Draft(weightKg: copyWeight ? above.weightKg : nil, reps: copyReps ? above.reps : step.repsTarget,
-                                  edited: true, duration: copyDuration ? above.duration : DurationEntry())
-                draft.weightEdited = copyWeight
-                draft.repsEdited = copyReps
-                drafts[key] = draft
-            }
+            // What is shown on that row is copied, typed or not, logged or
+            // not, and fixed when added: later edits above never change it.
+            // Kept on reopen and across a relaunch (#294). RIR and state are
+            // not copied. Rows not added by the user (a workout's first row)
+            // keep the last performance by working position.
+            var draft = Draft(weightKg: above.weightKg, reps: above.reps, edited: false,
+                              duration: tracksReps(step) ? DurationEntry() : above.duration)
+            draft.carried = .init(weightKg: above.weightKg, reps: above.reps)
+            drafts[key] = draft
         }
         saveAndRebuild(select: key)
     }
@@ -2211,6 +2218,9 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
                     // A drop starts from the set above it; the user lowers it.
                     if !draft.weightEdited { draft.weightKg = above.weightKg }
                     if !draft.repsEdited { draft.reps = above.reps }
+                } else if setType == .working, let carried = draft.carried {
+                    if !draft.weightEdited { draft.weightKg = carried.weightKg }
+                    if !draft.repsEdited { draft.reps = carried.reps }
                 } else if !draft.weightEdited || !draft.repsEdited {
                     let entry = session.initialEntry(forSetAt: index, of: step, setType: setType, workingOrdinal: workingOrdinal) {
                         self.previousPerformance(for: step)

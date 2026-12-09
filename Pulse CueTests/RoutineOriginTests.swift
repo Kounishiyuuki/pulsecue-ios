@@ -948,8 +948,9 @@ struct FreeWorkoutViewModelTests {
         model.complete(key(model, card: 0, set: 1))
         #expect(model.cards[0].rows.map(\.state) == [.done, .done, .draft, .draft])
         #expect(model.cards[0].rows.map(\.number) == [1, 2, 3, 4])
-        // An untouched draft takes the set above it.
-        #expect(model.cards[0].rows[2].weightKg == 80)
+        // Added with ＋ before 80 was typed: it keeps what the row above
+        // showed then (#298) — a later edit above never changes it.
+        #expect(model.cards[0].rows[2].weightKg == nil)
         #expect(model.selected == key(model, card: 0, set: 2))
     }
 
@@ -3011,6 +3012,18 @@ struct FreeWorkoutSetTypeControlTests {
     }
 
     /// A workout with one bench card of `sets` rows.
+    /// A workout whose bench rows were there from the start (not added by
+    /// the user with ＋): their values come from the last performance by
+    /// working position.
+    private func plannedBenchWorkout(_ launcher: FreeWorkoutLauncher, sets: Int) throws -> (FreeWorkoutViewModel, UUID) {
+        launcher.start()
+        let started = try #require(launcher.presented)
+        let step = try #require(started.session.addExercise(exerciseId: "bench_press", title: "ベンチプレス", initialSets: sets))
+        launcher.workoutScreenClosed(started)
+        launcher.resume(try #require(launcher.candidates.first { $0.id == started.id }))
+        return (try #require(launcher.presented), step.id)
+    }
+
     private func benchWorkout(_ launcher: FreeWorkoutLauncher, sets: Int) throws -> (FreeWorkoutViewModel, UUID) {
         launcher.start()
         let model = try #require(launcher.presented)
@@ -3308,11 +3321,11 @@ struct FreeWorkoutSetTypeControlTests {
     @Test func workingRowsPrefillByWorkingPositionAndWarmupsGetNoWorkingValues() throws {
         let context = try makeContext()
         pastBench(context, [(80, 10), (80, 8), (77.5, 10)])
-        let (model, bench) = try benchWorkout(launcher(context), sets: 2)
+        let (model, bench) = try plannedBenchWorkout(launcher(context), sets: 6)
         let step = try #require(model.session.steps.first)
         model.session.completeSet(at: 0, of: step, reps: 15, weightKg: 20, setType: .warmup)
         model.session.completeSet(at: 1, of: step, reps: 10, weightKg: 40, setType: .warmup)
-        for _ in 0..<4 { model.addSet(to: bench) }
+        model.setReps(10, for: rows(model, bench)[5].key)                // any action rebuilds the rows
         let values = rows(model, bench).map { ($0.weightKg, $0.reps) }
         #expect(values[2] == (80, 10))
         #expect(values[3] == (80, 8))
@@ -3323,7 +3336,7 @@ struct FreeWorkoutSetTypeControlTests {
     @Test func openWarmupRowsShowNoWorkingDefaultsAndManualValuesStay() throws {
         let context = try makeContext()
         pastBench(context, [(80, 10), (80, 8), (77.5, 10)])
-        let (model, bench) = try benchWorkout(launcher(context), sets: 4)
+        let (model, bench) = try plannedBenchWorkout(launcher(context), sets: 4)
         // Working-only: the old physical rule.
         #expect(rows(model, bench).map(\.weightKg) == [80, 80, 77.5, 77.5])
         // Untouched → warm-up: working defaults removed.
@@ -3360,7 +3373,7 @@ struct FreeWorkoutSetTypeControlTests {
     @Test func doneSetsNeverChangeWhenRowsAboveChangeKind() throws {
         let context = try makeContext()
         pastBench(context, [(80, 10), (60, 8)])
-        let (model, bench) = try benchWorkout(launcher(context), sets: 2)
+        let (model, bench) = try plannedBenchWorkout(launcher(context), sets: 2)
         model.complete(rows(model, bench)[1].key)
         model.setRepsInReserve(3, for: rows(model, bench)[1].key)
         let done = try #require(results(context).first { $0.sessionId == model.id })
@@ -8266,6 +8279,85 @@ struct FreeWorkoutNewSetValueTests {
         model.addSet(to: id)
         let reopened = FreeWorkoutViewModel(session: model.session, context: context, drafts: drafts)
         #expect(rows(reopened, id).map(\.weightKg) == [10, 10])
+    }
+
+    /// A finished chest press: 15 kg × 10, then 7.5 kg × 12.
+    private func seedFifteenThenSevenAndAHalf(_ launcher: FreeWorkoutLauncher) throws {
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        model.setWeight(15, for: rows(model, id)[0].ref)
+        model.setReps(10, for: rows(model, id)[0].ref)
+        model.complete(rows(model, id)[0].ref)
+        model.addSet(to: id)
+        model.setWeight(7.5, for: rows(model, id)[1].ref)
+        model.setReps(12, for: rows(model, id)[1].ref)
+        model.complete(rows(model, id)[1].ref)
+        model.finish()
+        launcher.presented = nil
+    }
+
+    /// Device QA: an untouched, open 15 kg row gave an added set 7.5 kg (the
+    /// last workout's second set).
+    @Test func anAddedSetTakesTheUntouchedOpenRowAboveNotTheLastWorkoutsNextSet() throws {
+        let (launcher, context, drafts) = try fixture()
+        try seedFifteenThenSevenAndAHalf(launcher)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        #expect(rows(model, id)[0].weightKg == 15 && rows(model, id)[0].reps == 10)   // first row: the last performance
+        model.addSet(to: id)
+        #expect(rows(model, id)[1].weightKg == 15 && rows(model, id)[1].reps == 10)
+        model.addSet(to: id)
+        #expect(rows(model, id)[2].weightKg == 15)
+        model.setWeight(20, for: rows(model, id)[2].ref)
+        model.addSet(to: id)
+        #expect(rows(model, id)[3].weightKg == 20)
+        model.addSet(to: id)
+        #expect(rows(model, id).map(\.weightKg) == [15, 15, 20, 20, 20])
+        #expect(rows(model, id).allSatisfy { $0.state == .draft })
+        // Reopened: the carried values stay.
+        let reopened = FreeWorkoutViewModel(session: model.session, context: context, drafts: drafts)
+        #expect(rows(reopened, id).map(\.weightKg) == [15, 15, 20, 20, 20])
+        reopened.addSet(to: id)
+        #expect(rows(reopened, id)[5].weightKg == 20)
+    }
+
+    @Test func aCarriedRowTurnedWarmupDropsItsWorkingValuesAndGetsThemBack() throws {
+        let (launcher, _, _) = try fixture()
+        try seedFifteenThenSevenAndAHalf(launcher)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        model.addSet(to: id)
+        let added = rows(model, id)[1]
+        model.setSetType(.warmup, for: added.identity, at: added.key)
+        #expect(rows(model, id)[1].weightKg == nil && rows(model, id)[1].reps == FreeWorkoutSession.defaultRepsTarget)
+        let warm = rows(model, id)[1]
+        model.setSetType(.working, for: warm.identity, at: warm.key)
+        #expect(rows(model, id)[1].weightKg == 15)
+    }
+
+    @Test func carriedValuesSurviveARelaunch() throws {
+        let storage = MemoryRestSnapshotStorage()
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let drafts = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        let launcher = FreeWorkoutLauncher(drafts: drafts)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        try seedFifteenThenSevenAndAHalf(launcher)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        let id = try #require(model.cards.first?.id)
+        model.addSet(to: id)
+        model.addSet(to: id)
+        let relaunched = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
+        let after = FreeWorkoutViewModel(session: model.session, context: context, drafts: relaunched)
+        #expect(rows(after, id).map(\.weightKg) == [15, 15, 15])
     }
 
     @Test func aTimedExerciseCarriesItsDuration() throws {
