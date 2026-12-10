@@ -22,6 +22,7 @@
 //
 
 import Foundation
+import os
 
 struct RunnerPersistentState: Codable {
     var sessionId: UUID
@@ -80,11 +81,42 @@ struct RunnerSupersetMember: Codable, Equatable {
     var restSeconds: Int
 }
 
+/// What is written to the file: the state and the format it is in, so a
+/// later build's format is recognised instead of misread.
+struct RunnerStateSnapshot: Codable {
+    static let currentVersion = 1
+    var version: Int
+    var state: RunnerPersistentState
+}
+
+/// Where a workout in progress is kept (#293).
+///
+/// The state is a versioned snapshot in a file of its own per scope, written
+/// atomically (temp file, then rename) by `FileRestSnapshotStorage` — the
+/// same handling as the rest and Free Workout snapshots — and synchronously,
+/// so a save that returns true is on disk, not in a cache waiting to be
+/// flushed as UserDefaults is. An atomic write means the file is the old
+/// state or the new one, never half of each; it is *not* a transaction with
+/// SwiftData, and an OS crash or power loss right after a write can still
+/// lose it. The Runner therefore never relies on this file for what was
+/// recorded: `StepResult` rows are the truth, and the state only names the
+/// ids they will be written under (see `RunnerViewModel.closeDrop`).
+///
+/// UserDefaults is read only as the place older builds left the state:
+/// moved into the file on first load, and removed only once the file reads
+/// back exactly what was written.
 struct RunnerPersistence {
     /// The pre-account key, which is now the guest slot. Never reused for an
     /// account: the account slots are suffixed with the account's own UUID —
     /// the server's, never a provider subject or an address.
     private static let guestKey = "runner.persistent.state"
+    private static let log = Logger(subsystem: "PulseCue", category: "RunnerPersistence")
+
+    /// Per-slot storage replacing the file, for fault-injection tests only.
+    /// Keyed by slot so tests on other slots are untouched.
+    static var storageOverrides: [String: any RestSnapshotStorage] = [:]
+    /// Where an unusable file is set aside, per slot, for tests only.
+    static var quarantineOverrides: [String: any RestSnapshotStorage] = [:]
 
     /// The slot for a scope, or nil when there is no honest one.
     static func key(for scope: WorkoutDataScope) -> String? {
@@ -98,28 +130,147 @@ struct RunnerPersistence {
         }
     }
 
-    static func save(_ state: RunnerPersistentState, scope: WorkoutDataScope = .guest) {
-        guard let key = key(for: scope) else { return }
-        let encoder = JSONEncoder()
-        guard let data = try? encoder.encode(state) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+    private static func storage(for key: String) -> (any RestSnapshotStorage)? {
+        if let override = storageOverrides[key] { return override }
+        guard let base = try? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ) else { return nil }
+        return FileRestSnapshotStorage(url: base.appendingPathComponent("RunnerState", isDirectory: true)
+            .appendingPathComponent("\(key).json"))
     }
 
+    /// A new file beside the slot for a file this build cannot use, so
+    /// starting a workout never destroys what a later build (or a damaged
+    /// write) left. Each one gets its own name; nothing reads them back.
+    private static func quarantine(for key: String) -> (any RestSnapshotStorage)? {
+        if let override = quarantineOverrides[key] { return override }
+        guard let base = try? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ) else { return nil }
+        return FileRestSnapshotStorage(url: base.appendingPathComponent("RunnerState", isDirectory: true)
+            .appendingPathComponent("\(key).unreadable-\(UUID().uuidString).json"))
+    }
+
+    private static func isUsable(_ data: Data) -> Bool {
+        struct Version: Decodable { var version: Int }
+        guard let version = try? JSONDecoder().decode(Version.self, from: data),
+              version.version == RunnerStateSnapshot.currentVersion else { return false }
+        return (try? JSONDecoder().decode(RunnerStateSnapshot.self, from: data)) != nil
+    }
+
+    private static func encode(_ state: RunnerPersistentState) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try? encoder.encode(RunnerStateSnapshot(version: RunnerStateSnapshot.currentVersion, state: state))
+    }
+
+    /// True only once the state is in the file. A failure is logged and
+    /// returned, never taken for a save.
+    @discardableResult
+    static func save(_ state: RunnerPersistentState, scope: WorkoutDataScope = .guest) -> Bool {
+        guard let key = key(for: scope), let storage = storage(for: key), let data = encode(state) else {
+            log.error("Runner state not saved: no slot, storage or encoding")
+            return false
+        }
+        // What is there decides whether it may be replaced: a file that
+        // cannot be read now is not "no file", and is never overwritten; one
+        // this build cannot use is set aside first.
+        let existing: Data?
+        do {
+            existing = try storage.read()
+        } catch {
+            log.error("Runner state not saved: the current file is unreadable now: \(String(describing: error), privacy: .public)")
+            return false
+        }
+        if let existing, !isUsable(existing) {
+            do {
+                guard let aside = quarantine(for: key) else { throw CocoaError(.fileNoSuchFile) }
+                try aside.write(existing)
+            } catch {
+                log.error("Runner state not saved: an unusable file could not be set aside: \(String(describing: error), privacy: .public)")
+                return false
+            }
+        }
+        do {
+            try storage.write(data)
+        } catch {
+            log.error("Runner state not saved: \(String(describing: error), privacy: .public)")
+            return false
+        }
+        // The file is now the state; an older copy here would only mislead.
+        UserDefaults.standard.removeObject(forKey: key)
+        return true
+    }
+
+    /// The saved state, or nil. The file wins over UserDefaults whenever it
+    /// exists — even when it cannot be read now (locked, damaged, or from a
+    /// later build): it is then left as it is and nothing older is used
+    /// instead, so a stale copy can never bring back a finished workout.
     static func load(scope: WorkoutDataScope = .guest) -> RunnerPersistentState? {
-        guard let key = key(for: scope),
-              let data = UserDefaults.standard.data(forKey: key)
-        else { return nil }
-        let decoder = JSONDecoder()
-        return try? decoder.decode(RunnerPersistentState.self, from: data)
+        guard let key = key(for: scope), let storage = storage(for: key) else { return nil }
+        let data: Data?
+        do {
+            data = try storage.read()
+        } catch {
+            log.error("Runner state unreadable now; kept: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+        if let data {
+            guard isUsable(data), let snapshot = try? JSONDecoder().decode(RunnerStateSnapshot.self, from: data) else {
+                log.error("Runner state not in a known format; kept")
+                return nil
+            }
+            return snapshot.state
+        }
+        return migrateLegacy(key: key, storage: storage)
+    }
+
+    /// An older build's state: written to the file and read back before the
+    /// old copy goes. Any failure keeps the old copy for the next launch.
+    private static func migrateLegacy(key: String, storage: any RestSnapshotStorage) -> RunnerPersistentState? {
+        guard let legacy = UserDefaults.standard.data(forKey: key),
+              let state = try? JSONDecoder().decode(RunnerPersistentState.self, from: legacy) else { return nil }
+        guard let data = encode(state) else { return state }
+        do {
+            try storage.write(data)
+            guard try storage.read() == data else {
+                log.error("Runner state migration not confirmed; old copy kept")
+                return state
+            }
+        } catch {
+            log.error("Runner state migration failed; old copy kept: \(String(describing: error), privacy: .public)")
+            return state
+        }
+        UserDefaults.standard.removeObject(forKey: key)
+        return state
+    }
+
+    /// Whether anything is kept for the scope, in either place.
+    static func hasState(scope: WorkoutDataScope) -> Bool {
+        guard let key = key(for: scope) else { return false }
+        if UserDefaults.standard.object(forKey: key) != nil { return true }
+        guard let storage = storage(for: key) else { return false }
+        do {
+            return try storage.read() != nil
+        } catch {
+            return true   // unreadable is not proof that nothing is there
+        }
     }
 
     /// Clears one scope's slot and no other.
     ///
     /// Finishing or abandoning a workout says something about that account's
     /// workout. Somebody else's half-finished session is not part of it, and
-    /// neither is the guest data sitting alongside.
+    /// neither is the guest data sitting alongside. A file that cannot be
+    /// removed is logged; it names a finished session, which `restore`
+    /// refuses and clears again.
     static func clear(scope: WorkoutDataScope = .guest) {
         guard let key = key(for: scope) else { return }
         UserDefaults.standard.removeObject(forKey: key)
+        do {
+            try storage(for: key)?.remove()
+        } catch {
+            log.error("Runner state not removed: \(String(describing: error), privacy: .public)")
+        }
     }
 }

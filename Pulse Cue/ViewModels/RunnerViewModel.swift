@@ -82,6 +82,30 @@ final class RunnerViewModel: ObservableObject {
     /// Drops still to come after the one on screen — or, before the working
     /// set is completed, every drop added to it. Never changes `Step.sets`.
     @Published private(set) var queuedDropCount = 0
+    /// A save that did not happen, for the screen to say once. Never set by
+    /// a save that worked; cleared when the user dismisses it.
+    @Published private(set) var saveIssue: SaveIssue?
+
+    enum SaveIssue: Equatable {
+        /// The set on screen was not recorded; it stays as it was, to retry.
+        case recordNotSaved
+        /// The position could not be kept for a relaunch; records are not
+        /// affected.
+        case progressNotSaved
+
+        var message: String {
+            switch self {
+            case .recordNotSaved:
+                return "記録を保存できませんでした。もう一度お試しください。"
+            case .progressNotSaved:
+                return "途中経過を保存できませんでした。記録には影響しませんが、アプリを終了するとこの位置から再開できない場合があります。"
+            }
+        }
+    }
+
+    func dismissSaveIssue() {
+        saveIssue = nil
+    }
     /// The completed set's rest a drop ended, kept so removing that drop can
     /// bring the rest back with its own deadline (under a new identity).
     private var heldRest: (deadline: Date, startedAt: Date?)?
@@ -1385,6 +1409,13 @@ final class RunnerViewModel: ObservableObject {
     /// had been recorded.
     private func closeDrop(done: Bool) {
         guard let modelContext, let sessionId, let step = currentStep, let entry = drop else { return }
+        // The id must be on disk before the row it names (#293): a relaunch
+        // after the write then finds the row instead of writing a second
+        // drop. When it cannot be saved, nothing is written.
+        guard saveState() else {
+            saveIssue = .recordNotSaved
+            return
+        }
         let outcome = StepResultWriter.insertDrop(
             in: modelContext, id: entry.resultId, sessionId: sessionId,
             ownerAccountID: session?.ownerAccountID, step: step, parentResultId: entry.parentResultId,
@@ -1407,6 +1438,7 @@ final class RunnerViewModel: ObservableObject {
                 try saveContext(modelContext)
             } catch {
                 modelContext.delete(inserted)
+                saveIssue = .recordNotSaved
                 return
             }
             result = inserted
@@ -1542,8 +1574,30 @@ final class RunnerViewModel: ObservableObject {
         }
     }
 
-    private func saveState() {
-        guard let sessionId, let routineId else { return }
+    /// A restored set that is already recorded comes back with what was
+    /// recorded, not with older typed values the state may still carry — the
+    /// state behind its row when the process ended (#293). Completing it
+    /// again then rewrites the same values. The row decides; a drop sharing
+    /// nothing with this set is never read as it.
+    private func adoptRecordedValuesForCurrentSet() {
+        guard let modelContext, let sessionId, let step = currentStep else { return }
+        let stepId = step.id
+        let setIndex = currentSetIndex
+        let descriptor = FetchDescriptor<StepResult>(
+            predicate: #Predicate<StepResult> {
+                $0.sessionId == sessionId && $0.stepId == stepId && $0.setIndex == setIndex
+            }
+        )
+        guard let recorded = (try? modelContext.fetch(descriptor))?.first(where: { !DropParentLink.isDrop($0) }) else { return }
+        if let reps = recorded.actualReps { currentReps = max(0, reps) }
+        currentWeightKg = SetWeight.validated(recorded.weightKg)
+        if let seconds = recorded.actualDurationSeconds { currentDuration = DurationEntry(totalSeconds: seconds) }
+    }
+
+    /// True once the state is on disk (`RunnerPersistence.save`).
+    @discardableResult
+    private func saveState() -> Bool {
+        guard let sessionId, let routineId else { return false }
         let state = RunnerPersistentState(
             sessionId: sessionId,
             routineId: routineId,
@@ -1566,7 +1620,9 @@ final class RunnerViewModel: ObservableObject {
             queuedDropCount: queuedDropCount > 0 ? queuedDropCount : nil,
             supersetMembers: supersetMembers.isEmpty ? nil : supersetMembers
         )
-        RunnerPersistence.save(state, scope: scope)
+        let saved = RunnerPersistence.save(state, scope: scope)
+        if !saved, saveIssue == nil { saveIssue = .progressNotSaved }
+        return saved
     }
 
     private func restoreIfPossible() {
@@ -1628,6 +1684,7 @@ final class RunnerViewModel: ObservableObject {
 
         if phase == .exercise {
             restoreDrop(state)
+            if drop == nil { adoptRecordedValuesForCurrentSet() }
         }
 
         // The saved rest only: one a restored drop group just started is

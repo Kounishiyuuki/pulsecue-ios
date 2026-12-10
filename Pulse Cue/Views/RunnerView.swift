@@ -110,6 +110,14 @@ struct RunnerView: View {
         } message: {
             Text("このセットで使う重量です。0〜\(SetWeight.number(SetWeight.maximumKg)) kg")
         }
+        .alert("保存できませんでした", isPresented: Binding(
+            get: { runnerViewModel.saveIssue != nil },
+            set: { if !$0 { runnerViewModel.dismissSaveIssue() } }
+        )) {
+            Button("OK", role: .cancel) { runnerViewModel.dismissSaveIssue() }
+        } message: {
+            Text(runnerViewModel.saveIssue?.message ?? "")
+        }
         .sheet(isPresented: Binding(get: { plateTarget != nil }, set: { if !$0 { plateTarget = nil } })) {
             if let target = plateTarget {
                 PlateCalculatorSheet(

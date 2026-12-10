@@ -242,6 +242,8 @@ struct AccountLocalDataCleanup {
         for case let key? in keys where defaults.object(forKey: key) != nil {
             return false
         }
+        // The Runner's state is a file now (#293), not only a default.
+        if RunnerPersistence.hasState(scope: scope) { return false }
         let answers = GuestAdoptionConsent.Answers(
             workoutRaw: defaults.string(forKey: GuestAdoptionConsent.workoutAnsweredKey) ?? "",
             healthRaw: defaults.string(forKey: GuestAdoptionConsent.healthAnsweredKey) ?? ""
@@ -325,6 +327,7 @@ struct AccountLocalDataCleanup {
         for case let key? in keys {
             defaults.removeObject(forKey: key)
         }
+        RunnerPersistence.clear(scope: scope)
 
         let answers = GuestAdoptionConsent.Answers(
             workoutRaw: defaults.string(forKey: GuestAdoptionConsent.workoutAnsweredKey) ?? "",

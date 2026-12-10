@@ -1572,11 +1572,13 @@ struct RestActivityColdStartTests {
         let (runner1, target) = try Self.startRunnerRest(in: world, device: device)
         let saved = try #require(runner1.liveActivityRest)
         let key = try #require(RunnerPersistence.key(for: scope))
-        let stored = try #require(UserDefaults.standard.data(forKey: key))
+        let stored = try JSONEncoder().encode(try #require(RunnerPersistence.load(scope: scope)))
         var json = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
         #expect(json["restIdentity"] != nil)
         json["restIdentity"] = nil
         json["restStartedAt"] = nil
+        // Where that build left it: UserDefaults only, no file (#293).
+        RunnerPersistence.clear(scope: scope)
         UserDefaults.standard.set(try JSONSerialization.data(withJSONObject: json), forKey: key)
         let legacy = try #require(RunnerPersistence.load(scope: scope))
         #expect(legacy.restIdentity == nil && legacy.phase == .rest)
@@ -1606,13 +1608,12 @@ struct RestActivityColdStartTests {
         defer { RunnerPersistence.clear(scope: scope) }
         let device = Device()
         let (runner1, target) = try Self.startRunnerRest(in: world, device: device)
-        let key = try #require(RunnerPersistence.key(for: scope))
-        let older = try #require(UserDefaults.standard.data(forKey: key))
+        let older = try #require(RunnerPersistence.load(scope: scope))
         #expect(runner1.performLiveActivityCommand(.adjust(seconds: 15), sessionId: target.sessionId,
                                                    restId: target.restId))
         // The Activity shows the new deadline; the saved state goes back.
         device.fake.deadlines["activity-1"] = try #require(runner1.liveActivityRest).deadline
-        UserDefaults.standard.set(older, forKey: key)
+        #expect(RunnerPersistence.save(older, scope: scope))
 
         let api = StubAccountAPI()
         api.profileResult = .success(Self.profile(world.account))
