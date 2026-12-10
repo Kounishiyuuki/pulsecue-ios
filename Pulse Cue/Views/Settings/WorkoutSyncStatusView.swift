@@ -23,6 +23,8 @@ extension EnvironmentValues {
 struct WorkoutSyncStatusView: View {
     @ObservedObject var coordinator: WorkoutSyncCoordinator
     @State private var confirmResolve = false
+    /// Fixed when the dialog opens, so its count is exactly what is resolved.
+    @State private var shownConflicts: Set<String> = []
 
     var body: some View {
         let status = coordinator.status
@@ -45,18 +47,26 @@ struct WorkoutSyncStatusView: View {
                 Button("今すぐ同期") { Task { await coordinator.syncNow() } }
                     .disabled(status.phase == .syncing)
                 if status.pending.conflicts > 0 {
-                    Button("競合を解決…") { confirmResolve = true }
+                    Button("競合を解決…") {
+                        shownConflicts = coordinator.openConflicts()
+                        confirmResolve = !shownConflicts.isEmpty
+                    }
+                    .disabled(status.phase == .syncing)
                 }
             }
             .font(.caption.weight(.semibold))
             .buttonStyle(.bordered)
         }
-        .confirmationDialog("競合している記録 \(status.pending.conflicts)件", isPresented: $confirmResolve, titleVisibility: .visible) {
-            Button("この端末の記録を残す") { coordinator.resolveAllConflicts(.useLocal) }
-            Button("サーバーの記録を使う", role: .destructive) { coordinator.resolveAllConflicts(.useServer) }
+        .confirmationDialog("競合している記録 \(shownConflicts.count)件", isPresented: $confirmResolve, titleVisibility: .visible) {
+            Button("この端末の記録を残す（サーバーを上書き）", role: .destructive) {
+                coordinator.resolveAllConflicts(.useLocal, shown: shownConflicts)
+            }
+            Button("サーバーの記録を使う（この端末を上書き）", role: .destructive) {
+                coordinator.resolveAllConflicts(.useServer, shown: shownConflicts)
+            }
             Button("キャンセル", role: .cancel) {}
         } message: {
-            Text("別の端末で変更された記録があります。サーバーで削除された記録は、この端末の記録を残せません。")
+            Text("\(shownConflicts.count)件すべてに同じ選択を適用します。選ばなかった側の内容は失われます。サーバーで削除された記録は、この端末の記録を残せず、競合のまま残ります。")
         }
     }
 

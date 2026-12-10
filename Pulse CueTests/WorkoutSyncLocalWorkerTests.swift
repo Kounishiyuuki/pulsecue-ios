@@ -78,15 +78,17 @@ struct WorkoutSyncLocalWorkerTests {
 
         // Device B, empty, restores all of it.
         #expect(await b.coordinator.syncNow() == .completed)
-        let restored = try b.context.fetch(FetchDescriptor<StepResult>())
-        let original = try a.context.fetch(FetchDescriptor<StepResult>())
+        // Scoped to this run's session: the local D1 keeps earlier runs.
+        let sid = session.id
+        let restored = try b.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }
+        let original = try a.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }
         #expect(restored.count == 4)
         for row in original {
             let copy = try #require(restored.first { $0.id == row.id })
             #expect(WorkoutSyncEngine.record(for: copy, stepTitles: [:]) == WorkoutSyncEngine.record(for: row, stepTitles: [:]))
             #expect(copy.ownerAccountID == account)
         }
-        let restoredSession = try #require(try b.context.fetch(FetchDescriptor<Session>()).first)
+        let restoredSession = try #require(try b.context.fetch(FetchDescriptor<Session>()).first { $0.id == sid })
         #expect(WorkoutSyncEngine.record(for: restoredSession) == WorkoutSyncEngine.record(for: session))
         #expect(b.coordinator.status.isFullySynced)
 
@@ -130,7 +132,7 @@ struct WorkoutSyncLocalWorkerTests {
         // Another account sees none of it.
         let other = try Self.device(account: UUID(), token: LocalWorker.tokenOther!)
         #expect(await other.coordinator.syncNow() == .completed)
-        #expect(try other.context.fetchCount(FetchDescriptor<StepResult>()) == 0)
+        #expect(try other.context.fetch(FetchDescriptor<StepResult>()).contains { $0.sessionId == sid } == false)
 
         // A retry of an already-acknowledged upload (its answer "lost") is
         // accepted as-is and duplicates nothing.
@@ -141,6 +143,6 @@ struct WorkoutSyncLocalWorkerTests {
         #expect(await a.coordinator.syncNow() == .completed)
         #expect(a.coordinator.status.isFullySynced)
         #expect(await b.coordinator.syncNow() == .completed)
-        #expect(try b.context.fetchCount(FetchDescriptor<StepResult>()) == 3)
+        #expect(try b.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 3)
     }
 }

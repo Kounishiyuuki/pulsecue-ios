@@ -437,6 +437,26 @@ struct WorkoutSyncTests {
         #expect(gone.actualReps == 4)
     }
 
+    @Test func aPulledRecordIsAcknowledgedAsTheServerStoresItNotAsThisDeviceReadsIt() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let sid = UUID()
+        // An older upload: a title the app does not keep, and an order index
+        // that is not the set index this device would send.
+        var session = Self.serverSession(sid); session.title = "朝"
+        let legacy = Self.serverResult(session: sid.uuidString) { $0.orderIndex = 7 }
+        let current = Self.serverResult(session: sid.uuidString, index: 1)
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        _ = try Self.engine().applyPull(Self.page(seq: 3, sessions: [session], results: [legacy, current]),
+                                        journal: &journal, in: context)
+        let plan = try Self.engine().pushPlan(journal: journal, in: context)
+        // The title alone never makes the session look edited...
+        #expect(plan.sessions.isEmpty)
+        // ...but the field the server does not hold as this device would is
+        // unsynced, sent on the server's revision, not taken as stored.
+        #expect(plan.stepResults.map(\.record.id) == [legacy.id])
+        #expect(plan.stepResults.map(\.baseChangeSeq) == [3])
+    }
+
     // MARK: - Restored history without routines
 
     @Test func restoredRecordsWithoutTheirRoutineFeedPreviousPerformanceAndProgress() throws {
@@ -613,6 +633,32 @@ struct WorkoutSyncTests {
         api.onUpload = { refused = c.resolveAllConflicts(.useServer) }
         #expect(await c.syncNow() == .completed)
         #expect(refused == -1)
+    }
+
+    @Test func onlyTheConflictsTheUserWasShownAreResolved() async throws {
+        let container = try Self.makeContainer()
+        let context = container.mainContext
+        let s = Self.session(context)
+        let shown = Self.result(context, s)
+        let later = Self.result(context, s, index: 1)
+        var journal = try Self.syncedJournal(context, seq: 2)
+        shown.actualReps = 3
+        later.actualReps = 4
+        var a = try #require(journal.stepResults[shown.id.uuidString]?.acked); a.reps = 10
+        _ = try Self.engine().applyPull(Self.page(seq: 4, results: [a]), journal: &journal, in: context)
+        let journals = Self.journalStore()
+        try journals.save(journal)
+        let c = Self.coordinator(container, ScriptedAPI(), WorkoutScopeAuthority(scope: .account(Self.account)), journals: journals)
+        let seen = c.openConflicts()
+        #expect(seen == ["r:" + shown.id.uuidString])
+        // A second conflict arrives after the dialog opened.
+        var b = try #require(journal.stepResults[later.id.uuidString]?.acked); b.reps = 11
+        _ = try Self.engine().applyPull(Self.page(seq: 5, results: [b]), journal: &journal, in: context)
+        try journals.save(journal)
+        #expect(c.resolveAllConflicts(.useServer, shown: seen) == 0)
+        #expect(shown.actualReps == 10)
+        #expect(later.actualReps == 4)
+        #expect(c.openConflicts() == ["r:" + later.id.uuidString])
     }
 
     @Test func guestRecordsAreSentOnlyAfterAdoption() throws {

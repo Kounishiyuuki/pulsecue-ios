@@ -77,6 +77,19 @@ struct WorkoutSyncEngine {
         )
     }
 
+    /// What the journal records for a record pulled from the server: the
+    /// server's own values, never this device's reading of them, so a field
+    /// an older upload left empty is not taken as already stored. Only the
+    /// fields the app does not keep (and always sends as nil) are blanked, so
+    /// they alone never make a record look edited.
+    static func acknowledged(_ r: WorkoutSyncSessionRecord) -> WorkoutSyncSessionRecord {
+        var r = r; r.title = nil; return r
+    }
+
+    static func acknowledged(_ r: WorkoutSyncStepResultRecord) -> WorkoutSyncStepResultRecord {
+        var r = r; r.completedAt = nil; return r
+    }
+
     /// The server's validation (`syncWorkouts.ts`), so one out-of-range value
     /// is held back instead of failing the whole upload with a 400 forever.
     static func isSendable(_ r: WorkoutSyncSessionRecord) -> Bool {
@@ -361,9 +374,9 @@ struct WorkoutSyncEngine {
                                   startedAt: values.startedAt, endedAt: values.endedAt, status: values.status,
                                   totalSeconds: values.totalSeconds, ownerAccountID: accountID)
             context.insert(session)
-            // Acknowledged as this device would send it, so a field the app
-            // does not keep (a title, say) never makes it look edited.
-            journal.sessions[key] = .init(changeSeq: pulled.changeSeq, acked: Self.record(for: session), conflict: nil)
+            // Acknowledged as the server stores it (`acknowledged`): a value
+            // the server lacks but this device fills in stays unsynced.
+            journal.sessions[key] = .init(changeSeq: pulled.changeSeq, acked: Self.acknowledged(server), conflict: nil)
             summary.created += 1
             return
         }
@@ -381,7 +394,7 @@ struct WorkoutSyncEngine {
             return
         }
         values.apply(to: local)
-        journal.sessions[key] = .init(changeSeq: pulled.changeSeq, acked: Self.record(for: local), conflict: nil)
+        journal.sessions[key] = .init(changeSeq: pulled.changeSeq, acked: Self.acknowledged(server), conflict: nil)
         summary.updated += 1
     }
 
@@ -446,7 +459,7 @@ struct WorkoutSyncEngine {
                                     done: values.done, ownerAccountID: accountID)
             values.apply(to: result)
             context.insert(result)
-            journal.stepResults[key] = .init(changeSeq: pulled.changeSeq, acked: Self.record(for: result, stepTitles: titles) ?? server, conflict: nil)
+            journal.stepResults[key] = .init(changeSeq: pulled.changeSeq, acked: Self.acknowledged(server), conflict: nil)
             summary.created += 1
             return
         }
@@ -464,7 +477,7 @@ struct WorkoutSyncEngine {
             return
         }
         values.apply(to: local)
-        journal.stepResults[key] = .init(changeSeq: pulled.changeSeq, acked: Self.record(for: local, stepTitles: titles) ?? server, conflict: nil)
+        journal.stepResults[key] = .init(changeSeq: pulled.changeSeq, acked: Self.acknowledged(server), conflict: nil)
         summary.updated += 1
     }
 
@@ -528,7 +541,7 @@ struct WorkoutSyncEngine {
                                        startedAt: values.startedAt, endedAt: values.endedAt, status: values.status,
                                        totalSeconds: values.totalSeconds, ownerAccountID: accountID))
             }
-            entry = .init(changeSeq: conflict.serverChangeSeq, acked: server, conflict: nil)
+            entry = .init(changeSeq: conflict.serverChangeSeq, acked: Self.acknowledged(server), conflict: nil)
         }
         journal.sessions[key] = entry
     }
@@ -565,7 +578,7 @@ struct WorkoutSyncEngine {
                     context.insert(result)
                 }
             }
-            entry = .init(changeSeq: conflict.serverChangeSeq, acked: server, conflict: nil)
+            entry = .init(changeSeq: conflict.serverChangeSeq, acked: Self.acknowledged(server), conflict: nil)
         }
         journal.stepResults[key] = entry
     }

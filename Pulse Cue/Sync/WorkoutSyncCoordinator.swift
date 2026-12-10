@@ -268,11 +268,21 @@ final class WorkoutSyncCoordinator: ObservableObject {
 
     // MARK: - Conflicts
 
-    /// Resolves every open conflict the same way. Returns how many could not
-    /// be (a tombstone cannot take the local copy; a record that cannot be
-    /// restored keeps its conflict).
+    /// The open conflicts as the user is shown them ("s:" session, "r:" set).
+    func openConflicts() -> Set<String> {
+        guard case let .account(accountID) = authority.scope,
+              case let .loaded(journal) = journals.load(for: accountID)
+        else { return [] }
+        return Set(journal.sessions.filter { $0.value.conflict != nil }.keys.map { "s:" + $0 })
+            .union(journal.stepResults.filter { $0.value.conflict != nil }.keys.map { "r:" + $0 })
+    }
+
+    /// Resolves the open conflicts the same way — only those in `shown` when
+    /// given, so one that appeared after the user confirmed is left for them
+    /// to see. Returns how many could not be (a tombstone cannot take the
+    /// local copy; a record that cannot be restored keeps its conflict).
     @discardableResult
-    func resolveAllConflicts(_ resolution: WorkoutSyncEngine.Resolution) -> Int {
+    func resolveAllConflicts(_ resolution: WorkoutSyncEngine.Resolution, shown: Set<String>? = nil) -> Int {
         // A running pass holds its own copy of the journal and would write it
         // over this resolution. Refused; the button is disabled meanwhile.
         guard !running else { return -1 }
@@ -283,10 +293,10 @@ final class WorkoutSyncCoordinator: ObservableObject {
         let engine = WorkoutSyncEngine(accountID: accountID)
         let context = container.mainContext
         var refused = 0
-        for key in journal.sessions.filter({ $0.value.conflict != nil }).keys {
+        for key in journal.sessions.filter({ $0.value.conflict != nil }).keys where shown?.contains("s:" + key) ?? true {
             do { try engine.resolveSession(key, resolution, journal: &journal, in: context, now: now()) } catch { refused += 1 }
         }
-        for key in journal.stepResults.filter({ $0.value.conflict != nil }).keys {
+        for key in journal.stepResults.filter({ $0.value.conflict != nil }).keys where shown?.contains("r:" + key) ?? true {
             do { try engine.resolveStepResult(key, resolution, journal: &journal, in: context, now: now()) } catch { refused += 1 }
         }
         guard commit(context, journal) else { status.phase = .failed(.saveFailed); return refused }
