@@ -8739,4 +8739,29 @@ struct FreeWorkoutPlateWeightTests {
         #expect(rows(model, bench).count == 2)
         #expect(rows(model, bench)[1].weightKg == 92.5)
     }
+
+    @Test func anAppliedWeightSurvivesARelaunchAsADraft() throws {
+        let storage = MemoryRestSnapshotStorage()
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let clock = RestClock(), expiry = RestExpiryQueue()
+        let timers = { RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
+                                      lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                                      scheduleExpiry: { expiry.schedule($0, $1) }) }
+        let launcher = FreeWorkoutLauncher(drafts: FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() }), restTimers: timers())
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        let bench = try #require(model.cards.first?.id)
+        #expect(model.applyPlateWeight(77.5, for: rows(model, bench)[0].ref))
+
+        // A new process over the same draft file and records.
+        let after = FreeWorkoutViewModel(session: model.session, context: context,
+                                         drafts: FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() }), restTimers: timers())
+        let row = try #require(rows(after, bench).first)
+        #expect(row.weightKg == 77.5 && row.state == .draft)
+        #expect(results(context).isEmpty)
+        #expect(after.activeRest == nil)
+    }
 }
