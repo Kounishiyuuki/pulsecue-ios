@@ -139,8 +139,10 @@ export async function createTestDatabase(): Promise<TestDatabase> {
 					...(row as Record<string, unknown>),
 				}));
 			}
-			statement.run(...bound);
-			return [];
+			const { changes } = statement.run(...bound) as { changes: number | bigint };
+			// D1 reports each batched write's `meta.changes`; the conditional
+			// upload reads it to spot a guard that failed inside the batch.
+			return Object.assign([], { changes: Number(changes) });
 		},
 	});
 
@@ -162,8 +164,9 @@ export async function createTestDatabase(): Promise<TestDatabase> {
 				throw error;
 			}
 			return rows.map((results) => ({
-				results,
+				results: [...results],
 				success: true,
+				meta: { changes: (results as { changes?: number }).changes ?? 0 },
 			})) as never;
 		},
 

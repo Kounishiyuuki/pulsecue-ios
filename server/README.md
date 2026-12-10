@@ -522,6 +522,33 @@ Sessions gain `routineId`, `dayDate`, `status` (kept as sent, e.g.
 - Rollback: the columns are additive and nullable. Do not drop them once
   clients have uploaded values; an older Worker simply ignores them.
 
+#### Conditional writes (`revisionVersion: 1`)
+
+Any session or step result may carry `baseChangeSeq`: the `changeSeq` the
+client last saw for that record, or `null` for "never seen on the server".
+
+| Stored state | Sent | Outcome |
+|---|---|---|
+| absent | `null` | written |
+| at `baseChangeSeq` | live or delete | written |
+| content already equal (absent fields count as equal) | any base | accepted, not written — the retry after a lost response |
+| tombstone | live, any base | conflict (never revived) |
+| anything else | — | conflict, not written |
+
+- The response lists every conditional record in exactly one of
+  `accepted` (`{id, changeSeq}`) or `conflicts` (`{id, server}`; `server` is
+  the stored row in pull shape, or `null`). A conflict is not an error: the
+  rest of the upload is written and the status is 200.
+- The upsert carries the same guard (`WHERE change_seq = ?`), so a write
+  that races another upload between the preflight and the batch changes
+  nothing and is reported as a conflict.
+- Without `baseChangeSeq` a record is written unconditionally, as before,
+  and a live write onto a tombstone still fails the request with 409.
+- `revisionVersion: 1` is in every upload and pull response of a server
+  that honours this. A client must not send conditional writes as if they
+  were honoured unless it sees it: an older server drops `baseChangeSeq` and
+  overwrites.
+
 #### Limits, and where they come from
 
 One upload writes at most **500 records, sessions and step results counted

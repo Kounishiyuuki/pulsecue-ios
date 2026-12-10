@@ -25,6 +25,7 @@ import {
 	SyncCorruptSequenceError,
 	SyncDuplicateIdError,
 	SyncInvalidDropParentError,
+	REVISION_VERSION,
 	SET_METADATA_VERSION,
 	SyncOwnershipError,
 	SyncPayloadTooLargeError,
@@ -34,7 +35,7 @@ import {
 	pullWorkoutData,
 	uploadWorkoutData,
 } from "../db/workoutSync";
-import type { AuthedEnv } from "../types";
+import type { AuthedEnv, StepResultRow, WorkoutSessionRow } from "../types";
 
 /**
  * The page size for a pull, and the per-array ceiling for an upload.
@@ -56,6 +57,8 @@ const sessionSchema = z.object({
 	dayDate: z.number().int().nullable().optional(),
 	status: z.string().min(1).max(32).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/).nullable().optional(),
 	totalSeconds: z.number().int().min(0).max(864_000).nullable().optional(),
+	// Conditional write (REVISION_VERSION). Absent: unconditional, as before.
+	baseChangeSeq: z.number().int().min(0).nullable().optional(),
 });
 
 const stepResultSchema = z.object({
@@ -87,6 +90,7 @@ const stepResultSchema = z.object({
 	memo: z.string().max(2000).nullable().optional(),
 	plannedSetsAtExecution: z.number().int().min(0).max(1000).nullable().optional(),
 	exerciseIdAtExecution: z.string().min(1).max(200).nullable().optional(),
+	baseChangeSeq: z.number().int().min(0).nullable().optional(),
 });
 
 const uploadSchema = z
@@ -125,7 +129,27 @@ export function makeUploadWorkoutsHandler(deps: { now?: () => number } = {}) {
 				},
 				now,
 			);
-			return c.json({ ...result, setMetadataVersion: SET_METADATA_VERSION });
+			return c.json({
+				changeSeq: result.changeSeq,
+				sessions: result.sessions,
+				stepResults: result.stepResults,
+				setMetadataVersion: SET_METADATA_VERSION,
+				revisionVersion: REVISION_VERSION,
+				// Per record. A conditional record is in exactly one of these;
+				// a conflict was not written, and `server` is what is stored
+				// (null if nothing is) so the client can decide without a pull.
+				accepted: result.accepted,
+				conflicts: {
+					sessions: result.conflicts.sessions.map(({ id, server }) => ({
+						id,
+						server: server === null ? null : sessionDTO(server),
+					})),
+					stepResults: result.conflicts.stepResults.map(({ id, server }) => ({
+						id,
+						server: server === null ? null : stepResultDTO(server),
+					})),
+				},
+			});
 		} catch (error) {
 			if (error instanceof SyncOwnershipError) {
 				// The payload references a session this user does not have. No
@@ -193,42 +217,51 @@ export async function handlePullWorkouts(c: Context<AuthedEnv>) {
 		// Present only on a server that stores all of 0007's fields: a client
 		// that sees it may read a null below as "none recorded".
 		setMetadataVersion: SET_METADATA_VERSION,
-		sessions: data.sessions.map((row) => ({
-			id: row.id,
-			startedAt: row.started_at,
-			endedAt: row.ended_at,
-			title: row.title,
-			routineId: row.routine_id,
-			dayDate: row.day_date,
-			status: row.status,
-			totalSeconds: row.total_seconds,
-			changeSeq: row.change_seq,
-			deleted: row.deleted_at !== null,
-		})),
-		stepResults: data.stepResults.map((row) => ({
-			id: row.id,
-			sessionId: row.session_id,
-			exerciseName: row.exercise_name,
-			orderIndex: row.order_index,
-			reps: row.reps,
-			weightKg: row.weight_kg,
-			durationSeconds: row.duration_seconds,
-			completedAt: row.completed_at,
-			repsInReserve: row.reps_in_reserve,
-			setType: row.set_type,
-			dropParentResultId: row.drop_parent_result_id,
-			supersetGroupIdAtExecution: row.superset_group_id,
-			supersetPositionAtExecution: row.superset_position,
-			stepId: row.step_id,
-			setIndex: row.set_index,
-			done: row.done === null ? null : row.done === 1,
-			memo: row.memo,
-			plannedSetsAtExecution: row.planned_sets_at_execution,
-			exerciseIdAtExecution: row.exercise_id_at_execution,
-			changeSeq: row.change_seq,
-			deleted: row.deleted_at !== null,
-		})),
+		revisionVersion: REVISION_VERSION,
+		sessions: data.sessions.map(sessionDTO),
+		stepResults: data.stepResults.map(stepResultDTO),
 	});
+}
+
+function sessionDTO(row: WorkoutSessionRow) {
+	return {
+		id: row.id,
+		startedAt: row.started_at,
+		endedAt: row.ended_at,
+		title: row.title,
+		routineId: row.routine_id,
+		dayDate: row.day_date,
+		status: row.status,
+		totalSeconds: row.total_seconds,
+		changeSeq: row.change_seq,
+		deleted: row.deleted_at !== null,
+	};
+}
+
+function stepResultDTO(row: StepResultRow) {
+	return {
+		id: row.id,
+		sessionId: row.session_id,
+		exerciseName: row.exercise_name,
+		orderIndex: row.order_index,
+		reps: row.reps,
+		weightKg: row.weight_kg,
+		durationSeconds: row.duration_seconds,
+		completedAt: row.completed_at,
+		repsInReserve: row.reps_in_reserve,
+		setType: row.set_type,
+		dropParentResultId: row.drop_parent_result_id,
+		supersetGroupIdAtExecution: row.superset_group_id,
+		supersetPositionAtExecution: row.superset_position,
+		stepId: row.step_id,
+		setIndex: row.set_index,
+		done: row.done === null ? null : row.done === 1,
+		memo: row.memo,
+		plannedSetsAtExecution: row.planned_sets_at_execution,
+		exerciseIdAtExecution: row.exercise_id_at_execution,
+		changeSeq: row.change_seq,
+		deleted: row.deleted_at !== null,
+	};
 }
 
 /** The request was valid and the server will never accept it. */

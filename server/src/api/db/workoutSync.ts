@@ -42,6 +42,12 @@ export interface WorkoutSessionInput {
 	dayDate?: EpochSeconds | null;
 	status?: string | null;
 	totalSeconds?: number | null;
+	/**
+	 * The `changeSeq` this edit was based on (see `REVISION_VERSION`).
+	 * Absent: an unconditional write, as before. `null`: "I have never seen
+	 * this record on the server" — written only if it does not exist yet.
+	 */
+	baseChangeSeq?: number | null;
 }
 
 export interface StepResultInput {
@@ -70,6 +76,8 @@ export interface StepResultInput {
 	memo?: string | null;
 	plannedSetsAtExecution?: number | null;
 	exerciseIdAtExecution?: string | null;
+	/** See `WorkoutSessionInput.baseChangeSeq`. */
+	baseChangeSeq?: number | null;
 }
 
 /**
@@ -80,11 +88,41 @@ export interface StepResultInput {
  */
 export const SET_METADATA_VERSION = 1;
 
+/**
+ * Present in every response from a server that honours `baseChangeSeq`.
+ *
+ * A record sent with `baseChangeSeq` is written only when the stored row is
+ * still at that revision (or, for `null`, does not exist). Otherwise it is
+ * not written and comes back in `conflicts` with what the server holds, so a
+ * stale device can never silently overwrite a newer record, and the client
+ * keeps its own edit until someone decides. A re-send whose content already
+ * matches what is stored — the retry after a lost response — is accepted
+ * without writing, so it can neither conflict with itself nor duplicate.
+ */
+export const REVISION_VERSION = 1;
+
+/** A record the server accepted, and the revision it now has. */
+export interface AcceptedRecord {
+	id: string;
+	changeSeq: number;
+}
+
+/** A conditional record that was not written. `server` is null if absent. */
+export interface ConflictRecord<Row> {
+	id: string;
+	server: Row | null;
+}
+
 export interface UploadResult {
 	/** The sequence every row in this upload was written at. */
 	changeSeq: number;
 	sessions: number;
 	stepResults: number;
+	accepted: { sessions: AcceptedRecord[]; stepResults: AcceptedRecord[] };
+	conflicts: {
+		sessions: ConflictRecord<WorkoutSessionRow>[];
+		stepResults: ConflictRecord<StepResultRow>[];
+	};
 }
 
 /**
@@ -103,9 +141,11 @@ export interface UploadResult {
  *   step-result session preflight    ceil(500/90)           6
  *   tombstone preflight (both tables, <= 500 ids)           7
  *   drop parent preflight (0007)     ceil(500/90)           6
+ *   stored rows for conditional writes (both tables)       7
+ *   re-read of rows whose guard failed in the batch         7
  *   batch: sequence bump + 500 mutations + final read     502
  *                                                       -----
- *                                                         523
+ *                                                         537
  *
  * Comfortably under 1000, with room for a query someone adds later without
  * recounting. `MAX_SYNC_ROWS_PER_SEQUENCE` must stay >= this number; a test
@@ -264,6 +304,8 @@ export async function uploadWorkoutData(
 			changeSeq: await activeUserChangeSeq(db, userId),
 			sessions: 0,
 			stepResults: 0,
+			accepted: { sessions: [], stepResults: [] },
+			conflicts: { sessions: [], stepResults: [] },
 		};
 	}
 
@@ -275,11 +317,40 @@ export async function uploadWorkoutData(
 	// A tombstone is terminal. Detected up front so the client is told its
 	// upload was refused, rather than having the database abort the batch and
 	// the request fail as an opaque error.
-	await assertNoTombstoneResurrection(db, userId, sessions, stepResults);
+	// Only unconditional rows: a conditional one that meets a tombstone is a
+	// conflict reported for that record, not a refusal of the whole upload.
+	await assertNoTombstoneResurrection(
+		db,
+		userId,
+		sessions.filter(isUnconditional),
+		stepResults.filter(isUnconditional),
+	);
 
 	// A drop's parent must be a set of the same session. One not yet stored
 	// is allowed: it may arrive in a later upload.
 	await assertDropParentsConsistent(db, userId, stepResults);
+
+	const sessionPlan = planConditional(
+		sessions,
+		await storedRows<WorkoutSessionRow>(db, "workout_sessions", userId, sessions),
+		sessionMatches,
+	);
+	const stepPlan = planConditional(
+		stepResults,
+		await storedRows<StepResultRow>(db, "step_results", userId, stepResults),
+		stepResultMatches,
+	);
+
+	if (sessionPlan.write.length === 0 && stepPlan.write.length === 0) {
+		// Every record was a no-op retry or a conflict: nothing to publish.
+		return {
+			changeSeq: await activeUserChangeSeq(db, userId),
+			sessions: 0,
+			stepResults: 0,
+			accepted: { sessions: sessionPlan.unchanged, stepResults: stepPlan.unchanged },
+			conflicts: { sessions: sessionPlan.conflicts, stepResults: stepPlan.conflicts },
+		};
+	}
 
 	const statements: SqlStatement[] = [
 		// First, and inside the same transaction as everything below.
@@ -288,10 +359,10 @@ export async function uploadWorkoutData(
 			.bind(userId),
 	];
 
-	for (const session of sessions) {
+	for (const session of sessionPlan.write) {
 		statements.push(sessionUpsert(db, userId, session, now));
 	}
-	for (const result of stepResults) {
+	for (const result of stepPlan.write) {
 		statements.push(stepResultUpsert(db, userId, result, now));
 	}
 
@@ -320,11 +391,172 @@ export async function uploadWorkoutData(
 
 	const changeSeq = readSequenceFromBatch(batchResults);
 
+	// A conditional row whose guard failed inside the batch — another upload
+	// moved it between the preflight read and this write — changed nothing.
+	// It is a conflict, never reported as accepted.
+	const changed = (index: number) =>
+		Number((batchResults[index] as { meta?: { changes?: number } }).meta?.changes ?? 1) > 0;
+	const sessionOutcome = splitOutcome(sessionPlan.write, (i) => changed(1 + i), changeSeq);
+	const stepOutcome = splitOutcome(
+		stepPlan.write,
+		(i) => changed(1 + sessionPlan.write.length + i),
+		changeSeq,
+	);
+	const raced = {
+		sessions: await storedRows<WorkoutSessionRow>(db, "workout_sessions", userId, sessionOutcome.raced),
+		stepResults: await storedRows<StepResultRow>(db, "step_results", userId, stepOutcome.raced),
+	};
+
 	return {
 		changeSeq,
-		sessions: sessions.length,
-		stepResults: stepResults.length,
+		sessions: sessionOutcome.accepted.length,
+		stepResults: stepOutcome.accepted.length,
+		accepted: {
+			sessions: [...sessionPlan.unchanged, ...sessionOutcome.accepted],
+			stepResults: [...stepPlan.unchanged, ...stepOutcome.accepted],
+		},
+		conflicts: {
+			sessions: [
+				...sessionPlan.conflicts,
+				...sessionOutcome.raced.map((row) => ({ id: row.id, server: raced.sessions.get(row.id) ?? null })),
+			],
+			stepResults: [
+				...stepPlan.conflicts,
+				...stepOutcome.raced.map((row) => ({ id: row.id, server: raced.stepResults.get(row.id) ?? null })),
+			],
+		},
 	};
+}
+
+function isUnconditional(row: { baseChangeSeq?: number | null }): boolean {
+	return row.baseChangeSeq === undefined;
+}
+
+/**
+ * Sorts conditional records before anything is written.
+ *
+ * - base matches the stored revision (or `null` and nothing stored): write.
+ * - content already equals what is stored: accept without writing. This is
+ *   the retry after a lost response — the server already holds this edit at
+ *   a newer revision, and the client only needs to learn that revision.
+ * - otherwise: conflict, with the stored row (tombstones included).
+ *
+ * Unconditional rows are written as before.
+ */
+function planConditional<In extends { id: string; baseChangeSeq?: number | null }, Row extends { id: string; change_seq: number }>(
+	rows: In[],
+	stored: Map<string, Row>,
+	matches: (row: In, stored: Row) => boolean,
+): { write: In[]; unchanged: AcceptedRecord[]; conflicts: ConflictRecord<Row>[] } {
+	const write: In[] = [];
+	const unchanged: AcceptedRecord[] = [];
+	const conflicts: ConflictRecord<Row>[] = [];
+	for (const row of rows) {
+		if (isUnconditional(row)) {
+			write.push(row);
+			continue;
+		}
+		const current = stored.get(row.id) as (Row & { deleted_at?: number | null }) | undefined;
+		const revives = current?.deleted_at != null && !(row as { deleted?: boolean }).deleted;
+		if (current !== undefined && matches(row, current)) {
+			unchanged.push({ id: row.id, changeSeq: current.change_seq });
+		} else if (
+			// A tombstone is terminal whatever the base: reported, not aborted.
+			!revives &&
+			(current === undefined ? row.baseChangeSeq === null : current.change_seq === row.baseChangeSeq)
+		) {
+			write.push(row);
+		} else {
+			conflicts.push({ id: row.id, server: current ?? null });
+		}
+	}
+	return { write, unchanged, conflicts };
+}
+
+function splitOutcome<In extends { id: string; baseChangeSeq?: number | null }>(
+	written: In[],
+	changed: (index: number) => boolean,
+	changeSeq: number,
+): { accepted: AcceptedRecord[]; raced: In[] } {
+	const accepted: AcceptedRecord[] = [];
+	const raced: In[] = [];
+	written.forEach((row, index) => {
+		if (isUnconditional(row) || changed(index)) accepted.push({ id: row.id, changeSeq });
+		else raced.push(row);
+	});
+	return { accepted, raced };
+}
+
+/** The stored rows (tombstones included) for the conditional ids given. */
+async function storedRows<Row extends { id: string }>(
+	db: SqlDatabase,
+	table: "workout_sessions" | "step_results",
+	userId: string,
+	rows: { id: string; baseChangeSeq?: number | null }[],
+): Promise<Map<string, Row>> {
+	const ids = rows.filter((row) => !isUnconditional(row)).map((row) => row.id);
+	const found = new Map<string, Row>();
+	for (const chunk of chunkIds(ids)) {
+		// The table name is a literal union, never caller input.
+		const { results } = await db
+			.prepare(
+				`SELECT * FROM ${table}
+				  WHERE user_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
+			)
+			.bind(userId, ...chunk)
+			.all<Row>();
+		for (const row of results) found.set(row.id, row);
+	}
+	return found;
+}
+
+/** A field the request left out keeps what is stored, so it always matches. */
+function same(sent: unknown, stored: unknown): boolean {
+	if (sent === undefined) return true;
+	const value = typeof sent === "boolean" ? (sent ? 1 : 0) : sent;
+	return (value ?? null) === stored;
+}
+
+function fieldsMatch<T extends object>(fields: Field<T>[], input: T, stored: Record<string, unknown>): boolean {
+	return fields.every(({ key, column }) => same(input[key], stored[column]));
+}
+
+function sessionMatches(input: WorkoutSessionInput, stored: WorkoutSessionRow): boolean {
+	if (input.deleted || stored.deleted_at !== null) {
+		return Boolean(input.deleted) && stored.deleted_at !== null;
+	}
+	return (
+		same(input.startedAt, stored.started_at) &&
+		same(input.endedAt ?? null, stored.ended_at) &&
+		same(input.title ?? null, stored.title) &&
+		fieldsMatch(SESSION_FIELDS, input, stored as unknown as Record<string, unknown>)
+	);
+}
+
+function stepResultMatches(input: StepResultInput, stored: StepResultRow): boolean {
+	if (input.deleted || stored.deleted_at !== null) {
+		return Boolean(input.deleted) && stored.deleted_at !== null;
+	}
+	return (
+		same(input.sessionId, stored.session_id) &&
+		same(input.exerciseName, stored.exercise_name) &&
+		same(input.orderIndex, stored.order_index) &&
+		same(input.reps ?? null, stored.reps) &&
+		same(input.weightKg ?? null, stored.weight_kg) &&
+		same(input.durationSeconds ?? null, stored.duration_seconds) &&
+		same(input.completedAt ?? null, stored.completed_at) &&
+		fieldsMatch(STEP_RESULT_FIELDS, input, stored as unknown as Record<string, unknown>)
+	);
+}
+
+/**
+ * The guard a conditional upsert carries, evaluated inside the batch.
+ * Unconditional: always update. `null` base: never update an existing row.
+ */
+function revisionGuard(table: string, base: number | null | undefined): { sql: string; binds: unknown[] } {
+	if (base === undefined) return { sql: "", binds: [] };
+	if (base === null) return { sql: " WHERE 0", binds: [] };
+	return { sql: ` WHERE ${table}.change_seq = ?`, binds: [base] };
 }
 
 function assertWithinRequestLimit(
@@ -418,7 +650,7 @@ function sessionUpsert(
 			   change_seq = excluded.change_seq,
 			   updated_at = excluded.updated_at,
 			   deleted_at = excluded.deleted_at,
-			   ${keepWhenAbsent("workout_sessions", SESSION_FIELDS)}`,
+			   ${keepWhenAbsent("workout_sessions", SESSION_FIELDS)}${revisionGuard("workout_sessions", session.baseChangeSeq).sql}`,
 		)
 		.bind(
 			session.id,
@@ -430,6 +662,7 @@ function sessionUpsert(
 			now,
 			session.deleted ? now : null,
 			...presentFields(SESSION_FIELDS, session),
+			...revisionGuard("workout_sessions", session.baseChangeSeq).binds,
 		);
 }
 
@@ -457,7 +690,7 @@ function stepResultUpsert(
 			   change_seq       = excluded.change_seq,
 			   updated_at       = excluded.updated_at,
 			   deleted_at       = excluded.deleted_at,
-			   ${keepWhenAbsent("step_results", STEP_RESULT_FIELDS)}`,
+			   ${keepWhenAbsent("step_results", STEP_RESULT_FIELDS)}${revisionGuard("step_results", result.baseChangeSeq).sql}`,
 		)
 		.bind(
 			result.id,
@@ -473,6 +706,7 @@ function stepResultUpsert(
 			now,
 			result.deleted ? now : null,
 			...presentFields(STEP_RESULT_FIELDS, result),
+			...revisionGuard("step_results", result.baseChangeSeq).binds,
 		);
 }
 
