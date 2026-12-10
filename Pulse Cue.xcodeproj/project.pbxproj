@@ -7,6 +7,13 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		91CDD24C0D104E48A4BB6FC8 /* WorkoutSyncLocalWorkerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D559B86A8384434E9C045BDB /* WorkoutSyncLocalWorkerTests.swift */; };
+		E7A9C6ADE1DE4B3F89576375 /* WorkoutSyncTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0830A80A01D4AF6B7ECE8A9 /* WorkoutSyncTests.swift */; };
+		00ED7642F9F040098692EBAC /* WorkoutSyncStatusView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C551AD2194E24F88BC733FB7 /* WorkoutSyncStatusView.swift */; };
+		42B0D8A3ADEB4FCEA6B001CE /* WorkoutSyncCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB76C70947E8497D917B91CB /* WorkoutSyncCoordinator.swift */; };
+		11390650A40441BEAEB78934 /* WorkoutSyncEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = EA0577D3672E414A91D1926F /* WorkoutSyncEngine.swift */; };
+		EF8CB1EDED1A41A2ADC2489A /* WorkoutSyncJournal.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70C5B69F30924EB1A34ED857 /* WorkoutSyncJournal.swift */; };
+		24BAC00C0F6848789DD0EEF0 /* WorkoutSyncWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78EF3F6F0DF14F15A9A85A85 /* WorkoutSyncWire.swift */; };
 		LA0000000000000000000011 /* PulseCueWidgetsBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000002 /* PulseCueWidgetsBundle.swift */; };
 		LA0000000000000000000012 /* RestLiveActivityWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000003 /* RestLiveActivityWidget.swift */; };
 		LA0000000000000000000013 /* RestActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = LA0000000000000000000005 /* RestActivityAttributes.swift */; };
@@ -422,6 +429,13 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		D559B86A8384434E9C045BDB /* WorkoutSyncLocalWorkerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutSyncLocalWorkerTests.swift; sourceTree = "<group>"; };
+		D0830A80A01D4AF6B7ECE8A9 /* WorkoutSyncTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutSyncTests.swift; sourceTree = "<group>"; };
+		C551AD2194E24F88BC733FB7 /* WorkoutSyncStatusView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings/WorkoutSyncStatusView.swift; sourceTree = "<group>"; };
+		BB76C70947E8497D917B91CB /* WorkoutSyncCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutSyncCoordinator.swift; sourceTree = "<group>"; };
+		EA0577D3672E414A91D1926F /* WorkoutSyncEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutSyncEngine.swift; sourceTree = "<group>"; };
+		70C5B69F30924EB1A34ED857 /* WorkoutSyncJournal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutSyncJournal.swift; sourceTree = "<group>"; };
+		78EF3F6F0DF14F15A9A85A85 /* WorkoutSyncWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutSyncWire.swift; sourceTree = "<group>"; };
 		LA0000000000000000000001 /* PulseCueWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = PulseCueWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		LA0000000000000000000002 /* PulseCueWidgetsBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PulseCueWidgetsBundle.swift; sourceTree = "<group>"; };
 		LA0000000000000000000003 /* RestLiveActivityWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RestLiveActivityWidget.swift; sourceTree = "<group>"; };
@@ -899,6 +913,7 @@
 				AAB10C0000000000000C0030E /* BodyGoalsSettingsSection.swift */,
 				AAB10C0000000000000C0040E /* HealthSettingsSection.swift */,
 				AAB10C0000000000000C0050E /* AccountSettingsSection.swift */,
+				C551AD2194E24F88BC733FB7 /* WorkoutSyncStatusView.swift */,
 				AAB10C0000000000000C0060E /* AppPreferencesSection.swift */,
 				AAB10C0000000000000D0020E /* FrostedCardSurface.swift */,
 				AAB10C0000000000000D0030E /* NumberFormat.swift */,
@@ -1145,6 +1160,10 @@
 			children = (
 				C0FFEE0000000000000C0001 /* AccountScopedSync.swift */,
 				C0FFEE0000000000000D0001 /* WorkoutDataScope.swift */,
+				BB76C70947E8497D917B91CB /* WorkoutSyncCoordinator.swift */,
+				EA0577D3672E414A91D1926F /* WorkoutSyncEngine.swift */,
+				70C5B69F30924EB1A34ED857 /* WorkoutSyncJournal.swift */,
+				78EF3F6F0DF14F15A9A85A85 /* WorkoutSyncWire.swift */,
 				C0FFEE00000000000E0003 /* HealthDataAdoption.swift */,
 				C0FFEE00000000000E0007 /* AccountLocalDataAdoption.swift */,
 				C0FFEE00000000000E000D /* AccountLocalDataCleanup.swift */,
@@ -1212,6 +1231,8 @@
 				F7DD274EE0BB40BD8A719368 /* PostStabilizationPresentationTests.swift */,
 				8E6B1244B9704A9CBE01DEE8 /* PlateCalculatorTests.swift */,
 				A4E26D96DB8146C1BC75489E /* RunnerStateDurabilityTests.swift */,
+				D559B86A8384434E9C045BDB /* WorkoutSyncLocalWorkerTests.swift */,
+				D0830A80A01D4AF6B7ECE8A9 /* WorkoutSyncTests.swift */,
 				2CA79116DC4E484480DB202A /* SessionHistoryPresentationTests.swift */,
 				B8283A333FDF4C32AECF0AF0 /* AccentContractGuardTests.swift */,
 				076A30F79B5B4EABB354F624 /* AppThemeContrastTests.swift */,
@@ -1576,6 +1597,10 @@
 				0B22E96C2DEA44F1A240BB25 /* Session.swift in Sources */,
 				C0FFEE0000000000000C0002 /* AccountScopedSync.swift in Sources */,
 				C0FFEE0000000000000D0002 /* WorkoutDataScope.swift in Sources */,
+				42B0D8A3ADEB4FCEA6B001CE /* WorkoutSyncCoordinator.swift in Sources */,
+				11390650A40441BEAEB78934 /* WorkoutSyncEngine.swift in Sources */,
+				EF8CB1EDED1A41A2ADC2489A /* WorkoutSyncJournal.swift in Sources */,
+				24BAC00C0F6848789DD0EEF0 /* WorkoutSyncWire.swift in Sources */,
 				C0FFEE00000000000E0004 /* HealthDataAdoption.swift in Sources */,
 				C0FFEE00000000000E0008 /* AccountLocalDataAdoption.swift in Sources */,
 				C0FFEE00000000000E000E /* AccountLocalDataCleanup.swift in Sources */,
@@ -1630,6 +1655,7 @@
 				AAB10C0000000000000C0030F /* BodyGoalsSettingsSection.swift in Sources */,
 				AAB10C0000000000000C0040F /* HealthSettingsSection.swift in Sources */,
 				AAB10C0000000000000C0050F /* AccountSettingsSection.swift in Sources */,
+				00ED7642F9F040098692EBAC /* WorkoutSyncStatusView.swift in Sources */,
 				AAB10C0000000000000C0060F /* AppPreferencesSection.swift in Sources */,
 				AAB10C0000000000000D0010F /* MacroTargets.swift in Sources */,
 				AAB10C0000000000000D0020F /* FrostedCardSurface.swift in Sources */,
@@ -1809,6 +1835,8 @@
 				4BE8D0C233FB47F2BE967AAC /* PostStabilizationPresentationTests.swift in Sources */,
 				D5E22CF58F0D439DACC3D83B /* PlateCalculatorTests.swift in Sources */,
 				A107A08C846D43698797ADD9 /* RunnerStateDurabilityTests.swift in Sources */,
+				91CDD24C0D104E48A4BB6FC8 /* WorkoutSyncLocalWorkerTests.swift in Sources */,
+				E7A9C6ADE1DE4B3F89576375 /* WorkoutSyncTests.swift in Sources */,
 				B027D5092DF94048802DDF29 /* SessionHistoryPresentationTests.swift in Sources */,
 				7A0696B64B9041C29FFD58A4 /* AccentContractGuardTests.swift in Sources */,
 				F38882727687487EB7D864ED /* AppThemeContrastTests.swift in Sources */,

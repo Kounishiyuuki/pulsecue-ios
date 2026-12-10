@@ -2149,6 +2149,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
             bodyWeightKg: WorkoutCalorieEstimator.bodyWeightKg(for: session.session, modelContext: context)
         )
         try? context.save()
+        NotificationCenter.default.post(name: .workoutRecordFinished, object: nil)
     }
 
     func discard() {

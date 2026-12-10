@@ -26,6 +26,7 @@ struct AccountSettingsSection: View {
     @EnvironmentObject private var authSession: AuthSessionStore
     @EnvironmentObject private var serverAccount: ServerAccountStore
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.workoutSync) private var workoutSync
 
     @State private var showLoginSheet = false
 
@@ -41,6 +42,11 @@ struct AccountSettingsSection: View {
                     authSession: authSession,
                     localDataCleanup: AccountLocalDataCleanup(container: modelContext.container, mainContext: modelContext)
                 )
+
+                if let workoutSync, WorkoutSyncFeature.isEnabled() {
+                    Divider().opacity(0.4)
+                    WorkoutSyncStatusView(coordinator: workoutSync)
+                }
 
                 // The local provider link, as its own fact and only when there
                 // is one. A link means a provider was attached to this device,

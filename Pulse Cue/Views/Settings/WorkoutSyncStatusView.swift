@@ -1,0 +1,89 @@
+//
+//  WorkoutSyncStatusView.swift
+//  Pulse Cue
+//
+//  The minimum the account section says about workout sync. Shown only while
+//  the feature is on and an account is in scope. It never says 同期済み unless
+//  the last pass completed and nothing is pending, in conflict or unresolved.
+//
+
+import SwiftUI
+
+private struct WorkoutSyncKey: EnvironmentKey {
+    static let defaultValue: WorkoutSyncCoordinator? = nil
+}
+
+extension EnvironmentValues {
+    var workoutSync: WorkoutSyncCoordinator? {
+        get { self[WorkoutSyncKey.self] }
+        set { self[WorkoutSyncKey.self] = newValue }
+    }
+}
+
+struct WorkoutSyncStatusView: View {
+    @ObservedObject var coordinator: WorkoutSyncCoordinator
+    @State private var confirmResolve = false
+
+    var body: some View {
+        let status = coordinator.status
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("トレーニング記録の同期")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                if status.phase == .syncing { ProgressView().controlSize(.small) }
+            }
+            Text(Self.summary(status))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let last = status.lastSyncedAt {
+                Text("最終同期: \(last.formatted(date: .abbreviated, time: .shortened))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            HStack {
+                Button("今すぐ同期") { Task { await coordinator.syncNow() } }
+                    .disabled(status.phase == .syncing)
+                if status.pending.conflicts > 0 {
+                    Button("競合を解決…") { confirmResolve = true }
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+        }
+        .confirmationDialog("競合している記録 \(status.pending.conflicts)件", isPresented: $confirmResolve, titleVisibility: .visible) {
+            Button("この端末の記録を残す") { coordinator.resolveAllConflicts(.useLocal) }
+            Button("サーバーの記録を使う", role: .destructive) { coordinator.resolveAllConflicts(.useServer) }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("別の端末で変更された記録があります。サーバーで削除された記録は、この端末の記録を残せません。")
+        }
+    }
+
+    static func summary(_ status: WorkoutSyncCoordinator.Status) -> String {
+        var parts: [String] = []
+        switch status.phase {
+        case .disabled: return "同期はオフです"
+        case .signedOut: return "サインインすると同期します"
+        case .syncing: parts.append("同期中")
+        case .idle: if status.isFullySynced { return "すべて同期済み" }
+        case let .failed(failure):
+            switch failure {
+            case .offline: parts.append("同期できませんでした（通信）。あとで再試行します")
+            case .unauthorized: parts.append("サインインし直してください")
+            case .serverNotSupported: parts.append("サーバーが未対応のため同期していません")
+            case .rejected: parts.append("サーバーが記録を受け付けませんでした")
+            case .journalUnreadable: parts.append("同期情報を読み込めないため停止しています")
+            case .saveFailed: parts.append("同期結果を保存できませんでした")
+            }
+        }
+        let p = status.pending
+        if p.unsynced > 0 { parts.append("未同期 \(p.unsynced)件") }
+        if p.conflicts > 0 { parts.append("競合 \(p.conflicts)件") }
+        if p.unresolved + p.unsendable + p.missingLocally > 0 {
+            parts.append("未解決 \(p.unresolved + p.unsendable + p.missingLocally)件")
+        }
+        if status.phase == .idle && parts.isEmpty { parts.append("同期待ち") }
+        return parts.joined(separator: " · ")
+    }
+}
