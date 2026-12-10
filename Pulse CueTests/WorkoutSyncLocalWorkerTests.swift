@@ -145,4 +145,131 @@ struct WorkoutSyncLocalWorkerTests {
         #expect(await b.coordinator.syncNow() == .completed)
         #expect(try b.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 3)
     }
+
+    /// Routines and workouts together (#306): what a new device needs to
+    /// train from where the old one left off, and what must never change.
+    @Test func routinesAndWorkoutsRoundTripThenEditConflictAndDelete() async throws {
+        let account = UUID()
+        let a = try Self.device(account: account, token: LocalWorker.tokenA!)
+        let b = try Self.device(account: account, token: LocalWorker.tokenB!)
+
+        // 1. A creates a routine with a superset.
+        let routine = Routine(name: "上半身 \(UUID().uuidString.prefix(4))")
+        routine.ownership = .account
+        routine.ownerAccountID = account
+        a.context.insert(routine)
+        let group = UUID()
+        let bench = Step(routineId: routine.id, order: 0, title: "ベンチプレス", sets: 3, repsTarget: 8, restSeconds: 120,
+                         exerciseId: "bench_press", supersetGroupId: group)
+        let row = Step(routineId: routine.id, order: 1, title: "ロウ", sets: 3, repsTarget: 10, restSeconds: 90,
+                       exerciseId: "seated_row", supersetGroupId: group)
+        let plank = Step(routineId: routine.id, order: 2, title: "プランク", sets: 1, repsTarget: 1, restSeconds: 60, exerciseId: "plank")
+        for step in [bench, row, plank] { step.ownerAccountID = account; a.context.insert(step) }
+
+        // 2–3. A records a workout on it: warm-up, working, drop, RIR, duration, superset as run.
+        let session = Session(routineId: routine.id, dayDate: Date(timeIntervalSince1970: 1_799_971_200),
+                              startedAt: Date(timeIntervalSince1970: 1_800_000_000), endedAt: Date(timeIntervalSince1970: 1_800_001_800),
+                              status: .completed, totalSeconds: 1800, ownerAccountID: account)
+        a.context.insert(session)
+        func set(_ step: Step, _ index: Int, reps: Int?, kg: Double?, _ configure: (StepResult) -> Void = { _ in }) -> StepResult {
+            let r = StepResult(sessionId: session.id, stepId: step.id, setIndex: index, done: true, actualReps: reps,
+                               ownerAccountID: account, weightKg: kg, plannedSetsAtExecution: step.sets,
+                               exerciseIdAtExecution: step.exerciseId, exerciseTitleAtExecution: step.title)
+            r.supersetGroupIdAtExecution = step.supersetGroupId
+            r.supersetPositionAtExecution = step.supersetGroupId == nil ? nil : step.order
+            configure(r)
+            a.context.insert(r)
+            return r
+        }
+        _ = set(bench, 0, reps: 12, kg: 40) { $0.setTypeRaw = "warmup" }
+        let working = set(bench, 1, reps: 8, kg: 80) { $0.repsInReserve = 2 }
+        _ = set(bench, 2, reps: 6, kg: 60) { $0.setTypeRaw = "drop"; $0.dropParentResultId = working.id }
+        _ = set(row, 0, reps: 10, kg: 50) { $0.repsInReserve = 1 }
+        _ = set(plank, 0, reps: nil, kg: nil) { $0.actualDurationSeconds = 45 }
+        try a.context.save()
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(a.coordinator.status.isFullySynced)
+
+        // 4–5. An empty B gets the routine and the workout.
+        #expect(await b.coordinator.syncNow() == .completed)
+        let rid = routine.id, sid = session.id
+        let routineOnB = try #require(try b.context.fetch(FetchDescriptor<Routine>()).first { $0.id == rid })
+        #expect(routineOnB.name == routine.name && routineOnB.ownership == .account && routineOnB.ownerAccountID == account)
+        let stepsOnB = try b.context.fetch(FetchDescriptor<Step>()).filter { $0.routineId == rid }.sorted { $0.order < $1.order }
+        #expect(stepsOnB.map(\.id) == [bench.id, row.id, plank.id])
+        #expect(stepsOnB.map(\.supersetGroupId) == [group, group, nil])
+        let resultsOnA = try a.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }
+        let resultsOnB = try b.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }
+        #expect(resultsOnB.count == 5)
+        for r in resultsOnA {
+            let copy = try #require(resultsOnB.first { $0.id == r.id })
+            #expect(WorkoutSyncEngine.record(for: copy, stepTitles: [:]) == WorkoutSyncEngine.record(for: r, stepTitles: [:]))
+        }
+        #expect(b.coordinator.status.isFullySynced)
+
+        // 6. History, previous performance and progression on B.
+        let sessionsB = try b.context.fetch(FetchDescriptor<Session>())
+        let allResultsB = try b.context.fetch(FetchDescriptor<StepResult>())
+        let previous = PreviousPerformanceQuery.latest(exerciseId: "bench_press", excludingSessionId: nil, expectedSets: 3,
+                                                       steps: stepsOnB, sessions: sessionsB, results: allResultsB)
+        #expect(previous != nil)
+        let insights = WorkoutProgressQuery.exerciseInsights(steps: stepsOnB, sessions: sessionsB, results: allResultsB)
+        #expect(insights.contains { $0.exerciseId == "bench_press" })
+        let historyBefore = resultsOnB.map { WorkoutSyncEngine.record(for: $0, stepTitles: [:]) }
+
+        // 7–8. B edits the routine (rename, reorder, superset undone) and A receives it.
+        routineOnB.name = "上半身（改）"
+        stepsOnB[0].order = 1; stepsOnB[1].order = 0
+        for step in stepsOnB { step.supersetGroupId = nil }
+        try b.context.save()
+        #expect(await b.coordinator.syncNow() == .completed)
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(routine.name == "上半身（改）")
+        let stepsOnA = try a.context.fetch(FetchDescriptor<Step>()).filter { $0.routineId == rid }.sorted { $0.order < $1.order }
+        #expect(stepsOnA.map(\.id) == [row.id, bench.id, plank.id])
+        #expect(stepsOnA.allSatisfy { $0.supersetGroupId == nil })
+
+        // 9. The past workout is exactly as recorded, superset included.
+        #expect(try a.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }
+            .map { WorkoutSyncEngine.record(for: $0, stepTitles: [:]) }.sorted { $0!.id < $1!.id }
+            == historyBefore.sorted { $0!.id < $1!.id })
+        #expect(working.supersetGroupIdAtExecution == group && working.supersetPositionAtExecution == 0)
+
+        // 10. Offline conflict: both edit; the later upload is a conflict, not an overwrite.
+        stepsOnB[2].restSeconds = 30
+        try b.context.save()
+        #expect(await b.coordinator.syncNow() == .completed)
+        plank.restSeconds = 75
+        try a.context.save()
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(plank.restSeconds == 75 && a.coordinator.status.pending.conflicts == 1)
+        #expect(a.coordinator.resolveAllConflicts(.useServer, shown: a.coordinator.openConflicts()) == 0)
+        #expect(plank.restSeconds == 30)
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(a.coordinator.status.isFullySynced)
+
+        // A retry after a lost answer duplicates nothing.
+        var journal = try a.journals.journalForSync(accountID: account)
+        journal.routines[rid.uuidString] = nil
+        try a.journals.save(journal)
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(a.coordinator.status.isFullySynced)
+
+        // Delete on B; A drops the routine and keeps its history.
+        // In the app the save hook queues this; here it is queued explicitly,
+        // since the hook is the app's (same call, idempotent).
+        try AccountScopedSyncStore().recordRoutineDeletion(routineOnB, in: b.context)
+        for step in try b.context.fetch(FetchDescriptor<Step>()).filter({ $0.routineId == rid }) { b.context.delete(step) }
+        b.context.delete(routineOnB)
+        try b.context.save()
+        #expect(await b.coordinator.syncNow() == .completed)
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(try a.context.fetch(FetchDescriptor<Routine>()).contains { $0.id == rid } == false)
+        #expect(try a.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 5)
+
+        // Another account sees none of it.
+        let other = try Self.device(account: UUID(), token: LocalWorker.tokenOther!)
+        #expect(await other.coordinator.syncNow() == .completed)
+        #expect(try other.context.fetch(FetchDescriptor<Routine>()).contains { $0.id == rid } == false)
+    }
 }

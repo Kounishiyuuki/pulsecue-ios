@@ -118,23 +118,29 @@ iOS client: `feature/workout-sync-client`（Draft PR）
   - 親が未到着・削除済み・後から不正だと分かった場合、client は送られた値のまま保存し、別の親へは付け替えない。アプリはそのリンクを「無効」として読む。
 - **Superset**: 記録時点の値（AtExecution）をそのまま往復させる。
 
-## 6. Routine / Step 同期（承認済みの後続。#306）
+## 6. Routine / Step 同期（#306）
 
-- **V20 で追加する field**（これ以外は変えない）:
-  - `Routine.ownerAccountID`
+- **V20 で追加した field**（これ以外は変えていない。すべて optional、lightweight）:
+  - `Routine.ownerAccountID` / `Routine.ownershipRaw`（`RoutineOwnership`: `account` / `guest` / `undetermined`。`nil` は未分類で、同期しない）
   - `Step.ownerAccountID`
-  - `Step.updatedAt`
-- **既存 Routine の owner の決め方**: ログイン中の account へ一律に割り当てない。
-  - 所有者は、その Routine を使った `Session.ownerAccountID` から決める。
-  - 使われていない Routine は guest とし、移行承認の対象にする。
-  - hidden（`origin = freeWorkout`）の Routine は、紐づく session の owner に合わせる。
-- **migration**: 実際の V19 store を使った test を行う。V1〜V19 の fingerprint は維持し、V19 の model を freeze する。
-- **server**:
-  - `routines` / `routine_steps` を `(user_id, id)` 主キーで持つ。
-  - tombstone 方式で、物理削除はしない。
-  - workout と同じ `baseChangeSeq` 規則を使う。
-- **hidden Routine**: 同期の対象にするが、一覧には出さない。
-- **履歴の保護**: Routine を削除しても、過去の `StepResult` の AtExecution field は変えない。`step_results.step_id` に外部キーは付けない。
+  - `Step.updatedAt`（既存 step は `nil`。過去の編集時刻を作らない。判定には使わない）
+  - V11〜V19 の `Routine` と V19 の `Step` を freeze し、V1〜V19 の fingerprint は変えていない。
+- **既存 Routine の owner**（`RoutineOwnershipBackfill`、起動時に1回・冪等・失敗しても止めない）: ログイン中の account には割り当てない。使った session の owner で決める。
+  - 1つの account だけ → その account
+  - guest だけ / 未使用 / 履歴削除済み → guest（移行承認で account に入る）
+  - 複数の owner → `undetermined`（ローカルではそのまま使える。同期・移行の対象にしない。設定に件数を表示）
+  - hidden（`freeWorkout`）も同じ規則。Step は Routine に合わせる。ID は変えない。
+- **新規・編集・削除**（`RoutineStamping`、`ModelContext.willSave`）: owner のない新規 Routine に作成時の scope を記録する（scope 未確定なら記録しない）。Step は Routine の owner を引き継ぎ、編集された Step に `updatedAt` を付ける。account の Routine を削除すると、同じ save で outbox に delete を積む。
+- **server**（migration 0008）: `routines` を `(user_id, id)` 主キーで持ち、steps は同じ行の JSON にする。
+  - 1 Routine = 1 revision。並べ替えや superset の変更が、別の端末に途中の状態で届かない。
+  - `baseChangeSeq` は必須（無条件の書き込みはない）。null は「無いときだけ作る」。内容が同じなら書かずに accepted。tombstone は復活しない。
+  - workout の行への外部キーは付けない。Routine を削除しても、session・step result は変わらない。
+- **client**: workout と同じ coordinator・journal・API client を使う。
+  - 処理の順番は routine の pull → routine の push → workout。routine の pull は GET で、capability の確認も兼ねる。server が 404 を返す（routine 同期がない）場合は、workout だけ同期する。
+  - 進行中の workout が使っている Routine は送らない。server からの変更も適用せず「未解決」にして、終了後の同期で適用する。
+  - 同期で書いた内容は stamping を止めて保存する。server の `updatedAt` をそのまま残し、再送の往復を起こさないため。
+  - `savedTrainingPlanId` / `planDayIndex` はこの端末だけの情報なので、送らない。適用しても消さない。
+- **履歴の保護**: Routine を編集・削除しても、過去の `StepResult` の AtExecution field は変えない。
 
 ## 7. タイミング・UI・feature gate
 
@@ -150,17 +156,25 @@ iOS client: `feature/workout-sync-client`（Draft PR）
 
 1. 本番 D1 に 0007 を適用する（列の追加のみ）。
 2. Worker を deploy する（`revisionVersion` が有効になる）。
-3. iOS client を出荷する（gate は off のまま）。
-4. 限られた利用者で gate を on にする。
-5. Routine 同期: V20 → server の routines migration → client。
+3. 旧形式（`baseChangeSeq` なし）の upload をする client がないことを確認し、`SYNC_REQUIRE_REVISION="true"` にする（#309）。
+4. 本番 D1 に 0008 を適用する（table の追加と、quota 列の追加のみ）。続けて routine 同期の Worker を deploy する。
+5. V20 の iOS client を出荷する（gate は off のまま）。
+6. 限られた利用者で gate を on にする。
 
 - **rollback**:
-  - Worker は旧版に戻してよい。旧版は `revisionVersion` を返さないので、client は送信を止める（記録は失われない）。
-  - 0007 の列は DROP しない。
-  - iOS は gate を off にすれば止まる。ローカルの記録には影響しない。
+  - Worker は旧版に戻してよい。
+    - `revisionVersion` を返さない版に戻すと、client は送信を止める。
+    - `/v1/sync/routines` がない版に戻すと、client は workout だけ同期する。
+    - どちらの場合も、記録は失われない。
+  - 0007 の列、0008 の table は DROP しない。
+  - `SYNC_REQUIRE_REVISION` は消せば元に戻る。
+  - iOS は gate を off にすれば止まる。
+  - **V20 は V19 に戻せない**。V20 で開いた store は、V19 の build では開けない。
 
 ## 9. 残っているリスク
 
-- 旧形式（base なし）の送信をする client が現れた場合、その client は無条件に上書きする（互換性のため）。現在の iOS は使っていない。
+- 旧形式（base なし）の送信をする client が現れた場合、`SYNC_REQUIRE_REVISION` を設定するまでは、その client が無条件に上書きする（互換性のため）。現在の iOS は使っていない。
 - conflict の解決は record 単位で、まとめて一括で選ぶ方式だけ。record ごとに選ぶ UI はまだない。
-- server 側に旧形式で保存された record（`title` や `completedAt` を持つもの）は、この client が送る値と形が違う。そのため、一度だけ「この端末の形」で ack される。
+- server に旧形式で保存された record は、server の値のまま ack する（app が保持しない `title` / `completedAt` だけは空にして比べる）。そのため、この端末が補った値は、未同期として一度送られる。
+- `undetermined` の Routine を確定させる UI は、まだない。
+- guest の Routine だけがあり、guest の workout がない場合、移行の確認画面が出るかどうかは確認していない。

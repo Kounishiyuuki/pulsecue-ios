@@ -208,6 +208,8 @@ struct WorkoutSyncEngine {
                 deletedResults.insert(key)
                 if entry.acked?.deleted == true { continue }
                 plan.stepResults.append(.init(record: record, baseChangeSeq: entry.changeSeq))
+            case .routine:
+                continue // `routinePushPlan`
             }
         }
 
@@ -593,6 +595,7 @@ struct WorkoutSyncEngine {
             switch item.entityType {
             case .session: clean = local.sessionRecords[key] != nil && journal.sessions[key]?.acked == local.sessionRecords[key] && journal.sessions[key]?.conflict == nil
             case .stepResult: clean = local.resultRecords[key] != nil && journal.stepResults[key]?.acked == local.resultRecords[key] && journal.stepResults[key]?.conflict == nil
+            case .routine: clean = false // routines queue deletes only
             }
             if clean { store.clear(item, in: context) }
         }
@@ -609,6 +612,9 @@ struct WorkoutSyncEngine {
         /// Acknowledged records missing locally with no delete queued: not
         /// deleted on the server, and not counted as synced.
         var missingLocally = 0
+        /// Routines used by several owners before V20: never synced until
+        /// settled. Shown, but not this account's to count as unsynced.
+        var ownerUndetermined = 0
     }
 
     func pending(journal: WorkoutSyncJournal, in context: ModelContext) throws -> Pending {
@@ -622,12 +628,14 @@ struct WorkoutSyncEngine {
             entry.acked?.deleted == false && entry.conflict == nil && local.results[key] == nil && !queuedDeletes.contains(key)
                 && journal.sessions[entry.acked?.sessionId ?? ""]?.acked?.deleted != true
         }.count
+        let routines = try routinePending(journal: journal, in: context)
         return Pending(
-            unsynced: plan.sessions.count + plan.stepResults.count,
+            unsynced: plan.sessions.count + plan.stepResults.count + routines.unsynced,
             conflicts: journal.conflictCount,
             unresolved: journal.unresolvedCount,
-            unsendable: local.unsendable.count,
-            missingLocally: missingSessions + missingResults
+            unsendable: local.unsendable.count + routines.unsendable,
+            missingLocally: missingSessions + missingResults + routines.missingLocally,
+            ownerUndetermined: routines.undetermined
         )
     }
 }

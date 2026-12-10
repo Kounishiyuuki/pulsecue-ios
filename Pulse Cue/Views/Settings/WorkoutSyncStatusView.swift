@@ -30,7 +30,7 @@ struct WorkoutSyncStatusView: View {
         let status = coordinator.status
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("トレーニング記録の同期")
+                Text("トレーニング記録とルーティンの同期")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 if status.phase == .syncing { ProgressView().controlSize(.small) }
@@ -76,7 +76,11 @@ struct WorkoutSyncStatusView: View {
         case .disabled: return "同期はオフです"
         case .signedOut: return "サインインすると同期します"
         case .syncing: parts.append("同期中")
-        case .idle: if status.isFullySynced { return "すべて同期済み" }
+        case .idle:
+            if status.isFullySynced {
+                guard status.pending.ownerUndetermined > 0 else { return "すべて同期済み" }
+                parts.append("すべて同期済み")
+            }
         case let .failed(failure):
             switch failure {
             case .offline: parts.append("同期できませんでした（通信）。あとで再試行します")
@@ -93,6 +97,7 @@ struct WorkoutSyncStatusView: View {
         if p.unresolved + p.unsendable + p.missingLocally > 0 {
             parts.append("未解決 \(p.unresolved + p.unsendable + p.missingLocally)件")
         }
+        if p.ownerUndetermined > 0 { parts.append("所有者が未確定のルーティン \(p.ownerUndetermined)件は同期しません") }
         if status.phase == .idle && parts.isEmpty { parts.append("同期待ち") }
         return parts.joined(separator: " · ")
     }

@@ -297,7 +297,7 @@ function conflict(c: Context<AuthedEnv>, correlationId: string) {
  * Only the resource is named. No counts — they would tell a client exactly
  * how much room is left to probe — and no ids, user or SQL.
  */
-function quotaExceeded(
+export function quotaExceeded(
 	c: Context<AuthedEnv>,
 	correlationId: string,
 	resource: StorageQuotaResource,
@@ -324,7 +324,7 @@ function quotaExceeded(
 }
 
 /** The account is no longer active, so sync is closed for it. */
-function accountGone(c: Context<AuthedEnv>, correlationId: string) {
+export function accountGone(c: Context<AuthedEnv>, correlationId: string) {
 	console.warn(
 		JSON.stringify({
 			event: "sync_rejected",
@@ -355,7 +355,7 @@ function accountGone(c: Context<AuthedEnv>, correlationId: string) {
  * The body carries no row counts, sequence numbers or SQL — only a code an
  * operator can search the logs for.
  */
-function invariantViolation(c: Context<AuthedEnv>, correlationId: string) {
+export function invariantViolation(c: Context<AuthedEnv>, correlationId: string) {
 	console.error(
 		JSON.stringify({
 			event: "sync_failed",
@@ -375,7 +375,7 @@ function invariantViolation(c: Context<AuthedEnv>, correlationId: string) {
 	);
 }
 
-function reject(
+export function reject(
 	c: Context<AuthedEnv>,
 	correlationId: string,
 	reason: string,
@@ -401,7 +401,7 @@ function reject(
 	);
 }
 
-async function readJson(c: Context<AuthedEnv>): Promise<unknown> {
+export async function readJson(c: Context<AuthedEnv>): Promise<unknown> {
 	try {
 		return await c.req.json();
 	} catch {

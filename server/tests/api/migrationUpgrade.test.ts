@@ -31,7 +31,7 @@ function rows(db: DatabaseSync, sql: string) {
 const triggers = [
 	"sessions_require_active_user",
 	"trg_users_create_storage_usage",
-	...["workout_sessions", "step_results"].flatMap((table) => [
+	...["workout_sessions", "step_results", "routines"].flatMap((table) => [
 		`trg_${table}_require_active_user_insert`,
 		`trg_${table}_require_active_user_update`,
 		`trg_${table}_tombstone_is_terminal`,

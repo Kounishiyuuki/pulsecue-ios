@@ -289,6 +289,9 @@ enum WorkoutSyncAPIError: Error, Equatable {
 protocol WorkoutSyncAPI {
     func upload(_ request: WorkoutSyncUploadRequest, sessionToken: String) async throws -> WorkoutSyncUploadResponse
     func pull(since: Int, sessionToken: String) async throws -> WorkoutSyncPullResponse
+    /// Routines (`RoutineSyncWire.swift`). Default: not supported (404).
+    func uploadRoutines(_ request: RoutineSyncUploadRequest, sessionToken: String) async throws -> RoutineSyncUploadResponse
+    func pullRoutines(since: Int, sessionToken: String) async throws -> RoutineSyncPullResponse
 }
 
 struct WorkoutSyncAPIClient: WorkoutSyncAPI {
@@ -323,6 +326,20 @@ struct WorkoutSyncAPIClient: WorkoutSyncAPI {
         return try decode(WorkoutSyncPullResponse.self, data)
     }
 
+    func uploadRoutines(_ request: RoutineSyncUploadRequest, sessionToken: String) async throws -> RoutineSyncUploadResponse {
+        let body: Data
+        do { body = try JSONEncoder().encode(request) } catch { throw WorkoutSyncAPIError.malformedResponse }
+        let (data, response) = try await send(path: "v1/sync/routines", method: "POST", body: body, token: sessionToken)
+        try classify(response, data)
+        return try decode(RoutineSyncUploadResponse.self, data)
+    }
+
+    func pullRoutines(since: Int, sessionToken: String) async throws -> RoutineSyncPullResponse {
+        let (data, response) = try await send(path: "v1/sync/routines?since=\(since)", method: "GET", body: nil, token: sessionToken)
+        try classify(response, data)
+        return try decode(RoutineSyncPullResponse.self, data)
+    }
+
     private func send(path: String, method: String, body: Data?, token: String) async throws -> (Data, HTTPURLResponse) {
         guard let baseURL, let url = URL(string: path, relativeTo: baseURL)?.absoluteURL else {
             throw WorkoutSyncAPIError.notConfigured
@@ -346,7 +363,9 @@ struct WorkoutSyncAPIClient: WorkoutSyncAPI {
         switch response.statusCode {
         case 200..<300: return
         case 401, 403: throw WorkoutSyncAPIError.unauthorized
-        case 400, 409, 413:
+        // 404: an endpoint this server does not have (routines on a server
+        // from before 0008). Not retried as if the network were down.
+        case 400, 404, 409, 413:
             struct Body: Decodable { struct E: Decodable { var code: String? }; var error: E? }
             let code = (try? JSONDecoder().decode(Body.self, from: data))?.error?.code
             throw WorkoutSyncAPIError.rejected(status: response.statusCode, code: code)

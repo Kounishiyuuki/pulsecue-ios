@@ -79,6 +79,8 @@ final class SyncCursor {
 enum SyncEntityType: String, Codable, CaseIterable {
     case session
     case stepResult
+    /// A routine and its steps, one record (`POST /v1/sync/routines`).
+    case routine
 }
 
 /// What the server should be told about an entity.
@@ -299,6 +301,8 @@ struct AccountScopedSyncStore {
     struct GuestAdoptionSummary: Equatable {
         var adoptedSessions: Int
         var adoptedStepResults: Int
+        /// Guest routines (`RoutineOwnership.guest`) adopted with them.
+        var adoptedRoutines = 0
 
         static let nothing = GuestAdoptionSummary(adoptedSessions: 0, adoptedStepResults: 0)
     }
@@ -384,11 +388,16 @@ struct AccountScopedSyncStore {
         fileprivate let sessions: [(row: Session, previousOwner: UUID?)]
         fileprivate let results: [(row: StepResult, previousOwner: UUID?)]
         fileprivate let outbox: [OutboxStep]
+        /// Guest routines and their steps. Never undetermined or unclassified
+        /// ones: those were not only this person's to hand over.
+        fileprivate var routines: [Routine] = []
+        fileprivate var routineSteps: [(row: Step, previousOwner: UUID?)] = []
 
-        var isEmpty: Bool { sessions.isEmpty && results.isEmpty }
+        var isEmpty: Bool { sessions.isEmpty && results.isEmpty && routines.isEmpty }
 
         var summary: GuestAdoptionSummary {
-            GuestAdoptionSummary(adoptedSessions: sessions.count, adoptedStepResults: results.count)
+            GuestAdoptionSummary(adoptedSessions: sessions.count, adoptedStepResults: results.count,
+                                 adoptedRoutines: routines.count)
         }
     }
 
@@ -405,6 +414,11 @@ struct AccountScopedSyncStore {
         func undo(in context: ModelContext) {
             for entry in plan.sessions { entry.row.ownerAccountID = entry.previousOwner }
             for entry in plan.results { entry.row.ownerAccountID = entry.previousOwner }
+            for routine in plan.routines {
+                routine.ownership = .guest
+                routine.ownerAccountID = nil
+            }
+            for entry in plan.routineSteps { entry.row.ownerAccountID = entry.previousOwner }
             for item in inserted { context.delete(item) }
             for step in plan.outbox {
                 guard let existing = step.existing else { continue }
@@ -445,11 +459,24 @@ struct AccountScopedSyncStore {
             outbox.append(try outboxStep(.stepResult, result.id, for: accountID, in: context))
         }
 
-        return AdoptionPlan(
+        var plan = AdoptionPlan(
             sessions: sessions.map { ($0, $0.ownerAccountID) },
             results: results.map { ($0, $0.ownerAccountID) },
             outbox: outbox
         )
+        guard context.hasRoutineOwnership else { return plan }
+        let guest = RoutineOwnership.guest.rawValue
+        var routines: [Routine] = []
+        for routine in try context.fetch(FetchDescriptor<Routine>(predicate: #Predicate { $0.ownershipRaw == guest })) {
+            // One this account already deleted stays deleted; it does not
+            // block adopting the rest.
+            if try isTombstoned(.routine, routine.id, for: accountID, in: context) { continue }
+            routines.append(routine)
+        }
+        let ids = Set(routines.map(\.id))
+        plan.routines = routines
+        plan.routineSteps = try context.fetch(FetchDescriptor<Step>()).filter { ids.contains($0.routineId) }.map { ($0, $0.ownerAccountID) }
+        return plan
     }
 
     /// Resolve one entity's queue entry, refusing anything already finished.
@@ -501,6 +528,11 @@ struct AccountScopedSyncStore {
 
         for entry in plan.sessions { entry.row.ownerAccountID = accountID }
         for entry in plan.results { entry.row.ownerAccountID = accountID }
+        for routine in plan.routines {
+            routine.ownership = .account
+            routine.ownerAccountID = accountID
+        }
+        for entry in plan.routineSteps { entry.row.ownerAccountID = accountID }
         for step in plan.outbox {
             if let existing = step.existing {
                 existing.mutation = .upsert
@@ -626,6 +658,14 @@ struct AccountScopedSyncStore {
             throw AccountScopedSyncError.parentOwnerMismatch(result.id)
         }
         try record(mutation, .stepResult, result.id, for: accountID, in: context, now: now)
+    }
+
+    /// Queue a routine's deletion, in the same save that deletes it. Only a
+    /// routine that is the account's (`RoutineOwnership.account`) is ever
+    /// told to the server; a guest's or an undetermined one is not.
+    func recordRoutineDeletion(_ routine: Routine, in context: ModelContext, now: Date = Date()) throws {
+        guard routine.ownership == .account, let accountID = routine.ownerAccountID else { return }
+        try record(.delete, .routine, routine.id, for: accountID, in: context, now: now)
     }
 
     /// Whether this account has already deleted this entity, for good.

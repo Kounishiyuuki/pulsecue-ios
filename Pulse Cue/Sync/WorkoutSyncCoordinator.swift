@@ -60,9 +60,13 @@ final class WorkoutSyncCoordinator: ObservableObject {
         var lastSyncedAt: Date?
         var pending = WorkoutSyncEngine.Pending()
 
-        /// "All synced" is said only when there is provably nothing left.
+        /// "All synced" is said only when there is provably nothing left of
+        /// this account's. Routines whose owner is undetermined are not the
+        /// account's until settled; they are shown, not counted.
         var isFullySynced: Bool {
-            phase == .idle && lastSyncedAt != nil && pending == WorkoutSyncEngine.Pending()
+            var counted = pending
+            counted.ownerUndetermined = 0
+            return phase == .idle && lastSyncedAt != nil && counted == WorkoutSyncEngine.Pending()
         }
     }
 
@@ -189,7 +193,46 @@ final class WorkoutSyncCoordinator: ObservableObject {
                 return fail(.serverNotSupported, journal: journal, engine: engine, context: context)
             }
 
-            // 2. Upload.
+            // 2. Routines, before workouts, so a session pulled below finds
+            //    its routine. Pulled first: the page (a GET, not rate
+            //    limited like uploads) says whether the server has routine
+            //    sync, and a local edit meeting a newer server version
+            //    becomes a conflict here instead of an upload. A server
+            //    without routine sync answers 404 and workouts go on alone.
+            do {
+                var moreRoutines = true
+                while moreRoutines {
+                    let page = try await api.pullRoutines(since: journal.routineCursor, sessionToken: token)
+                    guard alive() else { return .scopeChanged }
+                    guard RoutineSyncCapability.isSupported(routineSyncVersion: page.routineSyncVersion,
+                                                            revisionVersion: page.revisionVersion) else {
+                        return fail(.serverNotSupported, journal: journal, engine: engine, context: context)
+                    }
+                    guard page.changeSeq >= journal.routineCursor else { return fail(.rejected("cursor")) }
+                    var next = journal
+                    _ = try engine.applyRoutinePull(page, journal: &next, in: context, now: now())
+                    next.routineCursor = page.changeSeq
+                    guard commit(context, next) else { return fail(.saveFailed) }
+                    journal = next
+                    moreRoutines = page.hasMore
+                }
+                let routinePlan = try engine.routinePushPlan(journal: journal, in: context)
+                for item in routinePlan.localOnlyDeletes {
+                    try engine.store.confirmDeletion(.routine, item.entityID, for: accountID, in: context, now: now())
+                }
+                for batch in routinePlan.batches() {
+                    let response = try await api.uploadRoutines(batch, sessionToken: token)
+                    guard alive() else { return .scopeChanged }
+                    guard try engine.applyRoutineUpload(response, sent: batch, journal: &journal, in: context, now: now()) else {
+                        return fail(.serverNotSupported, journal: journal, engine: engine, context: context)
+                    }
+                    guard commit(context, journal) else { return fail(.saveFailed) }
+                }
+            } catch let WorkoutSyncAPIError.rejected(status, _) where status == 404 {
+                guard alive() else { return .scopeChanged }
+            }
+
+            // 3. Upload workouts.
             let plan = try engine.pushPlan(journal: journal, in: context)
             for item in plan.localOnlyDeletes {
                 // Never acknowledged by the server: nothing to tell it.
@@ -204,7 +247,7 @@ final class WorkoutSyncCoordinator: ObservableObject {
                 guard commit(context, journal) else { return fail(.saveFailed) }
             }
 
-            // 3. Pull until caught up. The cursor moves only after the page
+            // 4. Pull until caught up. The cursor moves only after the page
             //    is saved; a failed save leaves it where it was.
             var more = true
             while more {
@@ -248,9 +291,13 @@ final class WorkoutSyncCoordinator: ObservableObject {
     /// No rollback on failure: it would discard every unsaved change in the
     /// main context, the user's included. What sync applied and could not
     /// record is recognised by content on the next pass.
+    ///
+    /// Saved with `RoutineStamping` suspended: what sync wrote is the
+    /// server's, so a step keeps its `updatedAt` and a routine the server
+    /// deleted is not queued for deletion again.
     private func commit(_ context: ModelContext, _ journal: WorkoutSyncJournal) -> Bool {
         do {
-            if context.hasChanges { try context.save() }
+            if context.hasChanges { try RoutineStamping.withoutStamping { try context.save() } }
             try journals.save(journal)
             return true
         } catch {
@@ -268,13 +315,15 @@ final class WorkoutSyncCoordinator: ObservableObject {
 
     // MARK: - Conflicts
 
-    /// The open conflicts as the user is shown them ("s:" session, "r:" set).
+    /// The open conflicts as the user is shown them ("s:" session, "r:" set,
+    /// "t:" routine).
     func openConflicts() -> Set<String> {
         guard case let .account(accountID) = authority.scope,
               case let .loaded(journal) = journals.load(for: accountID)
         else { return [] }
         return Set(journal.sessions.filter { $0.value.conflict != nil }.keys.map { "s:" + $0 })
             .union(journal.stepResults.filter { $0.value.conflict != nil }.keys.map { "r:" + $0 })
+            .union(journal.routines.filter { $0.value.conflict != nil }.keys.map { "t:" + $0 })
     }
 
     /// Resolves the open conflicts the same way — only those in `shown` when
@@ -298,6 +347,9 @@ final class WorkoutSyncCoordinator: ObservableObject {
         }
         for key in journal.stepResults.filter({ $0.value.conflict != nil }).keys where shown?.contains("r:" + key) ?? true {
             do { try engine.resolveStepResult(key, resolution, journal: &journal, in: context, now: now()) } catch { refused += 1 }
+        }
+        for key in journal.routines.filter({ $0.value.conflict != nil }).keys where shown?.contains("t:" + key) ?? true {
+            do { try engine.resolveRoutine(key, resolution, journal: &journal, in: context, now: now()) } catch { refused += 1 }
         }
         guard commit(context, journal) else { status.phase = .failed(.saveFailed); return refused }
         status.pending = (try? engine.pending(journal: journal, in: context)) ?? status.pending
