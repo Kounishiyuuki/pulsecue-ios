@@ -1385,6 +1385,10 @@ final class RunnerViewModel: ObservableObject {
     /// had been recorded.
     private func closeDrop(done: Bool) {
         guard let modelContext, let sessionId, let step = currentStep, let entry = drop else { return }
+        // The id must be on disk before the row it names (#293): a relaunch
+        // after the write then finds the row instead of writing a second
+        // drop. When it cannot be saved, nothing is written.
+        guard saveState() else { return }
         let outcome = StepResultWriter.insertDrop(
             in: modelContext, id: entry.resultId, sessionId: sessionId,
             ownerAccountID: session?.ownerAccountID, step: step, parentResultId: entry.parentResultId,
@@ -1542,8 +1546,10 @@ final class RunnerViewModel: ObservableObject {
         }
     }
 
-    private func saveState() {
-        guard let sessionId, let routineId else { return }
+    /// True once the state is on disk (`RunnerPersistence.save`).
+    @discardableResult
+    private func saveState() -> Bool {
+        guard let sessionId, let routineId else { return false }
         let state = RunnerPersistentState(
             sessionId: sessionId,
             routineId: routineId,
@@ -1566,7 +1572,7 @@ final class RunnerViewModel: ObservableObject {
             queuedDropCount: queuedDropCount > 0 ? queuedDropCount : nil,
             supersetMembers: supersetMembers.isEmpty ? nil : supersetMembers
         )
-        RunnerPersistence.save(state, scope: scope)
+        return RunnerPersistence.save(state, scope: scope)
     }
 
     private func restoreIfPossible() {
