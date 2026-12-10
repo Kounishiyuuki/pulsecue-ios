@@ -222,6 +222,18 @@ describe("conditional writes", () => {
 		expect(stored?.reps).toBe(30);
 	});
 
+	it("holds back the step results of a refused session the server does not have", async () => {
+		const { upload, pull } = await setup();
+		const refused = await upload({
+			sessions: [session("gone", { baseChangeSeq: 7 })],
+			stepResults: [result("r1", "gone", { baseChangeSeq: null }), result("r2", "gone")],
+		});
+		expect(refused.status).toBe(200);
+		expect(refused.body.conflicts.sessions).toEqual([{ id: "gone", server: null }]);
+		expect(refused.body.conflicts.stepResults.map((row) => row.id).sort()).toEqual(["r1", "r2"]);
+		expect((await pull()).stepResults).toEqual([]);
+	});
+
 	it("refuses a negative or fractional base", async () => {
 		const { upload } = await setup();
 		expect((await upload({ sessions: [session("s1", { baseChangeSeq: -1 })] })).status).toBe(400);

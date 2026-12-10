@@ -340,6 +340,23 @@ export async function uploadWorkoutData(
 		await storedRows<StepResultRow>(db, "step_results", userId, stepResults),
 		stepResultMatches,
 	);
+	// A session refused here that the server does not have cannot take step
+	// results: writing them would fail the foreign key and abort everything.
+	// They wait with their session, reported as conflicts.
+	const missingSessions = new Set(
+		sessionPlan.conflicts.filter((row) => row.server === null).map((row) => row.id),
+	);
+	if (missingSessions.size > 0) {
+		const orphaned = stepPlan.write.filter((row) => missingSessions.has(row.sessionId));
+		const stored = await storedRows<StepResultRow>(
+			db,
+			"step_results",
+			userId,
+			orphaned.map((row) => ({ id: row.id, baseChangeSeq: null })),
+		);
+		stepPlan.write = stepPlan.write.filter((row) => !missingSessions.has(row.sessionId));
+		stepPlan.conflicts.push(...orphaned.map((row) => ({ id: row.id, server: stored.get(row.id) ?? null })));
+	}
 
 	if (sessionPlan.write.length === 0 && stepPlan.write.length === 0) {
 		// Every record was a no-op retry or a conflict: nothing to publish.
