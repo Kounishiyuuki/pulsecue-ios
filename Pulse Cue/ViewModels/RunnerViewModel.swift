@@ -1546,6 +1546,26 @@ final class RunnerViewModel: ObservableObject {
         }
     }
 
+    /// A restored set that is already recorded comes back with what was
+    /// recorded, not with older typed values the state may still carry — the
+    /// state behind its row when the process ended (#293). Completing it
+    /// again then rewrites the same values. The row decides; a drop sharing
+    /// nothing with this set is never read as it.
+    private func adoptRecordedValuesForCurrentSet() {
+        guard let modelContext, let sessionId, let step = currentStep else { return }
+        let stepId = step.id
+        let setIndex = currentSetIndex
+        let descriptor = FetchDescriptor<StepResult>(
+            predicate: #Predicate<StepResult> {
+                $0.sessionId == sessionId && $0.stepId == stepId && $0.setIndex == setIndex
+            }
+        )
+        guard let recorded = (try? modelContext.fetch(descriptor))?.first(where: { !DropParentLink.isDrop($0) }) else { return }
+        if let reps = recorded.actualReps { currentReps = max(0, reps) }
+        currentWeightKg = SetWeight.validated(recorded.weightKg)
+        if let seconds = recorded.actualDurationSeconds { currentDuration = DurationEntry(totalSeconds: seconds) }
+    }
+
     /// True once the state is on disk (`RunnerPersistence.save`).
     @discardableResult
     private func saveState() -> Bool {
@@ -1634,6 +1654,7 @@ final class RunnerViewModel: ObservableObject {
 
         if phase == .exercise {
             restoreDrop(state)
+            if drop == nil { adoptRecordedValuesForCurrentSet() }
         }
 
         // The saved rest only: one a restored drop group just started is

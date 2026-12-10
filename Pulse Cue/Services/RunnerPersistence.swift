@@ -115,6 +115,8 @@ struct RunnerPersistence {
     /// Per-slot storage replacing the file, for fault-injection tests only.
     /// Keyed by slot so tests on other slots are untouched.
     static var storageOverrides: [String: any RestSnapshotStorage] = [:]
+    /// Where an unusable file is set aside, per slot, for tests only.
+    static var quarantineOverrides: [String: any RestSnapshotStorage] = [:]
 
     /// The slot for a scope, or nil when there is no honest one.
     static func key(for scope: WorkoutDataScope) -> String? {
@@ -137,6 +139,25 @@ struct RunnerPersistence {
             .appendingPathComponent("\(key).json"))
     }
 
+    /// A new file beside the slot for a file this build cannot use, so
+    /// starting a workout never destroys what a later build (or a damaged
+    /// write) left. Each one gets its own name; nothing reads them back.
+    private static func quarantine(for key: String) -> (any RestSnapshotStorage)? {
+        if let override = quarantineOverrides[key] { return override }
+        guard let base = try? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ) else { return nil }
+        return FileRestSnapshotStorage(url: base.appendingPathComponent("RunnerState", isDirectory: true)
+            .appendingPathComponent("\(key).unreadable-\(UUID().uuidString).json"))
+    }
+
+    private static func isUsable(_ data: Data) -> Bool {
+        struct Version: Decodable { var version: Int }
+        guard let version = try? JSONDecoder().decode(Version.self, from: data),
+              version.version == RunnerStateSnapshot.currentVersion else { return false }
+        return (try? JSONDecoder().decode(RunnerStateSnapshot.self, from: data)) != nil
+    }
+
     private static func encode(_ state: RunnerPersistentState) -> Data? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -150,6 +171,25 @@ struct RunnerPersistence {
         guard let key = key(for: scope), let storage = storage(for: key), let data = encode(state) else {
             log.error("Runner state not saved: no slot, storage or encoding")
             return false
+        }
+        // What is there decides whether it may be replaced: a file that
+        // cannot be read now is not "no file", and is never overwritten; one
+        // this build cannot use is set aside first.
+        let existing: Data?
+        do {
+            existing = try storage.read()
+        } catch {
+            log.error("Runner state not saved: the current file is unreadable now: \(String(describing: error), privacy: .public)")
+            return false
+        }
+        if let existing, !isUsable(existing) {
+            do {
+                guard let aside = quarantine(for: key) else { throw CocoaError(.fileNoSuchFile) }
+                try aside.write(existing)
+            } catch {
+                log.error("Runner state not saved: an unusable file could not be set aside: \(String(describing: error), privacy: .public)")
+                return false
+            }
         }
         do {
             try storage.write(data)
@@ -176,10 +216,7 @@ struct RunnerPersistence {
             return nil
         }
         if let data {
-            struct Version: Decodable { var version: Int }
-            guard let version = try? JSONDecoder().decode(Version.self, from: data),
-                  version.version == RunnerStateSnapshot.currentVersion,
-                  let snapshot = try? JSONDecoder().decode(RunnerStateSnapshot.self, from: data) else {
+            guard isUsable(data), let snapshot = try? JSONDecoder().decode(RunnerStateSnapshot.self, from: data) else {
                 log.error("Runner state not in a known format; kept")
                 return nil
             }

@@ -25,7 +25,7 @@ struct RunnerStateDurabilityTests {
     }
 
     /// Its own account slot and an in-memory file, so nothing crosses tests.
-    private func fixture(sets: [Int] = [2, 1]) throws -> Fixture {
+    private func fixture(sets: [Int] = [2, 1], grouped: Bool = false) throws -> Fixture {
         let scope = WorkoutDataScope.account(UUID())
         let key = try #require(RunnerPersistence.key(for: scope))
         let storage = MemoryRestSnapshotStorage()
@@ -35,9 +35,10 @@ struct RunnerStateDurabilityTests {
         let routine = Routine(name: "Durable")
         context.insert(routine)
         var steps: [Step] = []
+        let group = UUID()
         for (index, count) in sets.enumerated() {
             let step = Step(routineId: routine.id, order: index, title: "Step \(index)", sets: count, repsTarget: 10,
-                            restSeconds: 90, exerciseId: "bench_press")
+                            restSeconds: 90, exerciseId: "bench_press", supersetGroupId: grouped ? group : nil)
             context.insert(step)
             steps.append(step)
         }
@@ -316,6 +317,153 @@ struct RunnerStateDurabilityTests {
         fx.clock.now = fx.clock.now.addingTimeInterval(600)
         let after = runner(fx)
         #expect(after.phase == .exercise && after.restDeadline == nil && after.currentSetIndex == 1)
+        after.endSessionEarly()
+    }
+
+    // MARK: A file this build cannot use, or cannot read now
+
+    @Test func aFileFromALaterBuildIsSetAsideBeforeANewWorkoutIsSaved() throws {
+        let fx = try fixture()
+        defer { finish(fx); RunnerPersistence.quarantineOverrides[fx.key] = nil }
+        let aside = MemoryRestSnapshotStorage()
+        RunnerPersistence.quarantineOverrides[fx.key] = aside
+        let foreign = Data(#"{"version":99,"state":{"workout":"in progress"}}"#.utf8)
+        fx.storage.data = foreign
+        #expect(RunnerPersistence.save(state(fx), scope: fx.scope))
+        #expect(aside.data == foreign, "kept beside, not destroyed")
+        #expect(RunnerPersistence.load(scope: fx.scope)?.setIndex == 1)
+    }
+
+    @Test func aFileThatCannotBeSetAsideIsNotOverwritten() throws {
+        let fx = try fixture()
+        defer { finish(fx); RunnerPersistence.quarantineOverrides[fx.key] = nil }
+        let aside = MemoryRestSnapshotStorage()
+        aside.failWrites = true
+        RunnerPersistence.quarantineOverrides[fx.key] = aside
+        let damaged = Data("{damaged".utf8)
+        fx.storage.data = damaged
+        #expect(!RunnerPersistence.save(state(fx), scope: fx.scope))
+        #expect(fx.storage.data == damaged)
+    }
+
+    /// Unreadable now (say, locked) is not "nothing there": no save replaces it.
+    @Test func aFileUnreadableNowIsNeverOverwritten() throws {
+        let fx = try fixture()
+        defer { finish(fx) }
+        #expect(RunnerPersistence.save(state(fx), scope: fx.scope))
+        let kept = fx.storage.data
+        fx.storage.failReads = true
+        var newer = state(fx); newer.setIndex = 2
+        #expect(!RunnerPersistence.save(newer, scope: fx.scope))
+        fx.storage.failReads = false
+        #expect(fx.storage.data == kept)
+    }
+
+    // MARK: A recorded set behind a lost state
+
+    /// The set's row was written with 60 kg × 8 and its RIR, then the state
+    /// went back to one where 40 kg × 3 was still typed. The relaunch shows
+    /// the recorded values, and completing again keeps them and the RIR.
+    @Test func aRecordedSetIsNotOverwrittenWithOlderTypedValues() throws {
+        let fx = try fixture()
+        defer { finish(fx) }
+        let vm = runner(fx)
+        vm.start(routine: fx.routine)
+        vm.setCurrentWeight(40)
+        vm.adjustCurrentReps(by: -7)                       // 3
+        let older = try #require(fx.storage.data)
+        vm.setCurrentWeight(60)
+        vm.adjustCurrentReps(by: 5)                        // 8
+        try complete(vm)
+        vm.recordRepsInReserve(2, stepId: fx.steps[0].id, setIndex: 0)
+        fx.storage.data = older
+
+        let after = runner(fx)
+        #expect(after.phase == .exercise && after.currentSetIndex == 0)
+        #expect(after.currentWeightKg == 60 && after.currentReps == 8, "the row, not the older state")
+        try complete(after)
+        let rows = try results(fx)
+        #expect(rows.count == 1)
+        #expect(rows.first?.weightKg == 60 && rows.first?.actualReps == 8 && rows.first?.repsInReserve == 2)
+        after.endSessionEarly()
+    }
+
+    /// A skipped set behind a lost state stays skipped: restoring changes no row.
+    @Test func aSkippedSetIsNotChangedByARestore() throws {
+        let fx = try fixture()
+        defer { finish(fx) }
+        let vm = runner(fx)
+        vm.start(routine: fx.routine)
+        let older = try #require(fx.storage.data)
+        vm.handle(action: .skip)
+        let skipped = try #require(try results(fx).first)
+        #expect(!skipped.done)
+        fx.storage.data = older
+        let after = runner(fx)
+        #expect(after.isRunning)
+        let rows = try results(fx)
+        #expect(rows.count == 1 && rows.first?.id == skipped.id && rows.first?.done == false)
+        after.endSessionEarly()
+    }
+
+    /// C: the state moved to the next set, the rest never started. The
+    /// relaunch is on that set with no rest: none twice, none revived, and
+    /// the workout goes on.
+    @Test func aStateAheadOfItsRestRestartsWithoutARest() throws {
+        let fx = try fixture()
+        defer { finish(fx) }
+        let vm = runner(fx)
+        vm.start(routine: fx.routine)
+        try complete(vm)
+        #expect(vm.phase == .rest)
+        var ahead = try #require(RunnerPersistence.load(scope: fx.scope))
+        ahead.phase = .exercise
+        ahead.setIndex = 1
+        ahead.restDeadline = nil
+        ahead.restIdentity = nil
+        ahead.restStartedAt = nil
+        #expect(RunnerPersistence.save(ahead, scope: fx.scope))
+
+        let after = runner(fx)
+        #expect(after.phase == .exercise && after.currentSetIndex == 1 && after.restDeadline == nil)
+        try complete(after)
+        #expect(try results(fx).count == 2)
+        after.endSessionEarly()
+    }
+
+    // MARK: Supersets through the file
+
+    /// The round's last set is written, then the state that ended the round
+    /// is lost: the relaunch is on that set with its recorded values, keeps
+    /// the frozen group, records no second row, and rests once at the round's
+    /// end.
+    @Test func aRoundsLastSetWrittenBeforeTheStateCaughtUp() throws {
+        let fx = try fixture(sets: [2, 2], grouped: true)
+        defer { finish(fx) }
+        let vm = runner(fx)
+        vm.start(routine: fx.routine)
+        try complete(vm)                                   // A1
+        #expect(vm.phase == .exercise && vm.currentStep?.id == fx.steps[1].id, "no rest inside a round")
+        vm.setCurrentWeight(50)
+        let older = try #require(fx.storage.data)
+        vm.setCurrentWeight(55)
+        try complete(vm)                                   // B1 ends round 1
+        #expect(vm.phase == .rest)
+        fx.storage.data = older
+        // The routine is edited meanwhile: the group is undone.
+        fx.steps.forEach { $0.supersetGroupId = nil }
+        try fx.context.save()
+
+        let after = runner(fx)
+        #expect(after.supersetStatus?.round == 1 && after.supersetStatus?.position == 1, "the frozen group")
+        #expect(after.currentStep?.id == fx.steps[1].id && after.currentWeightKg == 55)
+        try complete(after)
+        #expect(after.phase == .rest, "the round's one rest")
+        let rows = try results(fx)
+        #expect(rows.count == 2)
+        #expect(rows.allSatisfy { $0.supersetGroupIdAtExecution != nil })
+        try complete(after)                                // end the rest
+        #expect(after.currentStep?.id == fx.steps[0].id && after.currentSetIndex == 1, "A2")
         after.endSessionEarly()
     }
 }
