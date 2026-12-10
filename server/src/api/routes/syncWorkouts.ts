@@ -24,6 +24,8 @@ import {
 	SyncAccountNotActiveError,
 	SyncCorruptSequenceError,
 	SyncDuplicateIdError,
+	SyncInvalidDropParentError,
+	SET_METADATA_VERSION,
 	SyncOwnershipError,
 	SyncPayloadTooLargeError,
 	SyncStorageQuotaExceededError,
@@ -61,6 +63,19 @@ const stepResultSchema = z.object({
 	durationSeconds: z.number().int().min(0).max(86_400).nullish(),
 	completedAt: z.number().int().nullish(),
 	deleted: z.boolean().optional(),
+	// Set metadata (0007). `.nullable().optional()`, not `.nullish()` in
+	// meaning: absent stays `undefined` (keep what is stored), `null` clears.
+	repsInReserve: z.number().int().min(0).max(4).nullable().optional(),
+	setType: z
+		.string()
+		.min(1)
+		.max(32)
+		.regex(/^[a-z][a-z0-9_]*$/)
+		.nullable()
+		.optional(),
+	dropParentResultId: z.string().min(1).max(64).nullable().optional(),
+	supersetGroupIdAtExecution: z.string().min(1).max(64).nullable().optional(),
+	supersetPositionAtExecution: z.number().int().min(0).max(999).nullable().optional(),
 });
 
 const uploadSchema = z
@@ -99,7 +114,7 @@ export function makeUploadWorkoutsHandler(deps: { now?: () => number } = {}) {
 				},
 				now,
 			);
-			return c.json(result);
+			return c.json({ ...result, setMetadataVersion: SET_METADATA_VERSION });
 		} catch (error) {
 			if (error instanceof SyncOwnershipError) {
 				// The payload references a session this user does not have. No
@@ -109,6 +124,9 @@ export function makeUploadWorkoutsHandler(deps: { now?: () => number } = {}) {
 			}
 			if (error instanceof SyncPayloadTooLargeError) {
 				return reject(c, correlationId, "too_many_records", 400);
+			}
+			if (error instanceof SyncInvalidDropParentError) {
+				return reject(c, correlationId, "invalid_drop_parent", 400);
 			}
 			if (error instanceof SyncDuplicateIdError) {
 				return reject(c, correlationId, "duplicate_id", 400);
@@ -161,6 +179,9 @@ export async function handlePullWorkouts(c: Context<AuthedEnv>) {
 		// True when the page was cut short: the cursor above is safe to store,
 		// but the client should pull again rather than assume it is caught up.
 		hasMore: data.hasMore,
+		// Present only on a server that stores set metadata: a client that
+		// sees it may trust a missing value below to mean "none".
+		setMetadataVersion: SET_METADATA_VERSION,
 		sessions: data.sessions.map((row) => ({
 			id: row.id,
 			startedAt: row.started_at,
@@ -178,6 +199,11 @@ export async function handlePullWorkouts(c: Context<AuthedEnv>) {
 			weightKg: row.weight_kg,
 			durationSeconds: row.duration_seconds,
 			completedAt: row.completed_at,
+			repsInReserve: row.reps_in_reserve,
+			setType: row.set_type,
+			dropParentResultId: row.drop_parent_result_id,
+			supersetGroupIdAtExecution: row.superset_group_id,
+			supersetPositionAtExecution: row.superset_position,
 			changeSeq: row.change_seq,
 			deleted: row.deleted_at !== null,
 		})),

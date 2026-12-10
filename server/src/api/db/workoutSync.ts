@@ -49,7 +49,24 @@ export interface StepResultInput {
 	durationSeconds?: number | null;
 	completedAt?: EpochSeconds | null;
 	deleted?: boolean;
+	/**
+	 * Set metadata (0007). For each of these, `undefined` — absent from the
+	 * request — keeps what is stored, so a client that does not know a field
+	 * never erases it; `null` clears it.
+	 */
+	repsInReserve?: number | null;
+	setType?: string | null;
+	dropParentResultId?: string | null;
+	supersetGroupIdAtExecution?: string | null;
+	supersetPositionAtExecution?: number | null;
 }
+
+/**
+ * The set metadata this server stores and returns (0007). A client reads it
+ * from the response to know its fields were kept: an older server parses
+ * the same request, drops the fields it does not know, and still answers 200.
+ */
+export const SET_METADATA_VERSION = 1;
 
 export interface UploadResult {
 	/** The sequence every row in this upload was written at. */
@@ -73,9 +90,10 @@ export interface UploadResult {
  *   session middleware                                     2
  *   step-result session preflight    ceil(500/90)           6
  *   tombstone preflight (both tables, <= 500 ids)           7
+ *   drop parent preflight (0007)     ceil(500/90)           6
  *   batch: sequence bump + 500 mutations + final read     502
  *                                                       -----
- *                                                         517
+ *                                                         523
  *
  * Comfortably under 1000, with room for a query someone adds later without
  * recounting. `MAX_SYNC_ROWS_PER_SEQUENCE` must stay >= this number; a test
@@ -128,6 +146,17 @@ export class SyncDuplicateIdError extends Error {
 	constructor() {
 		super("sync rejected: duplicate id in one request");
 		this.name = "SyncDuplicateIdError";
+	}
+}
+
+/**
+ * A drop names a parent that cannot be its parent: itself, or a step result
+ * known to be in another session. Refused, never re-linked to another set.
+ */
+export class SyncInvalidDropParentError extends Error {
+	constructor() {
+		super("sync rejected: invalid drop parent");
+		this.name = "SyncInvalidDropParentError";
 	}
 }
 
@@ -235,6 +264,10 @@ export async function uploadWorkoutData(
 	// upload was refused, rather than having the database abort the batch and
 	// the request fail as an opaque error.
 	await assertNoTombstoneResurrection(db, userId, sessions, stepResults);
+
+	// A drop's parent must be a set of the same session. One not yet stored
+	// is allowed: it may arrive in a later upload.
+	await assertDropParentsConsistent(db, userId, stepResults);
 
 	const statements: SqlStatement[] = [
 		// First, and inside the same transaction as everything below.
@@ -391,12 +424,14 @@ function stepResultUpsert(
 	result: StepResultInput,
 	now: EpochSeconds,
 ): SqlStatement {
+	const metadata = metadataValues(result);
 	return db
 		.prepare(
 			`INSERT INTO step_results
 			   (id, user_id, session_id, exercise_name, order_index, reps, weight_kg,
-			    duration_seconds, completed_at, change_seq, updated_at, deleted_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_SEQ}, ?, ?)
+			    duration_seconds, completed_at, change_seq, updated_at, deleted_at,
+			    reps_in_reserve, set_type, drop_parent_result_id, superset_group_id, superset_position)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_SEQ}, ?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (user_id, id) DO UPDATE SET
 			   session_id       = excluded.session_id,
 			   exercise_name    = excluded.exercise_name,
@@ -407,7 +442,10 @@ function stepResultUpsert(
 			   completed_at     = excluded.completed_at,
 			   change_seq       = excluded.change_seq,
 			   updated_at       = excluded.updated_at,
-			   deleted_at       = excluded.deleted_at`,
+			   deleted_at       = excluded.deleted_at,
+			   ${METADATA_COLUMNS.map((column) =>
+						`${column} = CASE WHEN ? THEN excluded.${column} ELSE step_results.${column} END`,
+					).join(",\n\t\t\t   ")}`,
 		)
 		.bind(
 			result.id,
@@ -422,7 +460,65 @@ function stepResultUpsert(
 			userId,
 			now,
 			result.deleted ? now : null,
+			...metadata.map((value) => value ?? null),
+			// One flag per column: present in the request, so it replaces.
+			...metadata.map((value) => (value === undefined ? 0 : 1)),
 		);
+}
+
+/** In the same order as `metadataValues`. */
+const METADATA_COLUMNS = [
+	"reps_in_reserve",
+	"set_type",
+	"drop_parent_result_id",
+	"superset_group_id",
+	"superset_position",
+] as const;
+
+function metadataValues(result: StepResultInput) {
+	return [
+		result.repsInReserve,
+		result.setType,
+		result.dropParentResultId,
+		result.supersetGroupIdAtExecution,
+		result.supersetPositionAtExecution,
+	];
+}
+
+async function assertDropParentsConsistent(
+	db: SqlDatabase,
+	userId: string,
+	stepResults: StepResultInput[],
+): Promise<void> {
+	const drops = stepResults.filter(
+		(row): row is StepResultInput & { dropParentResultId: string } =>
+			typeof row.dropParentResultId === "string",
+	);
+	if (drops.length === 0) return;
+	if (drops.some((row) => row.dropParentResultId === row.id)) {
+		throw new SyncInvalidDropParentError();
+	}
+	const sessionOf = new Map(stepResults.map((row) => [row.id, row.sessionId]));
+	const stored = [
+		...new Set(drops.map((row) => row.dropParentResultId).filter((id) => !sessionOf.has(id))),
+	];
+	// Scoped to this user: another user's id is simply not found.
+	for (const chunk of chunkIds(stored)) {
+		const { results } = await db
+			.prepare(
+				`SELECT id, session_id FROM step_results
+				  WHERE user_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
+			)
+			.bind(userId, ...chunk)
+			.all<{ id: string; session_id: string }>();
+		for (const row of results) sessionOf.set(row.id, row.session_id);
+	}
+	for (const drop of drops) {
+		const parentSession = sessionOf.get(drop.dropParentResultId);
+		if (parentSession !== undefined && parentSession !== drop.sessionId) {
+			throw new SyncInvalidDropParentError();
+		}
+	}
 }
 
 /** Splits ids so no query exceeds D1's 100-bind-parameter limit. */

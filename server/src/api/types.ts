@@ -184,6 +184,12 @@ export interface StepResultRow {
 	weight_kg: number | null;
 	duration_seconds: number | null;
 	completed_at: EpochSeconds | null;
+	/** 0007: set metadata. NULL is "not recorded" / working / none. */
+	reps_in_reserve: number | null;
+	set_type: string | null;
+	drop_parent_result_id: string | null;
+	superset_group_id: string | null;
+	superset_position: number | null;
 	change_seq: number;
 	updated_at: EpochSeconds;
 	deleted_at: EpochSeconds | null;

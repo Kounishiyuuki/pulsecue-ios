@@ -478,6 +478,38 @@ here: a sync design is easier to get right on the smallest genuinely useful
 thing, and everything added later hangs off the same `user_id` + `change_seq`
 shape.
 
+#### Set metadata (0007)
+
+Step results carry what the app records about a set beyond its load
+(#250 duration, #256 RIR, #263 set type and drop parent, #300 superset as
+recorded):
+
+| Field | Column | Values |
+|---|---|---|
+| `durationSeconds` | `duration_seconds` | existing since 0005 |
+| `repsInReserve` | `reps_in_reserve` | `null` or `0…4` (4 = "4+") |
+| `setType` | `set_type` | `null` = working; `warmup`, `drop`, or any `[a-z][a-z0-9_]{0,31}` kept as sent |
+| `dropParentResultId` | `drop_parent_result_id` | the working set's step result id, same user and session |
+| `supersetGroupIdAtExecution` | `superset_group_id` | the group as recorded, never the routine now |
+| `supersetPositionAtExecution` | `superset_position` | `null` or `0…999` |
+
+- **Absent is not `null`.** For these five fields, a field missing from the
+  request keeps what is stored, so a client that does not know it never
+  erases it; `null` clears it. The 0005 fields keep their replace-on-upsert
+  behaviour.
+- **A drop's parent** may be uploaded later than the drop. A parent that is
+  the drop itself, or is known to be in another session, is refused (400,
+  nothing written); it is never re-linked to another set. A parent's
+  tombstone leaves its drops and their link as they are.
+- **`setMetadataVersion: 1`** is in every upload and pull response from a
+  server that stores these fields. An older server parses the same request,
+  drops the fields it does not know and still answers 200 — a client must not
+  treat its metadata as uploaded unless the response carries this.
+- The routine's own superset grouping (`Step.supersetGroupId`) is not here:
+  there is no routines table to hold it yet.
+- Rollback: the columns are additive and nullable. Do not drop them once
+  clients have uploaded values; an older Worker simply ignores them.
+
 #### Limits, and where they come from
 
 One upload writes at most **500 records, sessions and step results counted
@@ -485,8 +517,9 @@ together**. Not 500 of each: D1 meters every statement in a batch against its
 1000-queries-per-invocation limit, so two independent 500s allowed a request
 whose batch alone issued 1002 statements — accepted by the API and then
 refused by the platform. The worst case at the combined cap is counted rather
-than estimated (2 auth + 6 session preflight + 7 tombstone preflight + 502
-batch = 517), and a test measures it against both D1 ceilings.
+than estimated (2 auth + 6 session preflight + 7 tombstone preflight + 6 drop
+parent preflight + 502 batch = 523), and a test measures it against both D1
+ceilings.
 
 Id lookups are chunked at 90 per query, because D1 allows at most 100 bind
 parameters per query and each lookup also binds the user id.
