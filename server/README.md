@@ -478,6 +478,77 @@ here: a sync design is easier to get right on the smallest genuinely useful
 thing, and everything added later hangs off the same `user_id` + `change_seq`
 shape.
 
+#### Workout record fields (0007)
+
+Step results carry what the app records about a set beyond its load
+(#250 duration, #256 RIR, #263 set type and drop parent, #300 superset as
+recorded):
+
+| Field | Column | Values |
+|---|---|---|
+| `durationSeconds` | `duration_seconds` | existing since 0005 |
+| `repsInReserve` | `reps_in_reserve` | `null` or `0…4` (4 = "4+") |
+| `setType` | `set_type` | `null` = working; `warmup`, `drop`, or any `[a-z][a-z0-9_]{0,31}` kept as sent |
+| `dropParentResultId` | `drop_parent_result_id` | the working set's step result id, same user and session |
+| `supersetGroupIdAtExecution` | `superset_group_id` | the group as recorded, never the routine now |
+| `supersetPositionAtExecution` | `superset_position` | `null` or `0…999` |
+| `stepId` | `step_id` | the step the set was recorded for |
+| `setIndex` | `set_index` | `0…10000`, the app's set number (drops after the planned range) |
+| `done` | `done` | `true` done, `false` skipped |
+| `memo` | `memo` | up to 2000 characters |
+| `plannedSetsAtExecution` | `planned_sets_at_execution` | `0…1000` |
+| `exerciseIdAtExecution` | `exercise_id_at_execution` | the exercise id as recorded |
+
+Sessions gain `routineId`, `dayDate`, `status` (kept as sent, e.g.
+`completed`, `abandoned`) and `totalSeconds`, under the same absent/null rule.
+
+- **Absent is not `null`.** For every 0007 field, a field missing from the
+  request keeps what is stored, so a client that does not know it never
+  erases it; `null` clears it. The 0005 fields keep their replace-on-upsert
+  behaviour.
+- **A drop's parent** follows the app's `DropParentLink` rule: another
+  result of the same session and step, stored as a working set. A parent
+  known to break it — itself, another session, another step, a warm-up or a
+  drop (so no chain or cycle) — is refused (400, nothing written); it is never
+  re-linked to another set. A parent not yet uploaded, or already deleted, is
+  stored as sent; the app reads such a link as invalid. A parent's
+  tombstone leaves its drops and their link as they are.
+- **`setMetadataVersion: 1`** is in every upload and pull response from a
+  server that stores all 0007 fields. An older server parses the same request,
+  drops the fields it does not know and still answers 200 — a client must not
+  treat its metadata as uploaded unless the response carries this.
+- The routine's own superset grouping (`Step.supersetGroupId`) is not here:
+  there is no routines table to hold it yet.
+- Rollback: the columns are additive and nullable. Do not drop them once
+  clients have uploaded values; an older Worker simply ignores them.
+
+#### Conditional writes (`revisionVersion: 1`)
+
+Any session or step result may carry `baseChangeSeq`: the `changeSeq` the
+client last saw for that record, or `null` for "never seen on the server".
+
+| Stored state | Sent | Outcome |
+|---|---|---|
+| absent | `null` | written |
+| at `baseChangeSeq` | live or delete | written |
+| content already equal (absent fields count as equal) | any base | accepted, not written — the retry after a lost response |
+| tombstone | live, any base | conflict (never revived) |
+| anything else | — | conflict, not written |
+
+- The response lists every conditional record in exactly one of
+  `accepted` (`{id, changeSeq}`) or `conflicts` (`{id, server}`; `server` is
+  the stored row in pull shape, or `null`). A conflict is not an error: the
+  rest of the upload is written and the status is 200.
+- The upsert carries the same guard (`WHERE change_seq = ?`), so a write
+  that races another upload between the preflight and the batch changes
+  nothing and is reported as a conflict.
+- Without `baseChangeSeq` a record is written unconditionally, as before,
+  and a live write onto a tombstone still fails the request with 409.
+- `revisionVersion: 1` is in every upload and pull response of a server
+  that honours this. A client must not send conditional writes as if they
+  were honoured unless it sees it: an older server drops `baseChangeSeq` and
+  overwrites.
+
 #### Limits, and where they come from
 
 One upload writes at most **500 records, sessions and step results counted
@@ -485,8 +556,9 @@ together**. Not 500 of each: D1 meters every statement in a batch against its
 1000-queries-per-invocation limit, so two independent 500s allowed a request
 whose batch alone issued 1002 statements — accepted by the API and then
 refused by the platform. The worst case at the combined cap is counted rather
-than estimated (2 auth + 6 session preflight + 7 tombstone preflight + 502
-batch = 517), and a test measures it against both D1 ceilings.
+than estimated (2 auth + 6 session preflight + 7 tombstone preflight + 6 drop
+parent preflight + 502 batch = 523), and a test measures it against both D1
+ceilings.
 
 Id lookups are chunked at 90 per query, because D1 allows at most 100 bind
 parameters per query and each lookup also binds the user id.

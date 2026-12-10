@@ -37,6 +37,17 @@ export interface WorkoutSessionInput {
 	endedAt?: EpochSeconds | null;
 	title?: string | null;
 	deleted?: boolean;
+	/** 0007. Absent keeps what is stored; `null` clears. */
+	routineId?: string | null;
+	dayDate?: EpochSeconds | null;
+	status?: string | null;
+	totalSeconds?: number | null;
+	/**
+	 * The `changeSeq` this edit was based on (see `REVISION_VERSION`).
+	 * Absent: an unconditional write, as before. `null`: "I have never seen
+	 * this record on the server" — written only if it does not exist yet.
+	 */
+	baseChangeSeq?: number | null;
 }
 
 export interface StepResultInput {
@@ -49,6 +60,57 @@ export interface StepResultInput {
 	durationSeconds?: number | null;
 	completedAt?: EpochSeconds | null;
 	deleted?: boolean;
+	/**
+	 * Set metadata (0007). For each of these, `undefined` — absent from the
+	 * request — keeps what is stored, so a client that does not know a field
+	 * never erases it; `null` clears it.
+	 */
+	repsInReserve?: number | null;
+	setType?: string | null;
+	dropParentResultId?: string | null;
+	supersetGroupIdAtExecution?: string | null;
+	supersetPositionAtExecution?: number | null;
+	stepId?: string | null;
+	setIndex?: number | null;
+	done?: boolean | null;
+	memo?: string | null;
+	plannedSetsAtExecution?: number | null;
+	exerciseIdAtExecution?: string | null;
+	/** See `WorkoutSessionInput.baseChangeSeq`. */
+	baseChangeSeq?: number | null;
+}
+
+/**
+ * Present in every response from a server that stores and returns all of
+ * 0007's session and step-result fields. A client reads it to know they were
+ * kept: an older server parses the same request, drops the fields it does
+ * not know, and still answers 200.
+ */
+export const SET_METADATA_VERSION = 1;
+
+/**
+ * Present in every response from a server that honours `baseChangeSeq`.
+ *
+ * A record sent with `baseChangeSeq` is written only when the stored row is
+ * still at that revision (or, for `null`, does not exist). Otherwise it is
+ * not written and comes back in `conflicts` with what the server holds, so a
+ * stale device can never silently overwrite a newer record, and the client
+ * keeps its own edit until someone decides. A re-send whose content already
+ * matches what is stored — the retry after a lost response — is accepted
+ * without writing, so it can neither conflict with itself nor duplicate.
+ */
+export const REVISION_VERSION = 1;
+
+/** A record the server accepted, and the revision it now has. */
+export interface AcceptedRecord {
+	id: string;
+	changeSeq: number;
+}
+
+/** A conditional record that was not written. `server` is null if absent. */
+export interface ConflictRecord<Row> {
+	id: string;
+	server: Row | null;
 }
 
 export interface UploadResult {
@@ -56,6 +118,11 @@ export interface UploadResult {
 	changeSeq: number;
 	sessions: number;
 	stepResults: number;
+	accepted: { sessions: AcceptedRecord[]; stepResults: AcceptedRecord[] };
+	conflicts: {
+		sessions: ConflictRecord<WorkoutSessionRow>[];
+		stepResults: ConflictRecord<StepResultRow>[];
+	};
 }
 
 /**
@@ -73,9 +140,12 @@ export interface UploadResult {
  *   session middleware                                     2
  *   step-result session preflight    ceil(500/90)           6
  *   tombstone preflight (both tables, <= 500 ids)           7
+ *   drop parent preflight (0007)     ceil(500/90)           6
+ *   stored rows for conditional writes (both tables)       7
+ *   re-read of rows whose guard failed in the batch         7
  *   batch: sequence bump + 500 mutations + final read     502
  *                                                       -----
- *                                                         517
+ *                                                         537
  *
  * Comfortably under 1000, with room for a query someone adds later without
  * recounting. `MAX_SYNC_ROWS_PER_SEQUENCE` must stay >= this number; a test
@@ -128,6 +198,17 @@ export class SyncDuplicateIdError extends Error {
 	constructor() {
 		super("sync rejected: duplicate id in one request");
 		this.name = "SyncDuplicateIdError";
+	}
+}
+
+/**
+ * A drop names a parent that cannot be its parent: itself, or a step result
+ * known to be in another session. Refused, never re-linked to another set.
+ */
+export class SyncInvalidDropParentError extends Error {
+	constructor() {
+		super("sync rejected: invalid drop parent");
+		this.name = "SyncInvalidDropParentError";
 	}
 }
 
@@ -223,6 +304,8 @@ export async function uploadWorkoutData(
 			changeSeq: await activeUserChangeSeq(db, userId),
 			sessions: 0,
 			stepResults: 0,
+			accepted: { sessions: [], stepResults: [] },
+			conflicts: { sessions: [], stepResults: [] },
 		};
 	}
 
@@ -234,7 +317,57 @@ export async function uploadWorkoutData(
 	// A tombstone is terminal. Detected up front so the client is told its
 	// upload was refused, rather than having the database abort the batch and
 	// the request fail as an opaque error.
-	await assertNoTombstoneResurrection(db, userId, sessions, stepResults);
+	// Only unconditional rows: a conditional one that meets a tombstone is a
+	// conflict reported for that record, not a refusal of the whole upload.
+	await assertNoTombstoneResurrection(
+		db,
+		userId,
+		sessions.filter(isUnconditional),
+		stepResults.filter(isUnconditional),
+	);
+
+	// A drop's parent must be a set of the same session. One not yet stored
+	// is allowed: it may arrive in a later upload.
+	await assertDropParentsConsistent(db, userId, stepResults);
+
+	const sessionPlan = planConditional(
+		sessions,
+		await storedRows<WorkoutSessionRow>(db, "workout_sessions", userId, sessions),
+		sessionMatches,
+	);
+	const stepPlan = planConditional(
+		stepResults,
+		await storedRows<StepResultRow>(db, "step_results", userId, stepResults),
+		stepResultMatches,
+	);
+	// A session refused here that the server does not have cannot take step
+	// results: writing them would fail the foreign key and abort everything.
+	// They wait with their session, reported as conflicts.
+	const missingSessions = new Set(
+		sessionPlan.conflicts.filter((row) => row.server === null).map((row) => row.id),
+	);
+	if (missingSessions.size > 0) {
+		const orphaned = stepPlan.write.filter((row) => missingSessions.has(row.sessionId));
+		const stored = await storedRows<StepResultRow>(
+			db,
+			"step_results",
+			userId,
+			orphaned.map((row) => ({ id: row.id, baseChangeSeq: null })),
+		);
+		stepPlan.write = stepPlan.write.filter((row) => !missingSessions.has(row.sessionId));
+		stepPlan.conflicts.push(...orphaned.map((row) => ({ id: row.id, server: stored.get(row.id) ?? null })));
+	}
+
+	if (sessionPlan.write.length === 0 && stepPlan.write.length === 0) {
+		// Every record was a no-op retry or a conflict: nothing to publish.
+		return {
+			changeSeq: await activeUserChangeSeq(db, userId),
+			sessions: 0,
+			stepResults: 0,
+			accepted: { sessions: sessionPlan.unchanged, stepResults: stepPlan.unchanged },
+			conflicts: { sessions: sessionPlan.conflicts, stepResults: stepPlan.conflicts },
+		};
+	}
 
 	const statements: SqlStatement[] = [
 		// First, and inside the same transaction as everything below.
@@ -243,10 +376,10 @@ export async function uploadWorkoutData(
 			.bind(userId),
 	];
 
-	for (const session of sessions) {
+	for (const session of sessionPlan.write) {
 		statements.push(sessionUpsert(db, userId, session, now));
 	}
-	for (const result of stepResults) {
+	for (const result of stepPlan.write) {
 		statements.push(stepResultUpsert(db, userId, result, now));
 	}
 
@@ -275,11 +408,172 @@ export async function uploadWorkoutData(
 
 	const changeSeq = readSequenceFromBatch(batchResults);
 
+	// A conditional row whose guard failed inside the batch — another upload
+	// moved it between the preflight read and this write — changed nothing.
+	// It is a conflict, never reported as accepted.
+	const changed = (index: number) =>
+		Number((batchResults[index] as { meta?: { changes?: number } }).meta?.changes ?? 1) > 0;
+	const sessionOutcome = splitOutcome(sessionPlan.write, (i) => changed(1 + i), changeSeq);
+	const stepOutcome = splitOutcome(
+		stepPlan.write,
+		(i) => changed(1 + sessionPlan.write.length + i),
+		changeSeq,
+	);
+	const raced = {
+		sessions: await storedRows<WorkoutSessionRow>(db, "workout_sessions", userId, sessionOutcome.raced),
+		stepResults: await storedRows<StepResultRow>(db, "step_results", userId, stepOutcome.raced),
+	};
+
 	return {
 		changeSeq,
-		sessions: sessions.length,
-		stepResults: stepResults.length,
+		sessions: sessionOutcome.accepted.length,
+		stepResults: stepOutcome.accepted.length,
+		accepted: {
+			sessions: [...sessionPlan.unchanged, ...sessionOutcome.accepted],
+			stepResults: [...stepPlan.unchanged, ...stepOutcome.accepted],
+		},
+		conflicts: {
+			sessions: [
+				...sessionPlan.conflicts,
+				...sessionOutcome.raced.map((row) => ({ id: row.id, server: raced.sessions.get(row.id) ?? null })),
+			],
+			stepResults: [
+				...stepPlan.conflicts,
+				...stepOutcome.raced.map((row) => ({ id: row.id, server: raced.stepResults.get(row.id) ?? null })),
+			],
+		},
 	};
+}
+
+function isUnconditional(row: { baseChangeSeq?: number | null }): boolean {
+	return row.baseChangeSeq === undefined;
+}
+
+/**
+ * Sorts conditional records before anything is written.
+ *
+ * - base matches the stored revision (or `null` and nothing stored): write.
+ * - content already equals what is stored: accept without writing. This is
+ *   the retry after a lost response — the server already holds this edit at
+ *   a newer revision, and the client only needs to learn that revision.
+ * - otherwise: conflict, with the stored row (tombstones included).
+ *
+ * Unconditional rows are written as before.
+ */
+function planConditional<In extends { id: string; baseChangeSeq?: number | null }, Row extends { id: string; change_seq: number }>(
+	rows: In[],
+	stored: Map<string, Row>,
+	matches: (row: In, stored: Row) => boolean,
+): { write: In[]; unchanged: AcceptedRecord[]; conflicts: ConflictRecord<Row>[] } {
+	const write: In[] = [];
+	const unchanged: AcceptedRecord[] = [];
+	const conflicts: ConflictRecord<Row>[] = [];
+	for (const row of rows) {
+		if (isUnconditional(row)) {
+			write.push(row);
+			continue;
+		}
+		const current = stored.get(row.id) as (Row & { deleted_at?: number | null }) | undefined;
+		const revives = current?.deleted_at != null && !(row as { deleted?: boolean }).deleted;
+		if (current !== undefined && matches(row, current)) {
+			unchanged.push({ id: row.id, changeSeq: current.change_seq });
+		} else if (
+			// A tombstone is terminal whatever the base: reported, not aborted.
+			!revives &&
+			(current === undefined ? row.baseChangeSeq === null : current.change_seq === row.baseChangeSeq)
+		) {
+			write.push(row);
+		} else {
+			conflicts.push({ id: row.id, server: current ?? null });
+		}
+	}
+	return { write, unchanged, conflicts };
+}
+
+function splitOutcome<In extends { id: string; baseChangeSeq?: number | null }>(
+	written: In[],
+	changed: (index: number) => boolean,
+	changeSeq: number,
+): { accepted: AcceptedRecord[]; raced: In[] } {
+	const accepted: AcceptedRecord[] = [];
+	const raced: In[] = [];
+	written.forEach((row, index) => {
+		if (isUnconditional(row) || changed(index)) accepted.push({ id: row.id, changeSeq });
+		else raced.push(row);
+	});
+	return { accepted, raced };
+}
+
+/** The stored rows (tombstones included) for the conditional ids given. */
+async function storedRows<Row extends { id: string }>(
+	db: SqlDatabase,
+	table: "workout_sessions" | "step_results",
+	userId: string,
+	rows: { id: string; baseChangeSeq?: number | null }[],
+): Promise<Map<string, Row>> {
+	const ids = rows.filter((row) => !isUnconditional(row)).map((row) => row.id);
+	const found = new Map<string, Row>();
+	for (const chunk of chunkIds(ids)) {
+		// The table name is a literal union, never caller input.
+		const { results } = await db
+			.prepare(
+				`SELECT * FROM ${table}
+				  WHERE user_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
+			)
+			.bind(userId, ...chunk)
+			.all<Row>();
+		for (const row of results) found.set(row.id, row);
+	}
+	return found;
+}
+
+/** A field the request left out keeps what is stored, so it always matches. */
+function same(sent: unknown, stored: unknown): boolean {
+	if (sent === undefined) return true;
+	const value = typeof sent === "boolean" ? (sent ? 1 : 0) : sent;
+	return (value ?? null) === stored;
+}
+
+function fieldsMatch<T extends object>(fields: Field<T>[], input: T, stored: Record<string, unknown>): boolean {
+	return fields.every(({ key, column }) => same(input[key], stored[column]));
+}
+
+function sessionMatches(input: WorkoutSessionInput, stored: WorkoutSessionRow): boolean {
+	if (input.deleted || stored.deleted_at !== null) {
+		return Boolean(input.deleted) && stored.deleted_at !== null;
+	}
+	return (
+		same(input.startedAt, stored.started_at) &&
+		same(input.endedAt ?? null, stored.ended_at) &&
+		same(input.title ?? null, stored.title) &&
+		fieldsMatch(SESSION_FIELDS, input, stored as unknown as Record<string, unknown>)
+	);
+}
+
+function stepResultMatches(input: StepResultInput, stored: StepResultRow): boolean {
+	if (input.deleted || stored.deleted_at !== null) {
+		return Boolean(input.deleted) && stored.deleted_at !== null;
+	}
+	return (
+		same(input.sessionId, stored.session_id) &&
+		same(input.exerciseName, stored.exercise_name) &&
+		same(input.orderIndex, stored.order_index) &&
+		same(input.reps ?? null, stored.reps) &&
+		same(input.weightKg ?? null, stored.weight_kg) &&
+		same(input.durationSeconds ?? null, stored.duration_seconds) &&
+		same(input.completedAt ?? null, stored.completed_at) &&
+		fieldsMatch(STEP_RESULT_FIELDS, input, stored as unknown as Record<string, unknown>)
+	);
+}
+
+/**
+ * The guard a conditional upsert carries, evaluated inside the batch.
+ * Unconditional: always update. `null` base: never update an existing row.
+ */
+function revisionGuard(table: string, base: number | null | undefined): { sql: string; binds: unknown[] } {
+	if (base === undefined) return { sql: "", binds: [] };
+	if (base === null) return { sql: " WHERE 0", binds: [] };
+	return { sql: ` WHERE ${table}.change_seq = ?`, binds: [base] };
 }
 
 function assertWithinRequestLimit(
@@ -363,15 +657,17 @@ function sessionUpsert(
 	return db
 		.prepare(
 			`INSERT INTO workout_sessions
-			   (id, user_id, started_at, ended_at, title, change_seq, updated_at, deleted_at)
-			 VALUES (?, ?, ?, ?, ?, ${NEXT_SEQ}, ?, ?)
+			   (id, user_id, started_at, ended_at, title, change_seq, updated_at, deleted_at,
+			    ${SESSION_FIELDS.map((field) => field.column).join(", ")})
+			 VALUES (?, ?, ?, ?, ?, ${NEXT_SEQ}, ?, ?, ${SESSION_FIELDS.map(() => "?").join(", ")})
 			 ON CONFLICT (user_id, id) DO UPDATE SET
 			   started_at = excluded.started_at,
 			   ended_at   = excluded.ended_at,
 			   title      = excluded.title,
 			   change_seq = excluded.change_seq,
 			   updated_at = excluded.updated_at,
-			   deleted_at = excluded.deleted_at`,
+			   deleted_at = excluded.deleted_at,
+			   ${keepWhenAbsent("workout_sessions", SESSION_FIELDS)}${revisionGuard("workout_sessions", session.baseChangeSeq).sql}`,
 		)
 		.bind(
 			session.id,
@@ -382,6 +678,8 @@ function sessionUpsert(
 			userId,
 			now,
 			session.deleted ? now : null,
+			...presentFields(SESSION_FIELDS, session),
+			...revisionGuard("workout_sessions", session.baseChangeSeq).binds,
 		);
 }
 
@@ -395,8 +693,9 @@ function stepResultUpsert(
 		.prepare(
 			`INSERT INTO step_results
 			   (id, user_id, session_id, exercise_name, order_index, reps, weight_kg,
-			    duration_seconds, completed_at, change_seq, updated_at, deleted_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_SEQ}, ?, ?)
+			    duration_seconds, completed_at, change_seq, updated_at, deleted_at,
+			    ${STEP_RESULT_FIELDS.map((field) => field.column).join(", ")})
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_SEQ}, ?, ?, ${STEP_RESULT_FIELDS.map(() => "?").join(", ")})
 			 ON CONFLICT (user_id, id) DO UPDATE SET
 			   session_id       = excluded.session_id,
 			   exercise_name    = excluded.exercise_name,
@@ -407,7 +706,8 @@ function stepResultUpsert(
 			   completed_at     = excluded.completed_at,
 			   change_seq       = excluded.change_seq,
 			   updated_at       = excluded.updated_at,
-			   deleted_at       = excluded.deleted_at`,
+			   deleted_at       = excluded.deleted_at,
+			   ${keepWhenAbsent("step_results", STEP_RESULT_FIELDS)}${revisionGuard("step_results", result.baseChangeSeq).sql}`,
 		)
 		.bind(
 			result.id,
@@ -422,7 +722,100 @@ function stepResultUpsert(
 			userId,
 			now,
 			result.deleted ? now : null,
+			...presentFields(STEP_RESULT_FIELDS, result),
+			...revisionGuard("step_results", result.baseChangeSeq).binds,
 		);
+}
+
+/**
+ * 0007's columns: an input field and where it is stored. For each, a field
+ * absent from the request keeps what is stored — a client that does not
+ * know it never erases it — and `null` clears it.
+ */
+type Field<T> = { key: keyof T & string; column: string };
+
+const SESSION_FIELDS: Field<WorkoutSessionInput>[] = [
+	{ key: "routineId", column: "routine_id" },
+	{ key: "dayDate", column: "day_date" },
+	{ key: "status", column: "status" },
+	{ key: "totalSeconds", column: "total_seconds" },
+];
+
+const STEP_RESULT_FIELDS: Field<StepResultInput>[] = [
+	{ key: "repsInReserve", column: "reps_in_reserve" },
+	{ key: "setType", column: "set_type" },
+	{ key: "dropParentResultId", column: "drop_parent_result_id" },
+	{ key: "supersetGroupIdAtExecution", column: "superset_group_id" },
+	{ key: "supersetPositionAtExecution", column: "superset_position" },
+	{ key: "stepId", column: "step_id" },
+	{ key: "setIndex", column: "set_index" },
+	{ key: "done", column: "done" },
+	{ key: "memo", column: "memo" },
+	{ key: "plannedSetsAtExecution", column: "planned_sets_at_execution" },
+	{ key: "exerciseIdAtExecution", column: "exercise_id_at_execution" },
+];
+
+/** `col = CASE WHEN <present> THEN new ELSE stored END`, one flag each. */
+function keepWhenAbsent<T>(table: string, fields: Field<T>[]): string {
+	return fields
+		.map(({ column }) => `${column} = CASE WHEN ? THEN excluded.${column} ELSE ${table}.${column} END`)
+		.join(",\n\t\t\t   ");
+}
+
+/** The values for the INSERT, then one present-flag per field for the UPDATE. */
+function presentFields<T extends object>(fields: Field<T>[], input: T): unknown[] {
+	const values = fields.map(({ key }) => input[key]);
+	return [
+		...values.map((value) => (typeof value === "boolean" ? (value ? 1 : 0) : (value ?? null))),
+		...values.map((value) => (value === undefined ? 0 : 1)),
+	];
+}
+
+async function assertDropParentsConsistent(
+	db: SqlDatabase,
+	userId: string,
+	stepResults: StepResultInput[],
+): Promise<void> {
+	const drops = stepResults.filter(
+		(row): row is StepResultInput & { dropParentResultId: string } =>
+			typeof row.dropParentResultId === "string",
+	);
+	if (drops.length === 0) return;
+	if (drops.some((row) => row.dropParentResultId === row.id)) {
+		throw new SyncInvalidDropParentError();
+	}
+	// What is known of each parent: from this upload first, else as stored.
+	// `undefined` step / type = not known here, so not checked.
+	type Known = { session: string; step: string | null | undefined; type: string | null | undefined };
+	const known = new Map<string, Known>(
+		stepResults.map((row) => [row.id, { session: row.sessionId, step: row.stepId, type: row.setType }]),
+	);
+	const stored = [
+		...new Set(drops.map((row) => row.dropParentResultId).filter((id) => !known.has(id))),
+	];
+	// Scoped to this user: another user's id is simply not found.
+	for (const chunk of chunkIds(stored)) {
+		const { results } = await db
+			.prepare(
+				`SELECT id, session_id, step_id, set_type FROM step_results
+				  WHERE user_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
+			)
+			.bind(userId, ...chunk)
+			.all<{ id: string; session_id: string; step_id: string | null; set_type: string | null }>();
+		for (const row of results) known.set(row.id, { session: row.session_id, step: row.step_id, type: row.set_type });
+	}
+	// The app's rule (`DropParentLink.canBeParent`): another result of the
+	// same session and step, stored as a working set. A drop is never a
+	// parent, so no chain or cycle can form.
+	for (const drop of drops) {
+		const parent = known.get(drop.dropParentResultId);
+		if (parent === undefined) continue;
+		const stepDiffers = typeof parent.step === "string" && typeof drop.stepId === "string" && parent.step !== drop.stepId;
+		const notWorking = typeof parent.type === "string" && parent.type !== "working";
+		if (parent.session !== drop.sessionId || stepDiffers || notWorking) {
+			throw new SyncInvalidDropParentError();
+		}
+	}
 }
 
 /** Splits ids so no query exceeds D1's 100-bind-parameter limit. */

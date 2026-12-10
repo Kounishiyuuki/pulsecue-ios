@@ -169,6 +169,11 @@ export interface WorkoutSessionRow {
 	started_at: EpochSeconds;
 	ended_at: EpochSeconds | null;
 	title: string | null;
+	/** 0007: the session as recorded. */
+	routine_id: string | null;
+	day_date: EpochSeconds | null;
+	status: string | null;
+	total_seconds: number | null;
 	change_seq: number;
 	updated_at: EpochSeconds;
 	deleted_at: EpochSeconds | null;
@@ -184,6 +189,19 @@ export interface StepResultRow {
 	weight_kg: number | null;
 	duration_seconds: number | null;
 	completed_at: EpochSeconds | null;
+	/** 0007: set metadata. NULL is "not recorded" / working / none. */
+	reps_in_reserve: number | null;
+	set_type: string | null;
+	drop_parent_result_id: string | null;
+	superset_group_id: string | null;
+	superset_position: number | null;
+	/** 0007: the set's identity as recorded. `done` is 0/1. */
+	step_id: string | null;
+	set_index: number | null;
+	done: number | null;
+	memo: string | null;
+	planned_sets_at_execution: number | null;
+	exercise_id_at_execution: string | null;
 	change_seq: number;
 	updated_at: EpochSeconds;
 	deleted_at: EpochSeconds | null;
