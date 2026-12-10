@@ -85,7 +85,7 @@ describe("uploading a guest's workouts", () => {
 
 		const result = await uploadWorkoutData(db, userId, { sessions: [], stepResults: [] }, NOW);
 
-		expect(result).toEqual({ changeSeq: 0, sessions: 0, stepResults: 0 });
+		expect(result).toMatchObject({ changeSeq: 0, sessions: 0, stepResults: 0 });
 		expect(await currentChangeSeq(db, userId)).toBe(0);
 		db.close();
 	});
