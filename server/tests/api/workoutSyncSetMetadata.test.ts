@@ -84,11 +84,26 @@ describe("set metadata round trip", () => {
 		const db = await createTestDatabase();
 		const { token } = await signedIn(db);
 		const api = makeApp(db);
+		const recorded = {
+			id: "s1",
+			startedAt: NOW - 3600,
+			endedAt: NOW - 1800,
+			title: "Push",
+			routineId: "routine-1",
+			dayDate: NOW - 7200,
+			status: "completed",
+			totalSeconds: 1800,
+		};
+		const identity = { stepId: "step-1", plannedSetsAtExecution: 3, exerciseIdAtExecution: "bench_press" };
 		const upload = await api.upload(token, {
-			sessions: [session("s1")],
+			sessions: [recorded],
 			stepResults: [
-				fullResult("r1", "s1"),
+				fullResult("w", "s1", { ...identity, setIndex: 0, done: false, memo: "skipped", setType: "warmup" }),
+				fullResult("r1", "s1", { ...identity, setIndex: 1, done: true, memo: null, setType: null }),
 				fullResult("r2", "s1", {
+					...identity,
+					setIndex: 3,
+					done: true,
 					setType: "drop",
 					dropParentResultId: "r1",
 					repsInReserve: 0,
@@ -100,18 +115,26 @@ describe("set metadata round trip", () => {
 		expect(upload.status).toBe(200);
 		expect(((await upload.json()) as { setMetadataVersion: number }).setMetadataVersion).toBe(1);
 
-		const page = await api.pull(token);
+		const page = (await api.pull(token)) as Awaited<ReturnType<ReturnType<typeof makeApp>["pull"]>> & {
+			sessions: Array<Record<string, unknown>>;
+		};
 		expect(page.setMetadataVersion).toBe(1);
-		expect(byId(page.stepResults, "r1")).toMatchObject({
-			repsInReserve: 2,
+		expect(page.sessions[0]).toMatchObject(recorded);
+		expect(byId(page.stepResults, "w")).toMatchObject({
+			...identity,
+			setIndex: 0,
+			done: false,
+			memo: "skipped",
 			setType: "warmup",
-			dropParentResultId: null,
+			repsInReserve: 2,
 			supersetGroupIdAtExecution: "group-a",
 			supersetPositionAtExecution: 1,
 			durationSeconds: null,
 		});
+		expect(byId(page.stepResults, "r1")).toMatchObject({ setIndex: 1, done: true, memo: null, setType: null });
 		// 0 is a value, not "none".
 		expect(byId(page.stepResults, "r2")).toMatchObject({
+			setIndex: 3,
 			repsInReserve: 0,
 			setType: "drop",
 			dropParentResultId: "r1",
@@ -156,7 +179,7 @@ describe("absent is not null", () => {
 		const api = makeApp(db);
 		await api.upload(token, {
 			sessions: [session("s1")],
-			stepResults: [fullResult("p", "s1"), fullResult("r1", "s1", { setType: "drop", dropParentResultId: "p" })],
+			stepResults: [fullResult("p", "s1", { setType: null }), fullResult("r1", "s1", { setType: "drop", dropParentResultId: "p" })],
 		});
 		// The older client edits reps and knows nothing else.
 		const update = await api.upload(token, { sessions: [], stepResults: [{ ...legacyResult("r1", "s1"), reps: 5 }] });
@@ -196,7 +219,7 @@ describe("absent is not null", () => {
 		const api = makeApp(db);
 		const body = {
 			sessions: [session("s1")],
-			stepResults: [fullResult("p", "s1"), fullResult("d", "s1", { setType: "drop", dropParentResultId: "p" })],
+			stepResults: [fullResult("p", "s1", { setType: null }), fullResult("d", "s1", { setType: "drop", dropParentResultId: "p" })],
 		};
 		expect((await api.upload(token, body)).status).toBe(200);
 		expect((await api.upload(token, body)).status).toBe(200);
@@ -204,6 +227,20 @@ describe("absent is not null", () => {
 		expect(page.stepResults.filter((row) => row.id === "d")).toHaveLength(1);
 		expect(page.stepResults).toHaveLength(2);
 		expect(await currentChangeSeq(db, userId)).toBe(2);
+		db.close();
+	});
+});
+
+describe("session fields", () => {
+	it("an older client's session update keeps routine, day, status and time", async () => {
+		const db = await createTestDatabase();
+		const { token } = await signedIn(db);
+		const api = makeApp(db);
+		const full = { ...session("s1"), routineId: "r", dayDate: NOW, status: "abandoned", totalSeconds: 60 };
+		await api.upload(token, { sessions: [full], stepResults: [] });
+		await api.upload(token, { sessions: [{ ...session("s1"), title: "Renamed" }], stepResults: [] });
+		const page = (await api.pull(token)) as unknown as { sessions: Array<Record<string, unknown>> };
+		expect(page.sessions[0]).toMatchObject({ title: "Renamed", routineId: "r", dayDate: NOW, status: "abandoned", totalSeconds: 60 });
 		db.close();
 	});
 });
@@ -219,6 +256,9 @@ describe("refusing values the app cannot have recorded", () => {
 		["negative superset position", { supersetPositionAtExecution: -1 }],
 		["over-long group id", { supersetGroupIdAtExecution: "g".repeat(65) }],
 		["over-long drop parent", { dropParentResultId: "p".repeat(65) }],
+		["negative set index", { setIndex: -1 }],
+		["non-boolean done", { done: 1 }],
+		["over-long memo", { memo: "m".repeat(2001) }],
 	];
 	for (const [name, extra] of cases) {
 		it(`refuses ${name} and writes nothing`, async () => {
@@ -251,7 +291,7 @@ describe("drop parents", () => {
 		const { token, userId } = await signedIn(db);
 		const response = await makeApp(db).upload(token, {
 			sessions: [session("s1"), session("s2")],
-			stepResults: [fullResult("p", "s1"), fullResult("d", "s2", { setType: "drop", dropParentResultId: "p" })],
+			stepResults: [fullResult("p", "s1", { setType: null }), fullResult("d", "s2", { setType: "drop", dropParentResultId: "p" })],
 		});
 		expect(response.status).toBe(400);
 		expect(await currentChangeSeq(db, userId)).toBe(0);
@@ -262,13 +302,75 @@ describe("drop parents", () => {
 		const db = await createTestDatabase();
 		const { token } = await signedIn(db);
 		const api = makeApp(db);
-		await api.upload(token, { sessions: [session("s1"), session("s2")], stepResults: [fullResult("p", "s1")] });
+		await api.upload(token, { sessions: [session("s1"), session("s2")], stepResults: [fullResult("p", "s1", { setType: null })] });
 		const response = await api.upload(token, {
 			sessions: [],
 			stepResults: [fullResult("d", "s2", { setType: "drop", dropParentResultId: "p" })],
 		});
 		expect(response.status).toBe(400);
 		expect(byId((await api.pull(token)).stepResults, "d")).toBeUndefined();
+		db.close();
+	});
+
+	it("refuses a parent in another step of the same session", async () => {
+		const db = await createTestDatabase();
+		const { token, userId } = await signedIn(db);
+		const response = await makeApp(db).upload(token, {
+			sessions: [session("s1")],
+			stepResults: [
+				fullResult("p", "s1", { setType: null, stepId: "step-a" }),
+				fullResult("d", "s1", { setType: "drop", dropParentResultId: "p", stepId: "step-b" }),
+			],
+		});
+		expect(response.status).toBe(400);
+		expect(await currentChangeSeq(db, userId)).toBe(0);
+		db.close();
+	});
+
+	for (const type of ["warmup", "drop"]) {
+		it(`refuses a ${type} set as a parent, so no chain or cycle forms`, async () => {
+			const db = await createTestDatabase();
+			const { token } = await signedIn(db);
+			const api = makeApp(db);
+			await api.upload(token, { sessions: [session("s1")], stepResults: [fullResult("p", "s1", { setType: type })] });
+			const response = await api.upload(token, {
+				sessions: [],
+				stepResults: [fullResult("d", "s1", { setType: "drop", dropParentResultId: "p" })],
+			});
+			expect(response.status).toBe(400);
+			db.close();
+		});
+	}
+
+	it("refuses two drops naming each other", async () => {
+		const db = await createTestDatabase();
+		const { token, userId } = await signedIn(db);
+		const response = await makeApp(db).upload(token, {
+			sessions: [session("s1")],
+			stepResults: [
+				fullResult("a", "s1", { setType: "drop", dropParentResultId: "b" }),
+				fullResult("b", "s1", { setType: "drop", dropParentResultId: "a" }),
+			],
+		});
+		expect(response.status).toBe(400);
+		expect(await currentChangeSeq(db, userId)).toBe(0);
+		db.close();
+	});
+
+	it("accepts a drop whose parent is already deleted, keeping the link as sent", async () => {
+		const db = await createTestDatabase();
+		const { token } = await signedIn(db);
+		const api = makeApp(db);
+		await api.upload(token, { sessions: [session("s1")], stepResults: [fullResult("p", "s1", { setType: null })] });
+		await api.upload(token, { sessions: [], stepResults: [{ ...legacyResult("p", "s1"), deleted: true }] });
+		const response = await api.upload(token, {
+			sessions: [],
+			stepResults: [fullResult("d", "s1", { setType: "drop", dropParentResultId: "p" })],
+		});
+		// Stored as sent; the app reads a deleted parent as an invalid link
+		// and never moves the drop to another set.
+		expect(response.status).toBe(200);
+		expect(byId((await api.pull(token)).stepResults, "d")?.dropParentResultId).toBe("p");
 		db.close();
 	});
 
@@ -284,7 +386,7 @@ describe("drop parents", () => {
 				})
 			).status,
 		).toBe(200);
-		expect((await api.upload(token, { sessions: [], stepResults: [fullResult("p", "s1")] })).status).toBe(200);
+		expect((await api.upload(token, { sessions: [], stepResults: [fullResult("p", "s1", { setType: null })] })).status).toBe(200);
 		expect(byId((await api.pull(token)).stepResults, "d")?.dropParentResultId).toBe("p");
 		db.close();
 	});
@@ -296,7 +398,7 @@ describe("drop parents", () => {
 		const api = makeApp(db);
 		// B owns a "p" in a session called "s1"; A's drop names "p" in A's own
 		// "s2". B's row is not A's, so it neither refuses nor joins A's drop.
-		await api.upload(b.token, { sessions: [session("s1")], stepResults: [fullResult("p", "s1")] });
+		await api.upload(b.token, { sessions: [session("s1")], stepResults: [fullResult("p", "s1", { setType: null })] });
 		const response = await api.upload(a.token, {
 			sessions: [session("s2")],
 			stepResults: [fullResult("d", "s2", { setType: "drop", dropParentResultId: "p" })],
@@ -313,7 +415,7 @@ describe("drop parents", () => {
 		const api = makeApp(db);
 		await api.upload(token, {
 			sessions: [session("s1")],
-			stepResults: [fullResult("p", "s1"), fullResult("d", "s1", { setType: "drop", dropParentResultId: "p" })],
+			stepResults: [fullResult("p", "s1", { setType: null }), fullResult("d", "s1", { setType: "drop", dropParentResultId: "p" })],
 		});
 		await api.upload(token, { sessions: [], stepResults: [{ ...legacyResult("p", "s1"), deleted: true }] });
 		const page = await api.pull(token);
@@ -332,7 +434,7 @@ describe("0007 on a database that already has data", () => {
 
 	it("keeps every row, id, value and count, and reads the new fields as null", () => {
 		const before = files.filter((name) => name < "0007");
-		expect(files).toContain("0007_step_result_set_metadata.sql");
+		expect(files).toContain("0007_workout_record_fields.sql");
 		const db = new DatabaseSync(":memory:");
 		db.exec("PRAGMA foreign_keys = ON");
 		apply(db, before);

@@ -51,6 +51,11 @@ const sessionSchema = z.object({
 	endedAt: z.number().int().nullish(),
 	title: z.string().max(200).nullish(),
 	deleted: z.boolean().optional(),
+	// 0007. Absent stays `undefined` (keep what is stored); `null` clears.
+	routineId: z.string().min(1).max(64).nullable().optional(),
+	dayDate: z.number().int().nullable().optional(),
+	status: z.string().min(1).max(32).regex(/^[a-zA-Z][a-zA-Z0-9_]*$/).nullable().optional(),
+	totalSeconds: z.number().int().min(0).max(864_000).nullable().optional(),
 });
 
 const stepResultSchema = z.object({
@@ -76,6 +81,12 @@ const stepResultSchema = z.object({
 	dropParentResultId: z.string().min(1).max(64).nullable().optional(),
 	supersetGroupIdAtExecution: z.string().min(1).max(64).nullable().optional(),
 	supersetPositionAtExecution: z.number().int().min(0).max(999).nullable().optional(),
+	stepId: z.string().min(1).max(64).nullable().optional(),
+	setIndex: z.number().int().min(0).max(10_000).nullable().optional(),
+	done: z.boolean().nullable().optional(),
+	memo: z.string().max(2000).nullable().optional(),
+	plannedSetsAtExecution: z.number().int().min(0).max(1000).nullable().optional(),
+	exerciseIdAtExecution: z.string().min(1).max(200).nullable().optional(),
 });
 
 const uploadSchema = z
@@ -179,14 +190,18 @@ export async function handlePullWorkouts(c: Context<AuthedEnv>) {
 		// True when the page was cut short: the cursor above is safe to store,
 		// but the client should pull again rather than assume it is caught up.
 		hasMore: data.hasMore,
-		// Present only on a server that stores set metadata: a client that
-		// sees it may trust a missing value below to mean "none".
+		// Present only on a server that stores all of 0007's fields: a client
+		// that sees it may read a null below as "none recorded".
 		setMetadataVersion: SET_METADATA_VERSION,
 		sessions: data.sessions.map((row) => ({
 			id: row.id,
 			startedAt: row.started_at,
 			endedAt: row.ended_at,
 			title: row.title,
+			routineId: row.routine_id,
+			dayDate: row.day_date,
+			status: row.status,
+			totalSeconds: row.total_seconds,
 			changeSeq: row.change_seq,
 			deleted: row.deleted_at !== null,
 		})),
@@ -204,6 +219,12 @@ export async function handlePullWorkouts(c: Context<AuthedEnv>) {
 			dropParentResultId: row.drop_parent_result_id,
 			supersetGroupIdAtExecution: row.superset_group_id,
 			supersetPositionAtExecution: row.superset_position,
+			stepId: row.step_id,
+			setIndex: row.set_index,
+			done: row.done === null ? null : row.done === 1,
+			memo: row.memo,
+			plannedSetsAtExecution: row.planned_sets_at_execution,
+			exerciseIdAtExecution: row.exercise_id_at_execution,
 			changeSeq: row.change_seq,
 			deleted: row.deleted_at !== null,
 		})),

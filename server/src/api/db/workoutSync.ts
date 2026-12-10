@@ -37,6 +37,11 @@ export interface WorkoutSessionInput {
 	endedAt?: EpochSeconds | null;
 	title?: string | null;
 	deleted?: boolean;
+	/** 0007. Absent keeps what is stored; `null` clears. */
+	routineId?: string | null;
+	dayDate?: EpochSeconds | null;
+	status?: string | null;
+	totalSeconds?: number | null;
 }
 
 export interface StepResultInput {
@@ -59,12 +64,19 @@ export interface StepResultInput {
 	dropParentResultId?: string | null;
 	supersetGroupIdAtExecution?: string | null;
 	supersetPositionAtExecution?: number | null;
+	stepId?: string | null;
+	setIndex?: number | null;
+	done?: boolean | null;
+	memo?: string | null;
+	plannedSetsAtExecution?: number | null;
+	exerciseIdAtExecution?: string | null;
 }
 
 /**
- * The set metadata this server stores and returns (0007). A client reads it
- * from the response to know its fields were kept: an older server parses
- * the same request, drops the fields it does not know, and still answers 200.
+ * Present in every response from a server that stores and returns all of
+ * 0007's session and step-result fields. A client reads it to know they were
+ * kept: an older server parses the same request, drops the fields it does
+ * not know, and still answers 200.
  */
 export const SET_METADATA_VERSION = 1;
 
@@ -396,15 +408,17 @@ function sessionUpsert(
 	return db
 		.prepare(
 			`INSERT INTO workout_sessions
-			   (id, user_id, started_at, ended_at, title, change_seq, updated_at, deleted_at)
-			 VALUES (?, ?, ?, ?, ?, ${NEXT_SEQ}, ?, ?)
+			   (id, user_id, started_at, ended_at, title, change_seq, updated_at, deleted_at,
+			    ${SESSION_FIELDS.map((field) => field.column).join(", ")})
+			 VALUES (?, ?, ?, ?, ?, ${NEXT_SEQ}, ?, ?, ${SESSION_FIELDS.map(() => "?").join(", ")})
 			 ON CONFLICT (user_id, id) DO UPDATE SET
 			   started_at = excluded.started_at,
 			   ended_at   = excluded.ended_at,
 			   title      = excluded.title,
 			   change_seq = excluded.change_seq,
 			   updated_at = excluded.updated_at,
-			   deleted_at = excluded.deleted_at`,
+			   deleted_at = excluded.deleted_at,
+			   ${keepWhenAbsent("workout_sessions", SESSION_FIELDS)}`,
 		)
 		.bind(
 			session.id,
@@ -415,6 +429,7 @@ function sessionUpsert(
 			userId,
 			now,
 			session.deleted ? now : null,
+			...presentFields(SESSION_FIELDS, session),
 		);
 }
 
@@ -424,14 +439,13 @@ function stepResultUpsert(
 	result: StepResultInput,
 	now: EpochSeconds,
 ): SqlStatement {
-	const metadata = metadataValues(result);
 	return db
 		.prepare(
 			`INSERT INTO step_results
 			   (id, user_id, session_id, exercise_name, order_index, reps, weight_kg,
 			    duration_seconds, completed_at, change_seq, updated_at, deleted_at,
-			    reps_in_reserve, set_type, drop_parent_result_id, superset_group_id, superset_position)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_SEQ}, ?, ?, ?, ?, ?, ?, ?)
+			    ${STEP_RESULT_FIELDS.map((field) => field.column).join(", ")})
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ${NEXT_SEQ}, ?, ?, ${STEP_RESULT_FIELDS.map(() => "?").join(", ")})
 			 ON CONFLICT (user_id, id) DO UPDATE SET
 			   session_id       = excluded.session_id,
 			   exercise_name    = excluded.exercise_name,
@@ -443,9 +457,7 @@ function stepResultUpsert(
 			   change_seq       = excluded.change_seq,
 			   updated_at       = excluded.updated_at,
 			   deleted_at       = excluded.deleted_at,
-			   ${METADATA_COLUMNS.map((column) =>
-						`${column} = CASE WHEN ? THEN excluded.${column} ELSE step_results.${column} END`,
-					).join(",\n\t\t\t   ")}`,
+			   ${keepWhenAbsent("step_results", STEP_RESULT_FIELDS)}`,
 		)
 		.bind(
 			result.id,
@@ -460,28 +472,51 @@ function stepResultUpsert(
 			userId,
 			now,
 			result.deleted ? now : null,
-			...metadata.map((value) => value ?? null),
-			// One flag per column: present in the request, so it replaces.
-			...metadata.map((value) => (value === undefined ? 0 : 1)),
+			...presentFields(STEP_RESULT_FIELDS, result),
 		);
 }
 
-/** In the same order as `metadataValues`. */
-const METADATA_COLUMNS = [
-	"reps_in_reserve",
-	"set_type",
-	"drop_parent_result_id",
-	"superset_group_id",
-	"superset_position",
-] as const;
+/**
+ * 0007's columns: an input field and where it is stored. For each, a field
+ * absent from the request keeps what is stored — a client that does not
+ * know it never erases it — and `null` clears it.
+ */
+type Field<T> = { key: keyof T & string; column: string };
 
-function metadataValues(result: StepResultInput) {
+const SESSION_FIELDS: Field<WorkoutSessionInput>[] = [
+	{ key: "routineId", column: "routine_id" },
+	{ key: "dayDate", column: "day_date" },
+	{ key: "status", column: "status" },
+	{ key: "totalSeconds", column: "total_seconds" },
+];
+
+const STEP_RESULT_FIELDS: Field<StepResultInput>[] = [
+	{ key: "repsInReserve", column: "reps_in_reserve" },
+	{ key: "setType", column: "set_type" },
+	{ key: "dropParentResultId", column: "drop_parent_result_id" },
+	{ key: "supersetGroupIdAtExecution", column: "superset_group_id" },
+	{ key: "supersetPositionAtExecution", column: "superset_position" },
+	{ key: "stepId", column: "step_id" },
+	{ key: "setIndex", column: "set_index" },
+	{ key: "done", column: "done" },
+	{ key: "memo", column: "memo" },
+	{ key: "plannedSetsAtExecution", column: "planned_sets_at_execution" },
+	{ key: "exerciseIdAtExecution", column: "exercise_id_at_execution" },
+];
+
+/** `col = CASE WHEN <present> THEN new ELSE stored END`, one flag each. */
+function keepWhenAbsent<T>(table: string, fields: Field<T>[]): string {
+	return fields
+		.map(({ column }) => `${column} = CASE WHEN ? THEN excluded.${column} ELSE ${table}.${column} END`)
+		.join(",\n\t\t\t   ");
+}
+
+/** The values for the INSERT, then one present-flag per field for the UPDATE. */
+function presentFields<T extends object>(fields: Field<T>[], input: T): unknown[] {
+	const values = fields.map(({ key }) => input[key]);
 	return [
-		result.repsInReserve,
-		result.setType,
-		result.dropParentResultId,
-		result.supersetGroupIdAtExecution,
-		result.supersetPositionAtExecution,
+		...values.map((value) => (typeof value === "boolean" ? (value ? 1 : 0) : (value ?? null))),
+		...values.map((value) => (value === undefined ? 0 : 1)),
 	];
 }
 
@@ -498,24 +533,35 @@ async function assertDropParentsConsistent(
 	if (drops.some((row) => row.dropParentResultId === row.id)) {
 		throw new SyncInvalidDropParentError();
 	}
-	const sessionOf = new Map(stepResults.map((row) => [row.id, row.sessionId]));
+	// What is known of each parent: from this upload first, else as stored.
+	// `undefined` step / type = not known here, so not checked.
+	type Known = { session: string; step: string | null | undefined; type: string | null | undefined };
+	const known = new Map<string, Known>(
+		stepResults.map((row) => [row.id, { session: row.sessionId, step: row.stepId, type: row.setType }]),
+	);
 	const stored = [
-		...new Set(drops.map((row) => row.dropParentResultId).filter((id) => !sessionOf.has(id))),
+		...new Set(drops.map((row) => row.dropParentResultId).filter((id) => !known.has(id))),
 	];
 	// Scoped to this user: another user's id is simply not found.
 	for (const chunk of chunkIds(stored)) {
 		const { results } = await db
 			.prepare(
-				`SELECT id, session_id FROM step_results
+				`SELECT id, session_id, step_id, set_type FROM step_results
 				  WHERE user_id = ? AND id IN (${chunk.map(() => "?").join(", ")})`,
 			)
 			.bind(userId, ...chunk)
-			.all<{ id: string; session_id: string }>();
-		for (const row of results) sessionOf.set(row.id, row.session_id);
+			.all<{ id: string; session_id: string; step_id: string | null; set_type: string | null }>();
+		for (const row of results) known.set(row.id, { session: row.session_id, step: row.step_id, type: row.set_type });
 	}
+	// The app's rule (`DropParentLink.canBeParent`): another result of the
+	// same session and step, stored as a working set. A drop is never a
+	// parent, so no chain or cycle can form.
 	for (const drop of drops) {
-		const parentSession = sessionOf.get(drop.dropParentResultId);
-		if (parentSession !== undefined && parentSession !== drop.sessionId) {
+		const parent = known.get(drop.dropParentResultId);
+		if (parent === undefined) continue;
+		const stepDiffers = typeof parent.step === "string" && typeof drop.stepId === "string" && parent.step !== drop.stepId;
+		const notWorking = typeof parent.type === "string" && parent.type !== "working";
+		if (parent.session !== drop.sessionId || stepDiffers || notWorking) {
 			throw new SyncInvalidDropParentError();
 		}
 	}
