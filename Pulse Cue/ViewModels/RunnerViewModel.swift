@@ -1044,6 +1044,8 @@ final class RunnerViewModel: ObservableObject {
         session.endedAt = Date()
         session.status = completed ? .completed : .abandoned
         session.totalSeconds = Int(session.endedAt!.timeIntervalSince(session.startedAt))
+        // Debounced: the sync pass starts seconds later, after this is saved.
+        NotificationCenter.default.post(name: .workoutRecordFinished, object: nil)
 
         // Snapshot after finalization but before `resetState()` clears the
         // session, so the Completion screen reports the finalized numbers.

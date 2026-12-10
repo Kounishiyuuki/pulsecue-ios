@@ -1,0 +1,675 @@
+//
+//  WorkoutSyncTests.swift
+//  Pulse CueTests
+//
+//  Workout sync client: wire format, journal, push/pull decisions, conflict
+//  handling, crash windows, and the coordinator's scope and capability gates.
+//  The API here is a scripted double; a real round trip through a local
+//  Worker is `WorkoutSyncLocalWorkerTests`.
+//
+
+import Foundation
+import SwiftData
+import Testing
+@testable import Pulse_Cue
+
+@MainActor
+struct WorkoutSyncTests {
+
+    // MARK: - Fixture
+
+    static let account = UUID()
+    static let other = UUID()
+
+    static func makeContainer() throws -> ModelContainer {
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        return try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+    }
+
+    static func journalStore() -> WorkoutSyncJournalStore {
+        WorkoutSyncJournalStore(directory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("WorkoutSyncTests-\(UUID().uuidString)", isDirectory: true))
+    }
+
+    @discardableResult
+    static func session(_ context: ModelContext, owner: UUID? = account, status: SessionStatus = .completed,
+                        start: Date = Date(timeIntervalSince1970: 1_800_000_000)) -> Session {
+        let s = Session(routineId: UUID(), dayDate: Date(timeIntervalSince1970: 1_799_971_200), startedAt: start,
+                        endedAt: start.addingTimeInterval(1800), status: status, totalSeconds: 1800, ownerAccountID: owner)
+        context.insert(s)
+        return s
+    }
+
+    @discardableResult
+    static func result(_ context: ModelContext, _ session: Session, index: Int = 0, reps: Int? = 8,
+                       owner: UUID? = account, configure: (StepResult) -> Void = { _ in }) -> StepResult {
+        let r = StepResult(sessionId: session.id, stepId: UUID(), setIndex: index, done: true, actualReps: reps,
+                           ownerAccountID: owner, weightKg: 60, plannedSetsAtExecution: 3,
+                           exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "ベンチプレス")
+        configure(r)
+        context.insert(r)
+        return r
+    }
+
+    static func engine(_ id: UUID = account) -> WorkoutSyncEngine { WorkoutSyncEngine(accountID: id) }
+
+    static func accept(_ plan: WorkoutSyncEngine.PushPlan, seq: Int) -> WorkoutSyncUploadResponse {
+        WorkoutSyncUploadResponse(
+            changeSeq: seq, setMetadataVersion: 1, revisionVersion: 1,
+            accepted: .init(sessions: plan.sessions.map { .init(id: $0.record.id, changeSeq: seq) },
+                            stepResults: plan.stepResults.map { .init(id: $0.record.id, changeSeq: seq) }),
+            conflicts: .init(sessions: [], stepResults: [])
+        )
+    }
+
+    static func request(_ plan: WorkoutSyncEngine.PushPlan) -> WorkoutSyncUploadRequest {
+        WorkoutSyncUploadRequest(sessions: plan.sessions, stepResults: plan.stepResults)
+    }
+
+    static func page(seq: Int, more: Bool = false, sessions: [WorkoutSyncSessionRecord] = [],
+                     results: [WorkoutSyncStepResultRecord] = [], versions: Bool = true) -> WorkoutSyncPullResponse {
+        WorkoutSyncPullResponse(changeSeq: seq, hasMore: more,
+                                setMetadataVersion: versions ? 1 : nil, revisionVersion: versions ? 1 : nil,
+                                sessions: sessions.map { .init(record: $0, changeSeq: seq) },
+                                stepResults: results.map { .init(record: $0, changeSeq: seq) })
+    }
+
+    static func serverSession(_ id: UUID = UUID()) -> WorkoutSyncSessionRecord {
+        WorkoutSyncSessionRecord(id: id.uuidString, startedAt: 1_800_000_000, endedAt: 1_800_001_800, title: nil,
+                                 routineId: UUID().uuidString, dayDate: 1_799_971_200, status: "completed",
+                                 totalSeconds: 1800, deleted: false)
+    }
+
+    static func serverResult(_ id: UUID = UUID(), session: String, index: Int = 0,
+                             configure: (inout WorkoutSyncStepResultRecord) -> Void = { _ in }) -> WorkoutSyncStepResultRecord {
+        var r = WorkoutSyncStepResultRecord(
+            id: id.uuidString, sessionId: session, exerciseName: "ベンチプレス", orderIndex: index, reps: 8, weightKg: 60,
+            durationSeconds: nil, completedAt: nil, repsInReserve: 2, setType: nil, dropParentResultId: nil,
+            supersetGroupIdAtExecution: nil, supersetPositionAtExecution: nil, stepId: UUID().uuidString,
+            setIndex: index, done: true, memo: nil, plannedSetsAtExecution: 3, exerciseIdAtExecution: "bench_press",
+            deleted: false)
+        configure(&r)
+        return r
+    }
+
+    /// Push everything and acknowledge it, as a clean starting point.
+    static func syncedJournal(_ context: ModelContext, seq: Int = 5) throws -> WorkoutSyncJournal {
+        var journal = WorkoutSyncJournal(accountID: account)
+        let plan = try engine().pushPlan(journal: journal, in: context)
+        try engine().applyUpload(accept(plan, seq: seq), sent: request(plan), journal: &journal, in: context)
+        return journal
+    }
+
+    // MARK: - Wire
+
+    @Test func encodesEveryFieldIncludingNullAndTheBase() throws {
+        let record = Self.serverResult(session: UUID().uuidString)
+        let data = try JSONEncoder().encode(WorkoutSyncConditional(record: record, baseChangeSeq: nil))
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        for key in ["memo", "setType", "dropParentResultId", "supersetGroupIdAtExecution", "durationSeconds", "completedAt", "baseChangeSeq"] {
+            #expect(object.keys.contains(key), "\(key) must be sent as null, not left out")
+            #expect(object[key] is NSNull)
+        }
+        #expect(object["repsInReserve"] as? Int == 2)
+        #expect(object["done"] as? Bool == true)
+    }
+
+    @Test func decodesAPullPageAndAnUploadAnswer() throws {
+        let pull = """
+        {"changeSeq":9,"hasMore":true,"setMetadataVersion":1,"revisionVersion":1,
+         "sessions":[{"id":"S","startedAt":1,"endedAt":null,"title":null,"routineId":"R","dayDate":2,"status":"completed","totalSeconds":3,"changeSeq":9,"deleted":false}],
+         "stepResults":[{"id":"X","sessionId":"S","exerciseName":"n","orderIndex":0,"reps":null,"weightKg":null,"durationSeconds":null,"completedAt":null,"repsInReserve":null,"setType":"drop","dropParentResultId":"P","supersetGroupIdAtExecution":null,"supersetPositionAtExecution":null,"stepId":"T","setIndex":1,"done":false,"memo":null,"plannedSetsAtExecution":null,"exerciseIdAtExecution":null,"changeSeq":8,"deleted":true}]}
+        """
+        let page = try JSONDecoder().decode(WorkoutSyncPullResponse.self, from: Data(pull.utf8))
+        #expect(page.hasMore)
+        #expect(page.stepResults[0].changeSeq == 8)
+        #expect(page.stepResults[0].record.deleted)
+        #expect(page.stepResults[0].record.dropParentResultId == "P")
+        let upload = """
+        {"changeSeq":4,"sessions":0,"stepResults":0,"setMetadataVersion":1,"revisionVersion":1,
+         "accepted":{"sessions":[],"stepResults":[{"id":"X","changeSeq":3}]},
+         "conflicts":{"sessions":[{"id":"S","server":null}],"stepResults":[]}}
+        """
+        let answer = try JSONDecoder().decode(WorkoutSyncUploadResponse.self, from: Data(upload.utf8))
+        #expect(answer.accepted?.stepResults == [.init(id: "X", changeSeq: 3)])
+        #expect(answer.conflicts?.sessions.first?.server == nil)
+    }
+
+    @Test func anOlderServerIsNotSupported() {
+        #expect(WorkoutSyncCapability.isSupported(setMetadataVersion: 1, revisionVersion: 1))
+        #expect(!WorkoutSyncCapability.isSupported(setMetadataVersion: 1, revisionVersion: nil))
+        #expect(!WorkoutSyncCapability.isSupported(setMetadataVersion: nil, revisionVersion: 1))
+    }
+
+    // MARK: - Push
+
+    @Test func sendsOnlyThisAccountsFinishedRecordsAsNew() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let mine = Self.session(context)
+        Self.result(context, mine)
+        Self.session(context, owner: nil)                 // guest
+        Self.session(context, owner: Self.other)          // another account
+        Self.session(context, status: .inProgress)        // a draft
+        let plan = try Self.engine().pushPlan(journal: WorkoutSyncJournal(accountID: Self.account), in: context)
+        #expect(plan.sessions.map(\.record.id) == [mine.id.uuidString])
+        #expect(plan.stepResults.count == 1)
+        #expect(plan.sessions.allSatisfy { $0.baseChangeSeq == nil })
+    }
+
+    @Test func aRecordEditedAfterItsAckIsSentOnItsRevision() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let r = Self.result(context, s)
+        let journal = try Self.syncedJournal(context, seq: 7)
+        #expect(try Self.engine().pushPlan(journal: journal, in: context).isEmpty)
+        // Any write path — here a History-style edit — is picked up by content.
+        r.actualReps = 9
+        r.memo = "フォーム良好"
+        let plan = try Self.engine().pushPlan(journal: journal, in: context)
+        #expect(plan.stepResults.map(\.baseChangeSeq) == [7])
+        #expect(plan.stepResults.first?.record.memo == "フォーム良好")
+        #expect(plan.sessions.isEmpty)
+    }
+
+    @Test func batchesStayWithinTheLimitWithSessionsFirst() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        for i in 0..<600 { Self.result(context, s, index: i) }
+        let batches = try Self.engine().pushPlan(journal: WorkoutSyncJournal(accountID: Self.account), in: context).batches()
+        #expect(batches.map { $0.sessions.count + $0.stepResults.count } == [500, 101])
+        #expect(batches[0].sessions.count == 1)
+    }
+
+    @Test func aRecordThatTheServerWouldRefuseIsHeldBackNotSent() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        Self.result(context, s) { $0.repsInReserve = 7 }
+        Self.result(context, s, index: 1)
+        let engine = Self.engine()
+        let journal = WorkoutSyncJournal(accountID: Self.account)
+        #expect(try engine.pushPlan(journal: journal, in: context).stepResults.count == 1)
+        #expect(try engine.pending(journal: journal, in: context).unsendable == 1)
+    }
+
+    @Test func anEditDuringTheUploadStaysUnsynced() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let r = Self.result(context, s)
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        let plan = try Self.engine().pushPlan(journal: journal, in: context)
+        r.actualReps = 12                                   // while the request is in flight
+        try Self.engine().applyUpload(Self.accept(plan, seq: 3), sent: Self.request(plan), journal: &journal, in: context)
+        let next = try Self.engine().pushPlan(journal: journal, in: context)
+        #expect(next.stepResults.map(\.record.reps) == [12])
+        #expect(next.stepResults.map(\.baseChangeSeq) == [3])
+    }
+
+    @Test func anAnswerWithoutCapabilitiesAcknowledgesNothing() throws {
+        let context = ModelContext(try Self.makeContainer())
+        Self.result(context, Self.session(context))
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        let plan = try Self.engine().pushPlan(journal: journal, in: context)
+        var legacy = Self.accept(plan, seq: 3)
+        legacy.revisionVersion = nil
+        #expect(try Self.engine().applyUpload(legacy, sent: Self.request(plan), journal: &journal, in: context) == false)
+        #expect(journal.sessions.isEmpty && journal.stepResults.isEmpty)
+    }
+
+    @Test func aConflictKeepsTheLocalRecordAndIsNotResent() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let r = Self.result(context, s)
+        var journal = try Self.syncedJournal(context, seq: 4)
+        r.actualReps = 5
+        let plan = try Self.engine().pushPlan(journal: journal, in: context)
+        var server = try #require(journal.stepResults[r.id.uuidString]?.acked)
+        server.reps = 11
+        let answer = WorkoutSyncUploadResponse(
+            changeSeq: 6, setMetadataVersion: 1, revisionVersion: 1,
+            accepted: .init(sessions: [], stepResults: []),
+            conflicts: .init(sessions: [], stepResults: [.init(id: r.id.uuidString, server: .init(record: server, changeSeq: 6))]))
+        try Self.engine().applyUpload(answer, sent: Self.request(plan), journal: &journal, in: context)
+        #expect(r.actualReps == 5)
+        #expect(journal.conflictCount == 1)
+        #expect(try Self.engine().pushPlan(journal: journal, in: context).isEmpty)
+    }
+
+    // MARK: - Pull
+
+    @Test func restoresServerOnlyRecordsWithEveryFieldAndOwner() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let sid = UUID()
+        let parent = UUID()
+        let group = UUID()
+        let working = Self.serverResult(parent, session: sid.uuidString) { $0.supersetGroupIdAtExecution = group.uuidString; $0.supersetPositionAtExecution = 1 }
+        let drop = Self.serverResult(session: sid.uuidString, index: 3) {
+            $0.setType = "drop"; $0.dropParentResultId = parent.uuidString; $0.memo = "落とし"; $0.durationSeconds = 40
+            $0.supersetGroupIdAtExecution = group.uuidString; $0.supersetPositionAtExecution = 1; $0.done = false
+        }
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        let summary = try Self.engine().applyPull(Self.page(seq: 3, sessions: [Self.serverSession(sid)], results: [working, drop]),
+                                                  journal: &journal, in: context)
+        #expect(summary.created == 3)
+        let rows = try context.fetch(FetchDescriptor<StepResult>())
+        let restored = try #require(rows.first { $0.id.uuidString == drop.id })
+        #expect(restored.ownerAccountID == Self.account)
+        #expect(restored.setTypeRaw == "drop")
+        #expect(restored.dropParentResultId == parent)
+        #expect(restored.supersetGroupIdAtExecution == group)
+        #expect(restored.supersetPositionAtExecution == 1)
+        #expect(restored.memo == "落とし")
+        #expect(restored.actualDurationSeconds == 40)
+        #expect(restored.done == false)
+        #expect(restored.repsInReserve == 2)
+        #expect(restored.exerciseTitleAtExecution == "ベンチプレス")
+        #expect(restored.exerciseIdAtExecution == "bench_press")
+        #expect(restored.plannedSetsAtExecution == 3)
+        #expect(restored.setIndex == 3)
+        let session = try #require(try context.fetch(FetchDescriptor<Session>()).first)
+        #expect(session.status == .completed && session.totalSeconds == 1800 && session.ownerAccountID == Self.account)
+        // Restored as acknowledged: nothing to send back.
+        #expect(try Self.engine().pushPlan(journal: journal, in: context).isEmpty)
+    }
+
+    @Test func aChildBeforeItsSessionWaitsAndIsRestoredLater() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let sid = UUID()
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        _ = try Self.engine().applyPull(Self.page(seq: 1, more: true, results: [Self.serverResult(session: sid.uuidString)]), journal: &journal, in: context)
+        #expect(journal.unresolvedCount == 1)
+        #expect(try context.fetchCount(FetchDescriptor<StepResult>()) == 0)
+        _ = try Self.engine().applyPull(Self.page(seq: 2, sessions: [Self.serverSession(sid)]), journal: &journal, in: context)
+        #expect(journal.unresolvedCount == 0)
+        #expect(try context.fetchCount(FetchDescriptor<StepResult>()) == 1)
+    }
+
+    @Test func aRecordMissingWhatTheAppNeedsIsKeptUnresolvedNotGuessed() throws {
+        let context = ModelContext(try Self.makeContainer())
+        var legacy = Self.serverSession()
+        legacy.routineId = nil
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        _ = try Self.engine().applyPull(Self.page(seq: 1, sessions: [legacy]), journal: &journal, in: context)
+        #expect(try context.fetchCount(FetchDescriptor<Session>()) == 0)
+        #expect(journal.unresolvedSessions[legacy.id] != nil)
+    }
+
+    @Test func aCleanLocalRecordTakesTheNewerServerVersion() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let r = Self.result(context, s)
+        var journal = try Self.syncedJournal(context, seq: 2)
+        var newer = try #require(journal.stepResults[r.id.uuidString]?.acked)
+        newer.reps = 10
+        newer.repsInReserve = 1
+        _ = try Self.engine().applyPull(Self.page(seq: 4, results: [newer]), journal: &journal, in: context)
+        #expect(r.actualReps == 10 && r.repsInReserve == 1)
+        #expect(journal.stepResults[r.id.uuidString]?.changeSeq == 4)
+    }
+
+    @Test func theSameIdWithDifferentContentAndUnsyncedLocalEditIsAConflict() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let r = Self.result(context, s)
+        var journal = try Self.syncedJournal(context, seq: 2)
+        r.actualReps = 3                                    // local, unsynced
+        var newer = try #require(journal.stepResults[r.id.uuidString]?.acked)
+        newer.reps = 10
+        let summary = try Self.engine().applyPull(Self.page(seq: 4, results: [newer]), journal: &journal, in: context)
+        #expect(summary.conflicts == 1)
+        #expect(r.actualReps == 3)
+    }
+
+    @Test func firstSyncNeverReplacesALocalRecordThatDiffers() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let r = Self.result(context, s)
+        var journal = WorkoutSyncJournal(accountID: Self.account)     // empty: first sync
+        var server = try #require(WorkoutSyncEngine.record(for: r, stepTitles: [:]))
+        server.reps = 99
+        _ = try Self.engine().applyPull(Self.page(seq: 1, results: [server]), journal: &journal, in: context)
+        #expect(r.actualReps == 8)
+        #expect(journal.stepResults[r.id.uuidString]?.conflict != nil)
+    }
+
+    @Test func aPulledTombstoneDeletesACleanRecordAndConflictsWithAnEditedOne() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let clean = Self.result(context, s)
+        let edited = Self.result(context, s, index: 1)
+        var journal = try Self.syncedJournal(context, seq: 2)
+        edited.actualReps = 1
+        var t1 = try #require(journal.stepResults[clean.id.uuidString]?.acked); t1.deleted = true
+        var t2 = try #require(journal.stepResults[edited.id.uuidString]?.acked); t2.deleted = true
+        let cleanID = clean.id
+        _ = try Self.engine().applyPull(Self.page(seq: 3, results: [t1, t2]), journal: &journal, in: context)
+        #expect(try context.fetch(FetchDescriptor<StepResult>()).map(\.id) == [edited.id])
+        #expect(try AccountScopedSyncStore().isTombstoned(.stepResult, cleanID, for: Self.account, in: context))
+        #expect(journal.stepResults[edited.id.uuidString]?.conflict?.server?.deleted == true)
+    }
+
+    @Test func aPulledIdOwnedByAnotherAccountIsNeverApplied() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let theirs = Self.session(context, owner: Self.other)
+        var server = WorkoutSyncEngine.record(for: theirs)
+        server.totalSeconds = 1
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        let summary = try Self.engine().applyPull(Self.page(seq: 1, sessions: [server]), journal: &journal, in: context)
+        #expect(summary.foreignCollisions == 1)
+        #expect(theirs.totalSeconds == 1800 && theirs.ownerAccountID == Self.other)
+    }
+
+    @Test func reapplyingAPageAfterACrashBeforeTheJournalWriteChangesNothing() throws {
+        let container = try Self.makeContainer()
+        let context = ModelContext(container)
+        let sid = UUID()
+        let page = Self.page(seq: 3, sessions: [Self.serverSession(sid)], results: [Self.serverResult(session: sid.uuidString)])
+        var lost = WorkoutSyncJournal(accountID: Self.account)
+        _ = try Self.engine().applyPull(page, journal: &lost, in: context)
+        try context.save()                                  // SwiftData saved; the journal write never happened
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        let again = try Self.engine().applyPull(page, journal: &journal, in: ModelContext(container))
+        #expect(again.created == 0 && again.conflicts == 0)
+        #expect(try ModelContext(container).fetchCount(FetchDescriptor<StepResult>()) == 1)
+    }
+
+    // MARK: - Deletes
+
+    @Test func aQueuedDeleteIsSentOnItsRevisionAndBecomesATombstone() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let r = Self.result(context, s)
+        var journal = try Self.syncedJournal(context, seq: 2)
+        let id = r.id
+        try AccountScopedSyncStore().recordStepResultMutation(.delete, r, for: Self.account, in: context)
+        context.delete(r)                                   // same save as the queued delete
+        try context.save()
+        let plan = try Self.engine().pushPlan(journal: journal, in: context)
+        #expect(plan.stepResults.map(\.record.deleted) == [true])
+        #expect(plan.stepResults.map(\.baseChangeSeq) == [2])
+        try Self.engine().applyUpload(Self.accept(plan, seq: 3), sent: Self.request(plan), journal: &journal, in: context)
+        #expect(try AccountScopedSyncStore().isTombstoned(.stepResult, id, for: Self.account, in: context))
+        #expect(try Self.engine().pushPlan(journal: journal, in: context).isEmpty)
+    }
+
+    @Test func aRecordMissingWithoutAQueuedDeleteIsNeverDeletedOnTheServer() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let r = Self.result(context, s)
+        let journal = try Self.syncedJournal(context, seq: 2)
+        context.delete(r)
+        try context.save()
+        #expect(try Self.engine().pushPlan(journal: journal, in: context).isEmpty)
+        #expect(try Self.engine().pending(journal: journal, in: context).missingLocally == 1)
+    }
+
+    // MARK: - Resolving
+
+    @Test func keepingTheLocalRecordResendsItOnTheServersRevision() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let r = Self.result(context, s)
+        var journal = try Self.syncedJournal(context, seq: 2)
+        r.actualReps = 3
+        var newer = try #require(journal.stepResults[r.id.uuidString]?.acked); newer.reps = 10
+        _ = try Self.engine().applyPull(Self.page(seq: 4, results: [newer]), journal: &journal, in: context)
+        try Self.engine().resolveStepResult(r.id.uuidString, .useLocal, journal: &journal, in: context)
+        let plan = try Self.engine().pushPlan(journal: journal, in: context)
+        #expect(plan.stepResults.map(\.baseChangeSeq) == [4])
+        #expect(plan.stepResults.map(\.record.reps) == [3])
+    }
+
+    @Test func usingTheServerRecordReplacesTheLocalOneAndATombstoneCannotBeKeptLocally() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let s = Self.session(context)
+        let r = Self.result(context, s)
+        let gone = Self.result(context, s, index: 1)
+        var journal = try Self.syncedJournal(context, seq: 2)
+        r.actualReps = 3
+        gone.actualReps = 4
+        var newer = try #require(journal.stepResults[r.id.uuidString]?.acked); newer.reps = 10
+        var tomb = try #require(journal.stepResults[gone.id.uuidString]?.acked); tomb.deleted = true
+        _ = try Self.engine().applyPull(Self.page(seq: 4, results: [newer, tomb]), journal: &journal, in: context)
+        try Self.engine().resolveStepResult(r.id.uuidString, .useServer, journal: &journal, in: context)
+        #expect(r.actualReps == 10)
+        #expect(throws: WorkoutSyncEngine.ResolveError.serverRecordDeleted) {
+            try Self.engine().resolveStepResult(gone.id.uuidString, .useLocal, journal: &journal, in: context)
+        }
+        #expect(gone.actualReps == 4)
+    }
+
+    @Test func aPulledRecordIsAcknowledgedAsTheServerStoresItNotAsThisDeviceReadsIt() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let sid = UUID()
+        // An older upload: a title the app does not keep, and an order index
+        // that is not the set index this device would send.
+        var session = Self.serverSession(sid); session.title = "朝"
+        let legacy = Self.serverResult(session: sid.uuidString) { $0.orderIndex = 7 }
+        let current = Self.serverResult(session: sid.uuidString, index: 1)
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        _ = try Self.engine().applyPull(Self.page(seq: 3, sessions: [session], results: [legacy, current]),
+                                        journal: &journal, in: context)
+        let plan = try Self.engine().pushPlan(journal: journal, in: context)
+        // The title alone never makes the session look edited...
+        #expect(plan.sessions.isEmpty)
+        // ...but the field the server does not hold as this device would is
+        // unsynced, sent on the server's revision, not taken as stored.
+        #expect(plan.stepResults.map(\.record.id) == [legacy.id])
+        #expect(plan.stepResults.map(\.baseChangeSeq) == [3])
+    }
+
+    // MARK: - Restored history without routines
+
+    @Test func restoredRecordsWithoutTheirRoutineFeedPreviousPerformanceAndProgress() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let sid = UUID()
+        let step = UUID().uuidString
+        let rows = (0..<3).map { i in Self.serverResult(session: sid.uuidString, index: i) { $0.stepId = step; $0.reps = 10 - i } }
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        _ = try Self.engine().applyPull(Self.page(seq: 1, sessions: [Self.serverSession(sid)], results: rows), journal: &journal, in: context)
+        // No Routine or Step exists on this device.
+        #expect(try context.fetchCount(FetchDescriptor<Step>()) == 0)
+        let sessions = try context.fetch(FetchDescriptor<Session>())
+        let results = try context.fetch(FetchDescriptor<StepResult>())
+        let previous = PreviousPerformanceQuery.latest(exerciseId: "bench_press", excludingSessionId: nil, expectedSets: 3,
+                                                       steps: [], sessions: sessions, results: results)
+        #expect(previous?.setReps == [10, 9, 8])
+        let insights = WorkoutProgressQuery.exerciseInsights(steps: [], sessions: sessions, results: results)
+        #expect(insights.map(\.exerciseId) == ["bench_press"])
+    }
+
+    // MARK: - Journal
+
+    @Test func anUnreadableJournalIsNeverOverwritten() throws {
+        let store = Self.journalStore()
+        try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+        try Data("{\"version\":99}".utf8).write(to: store.url(for: Self.account))
+        #expect(store.load(for: Self.account) == .unreadable)
+        #expect(throws: WorkoutSyncJournalStore.StoreError.unreadableJournal) { try store.journalForSync(accountID: Self.account) }
+        #expect(try Data(contentsOf: store.url(for: Self.account)) == Data("{\"version\":99}".utf8))
+    }
+
+    @Test func aJournalRoundTripsPerAccount() throws {
+        let store = Self.journalStore()
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        journal.cursor = 42
+        try store.save(journal)
+        #expect(store.load(for: Self.account) == .loaded(journal))
+        #expect(store.load(for: Self.other) == .missing)
+    }
+
+    // MARK: - Coordinator
+
+    final class ScriptedAPI: WorkoutSyncAPI {
+        var uploads: [WorkoutSyncUploadRequest] = []
+        var pulls: [Int] = []
+        var probeVersions: (Int?, Int?) = (1, 1)
+        var pages: [WorkoutSyncPullResponse] = []
+        var onUpload: (() -> Void)?
+        var failWith: WorkoutSyncAPIError?
+
+        func upload(_ request: WorkoutSyncUploadRequest, sessionToken: String) async throws -> WorkoutSyncUploadResponse {
+            if let failWith { throw failWith }
+            onUpload?()
+            if request.sessions.isEmpty && request.stepResults.isEmpty {
+                return .init(changeSeq: 0, setMetadataVersion: probeVersions.0, revisionVersion: probeVersions.1,
+                             accepted: .init(sessions: [], stepResults: []), conflicts: .init(sessions: [], stepResults: []))
+            }
+            uploads.append(request)
+            let seq = uploads.count + 10
+            return .init(changeSeq: seq, setMetadataVersion: 1, revisionVersion: 1,
+                         accepted: .init(sessions: request.sessions.map { .init(id: $0.record.id, changeSeq: seq) },
+                                         stepResults: request.stepResults.map { .init(id: $0.record.id, changeSeq: seq) }),
+                         conflicts: .init(sessions: [], stepResults: []))
+        }
+
+        func pull(since: Int, sessionToken: String) async throws -> WorkoutSyncPullResponse {
+            pulls.append(since)
+            return pages.isEmpty ? WorkoutSyncTests.page(seq: max(since, 20)) : pages.removeFirst()
+        }
+    }
+
+    static func coordinator(_ container: ModelContainer, _ api: ScriptedAPI, _ authority: WorkoutScopeAuthority,
+                            journals: WorkoutSyncJournalStore, enabled: Bool = true) -> WorkoutSyncCoordinator {
+        WorkoutSyncCoordinator(container: container, api: api, token: { "t" }, authority: authority,
+                               journals: journals, isEnabled: { enabled }, debounce: .seconds(3600))
+    }
+
+    @Test func offByDefaultAndNothingIsSent() async throws {
+        let api = ScriptedAPI()
+        let c = Self.coordinator(try Self.makeContainer(), api, WorkoutScopeAuthority(scope: .account(Self.account)),
+                                 journals: Self.journalStore(), enabled: false)
+        #expect(await c.syncNow() == .skipped)
+        #expect(api.uploads.isEmpty && api.pulls.isEmpty)
+        #expect(!UserDefaults.standard.bool(forKey: WorkoutSyncFeature.enabledKey))
+    }
+
+    @Test func anOlderServerGetsNoRecordsAndNothingCountsAsSynced() async throws {
+        let container = try Self.makeContainer()
+        let context = container.mainContext
+        Self.result(context, Self.session(context))
+        try context.save()
+        let api = ScriptedAPI()
+        api.probeVersions = (1, nil)
+        let c = Self.coordinator(container, api, WorkoutScopeAuthority(scope: .account(Self.account)), journals: Self.journalStore())
+        #expect(await c.syncNow() == .failed(.serverNotSupported))
+        #expect(api.uploads.isEmpty)
+        #expect(!c.status.isFullySynced)
+        #expect(c.status.pending.unsynced == 2)
+    }
+
+    @Test func aFullPassUploadsPullsAndThenSaysSynced() async throws {
+        let container = try Self.makeContainer()
+        let context = container.mainContext
+        Self.result(context, Self.session(context))
+        try context.save()
+        let api = ScriptedAPI()
+        let journals = Self.journalStore()
+        let c = Self.coordinator(container, api, WorkoutScopeAuthority(scope: .account(Self.account)), journals: journals)
+        #expect(await c.syncNow() == .completed)
+        #expect(api.uploads.count == 1)
+        #expect(c.status.isFullySynced)
+        guard case let .loaded(journal) = journals.load(for: Self.account) else { Issue.record("no journal"); return }
+        #expect(journal.cursor == 20)
+        // A second pass sends nothing and pulls from the saved cursor.
+        #expect(await c.syncNow() == .completed)
+        #expect(api.uploads.count == 1)
+        #expect(api.pulls.last == 20)
+    }
+
+    @Test func aScopeChangeMidPassDiscardsTheAnswerEvenAToBToA() async throws {
+        let container = try Self.makeContainer()
+        let context = container.mainContext
+        Self.result(context, Self.session(context))
+        try context.save()
+        let api = ScriptedAPI()
+        let authority = WorkoutScopeAuthority(scope: .account(Self.account))
+        let journals = Self.journalStore()
+        var calls = 0
+        api.onUpload = {
+            calls += 1
+            if calls == 2 {                                  // the real upload, not the probe
+                authority.update(.account(Self.other))
+                authority.update(.account(Self.account))
+            }
+        }
+        let c = Self.coordinator(container, api, authority, journals: journals)
+        #expect(await c.syncNow() == .scopeChanged)
+        #expect(journals.load(for: Self.account) == .missing)   // nothing acknowledged
+    }
+
+    @Test func offlineFailsWithoutLosingAnything() async throws {
+        let container = try Self.makeContainer()
+        let context = container.mainContext
+        Self.result(context, Self.session(context))
+        try context.save()
+        let api = ScriptedAPI()
+        api.failWith = .unavailable
+        let c = Self.coordinator(container, api, WorkoutScopeAuthority(scope: .account(Self.account)), journals: Self.journalStore())
+        #expect(await c.syncNow() == .failed(.offline))
+        #expect(c.status.pending.unsynced == 2)
+        #expect(WorkoutSyncStatusView.summary(c.status).contains("未同期 2件"))
+    }
+
+    @Test func aPageIsAppliedBeforeTheCursorMoves() async throws {
+        let container = try Self.makeContainer()
+        let sid = UUID()
+        let api = ScriptedAPI()
+        api.pages = [Self.page(seq: 5, more: true, sessions: [Self.serverSession(sid)]),
+                     Self.page(seq: 9, results: [Self.serverResult(session: sid.uuidString)])]
+        let journals = Self.journalStore()
+        let c = Self.coordinator(container, api, WorkoutScopeAuthority(scope: .account(Self.account)), journals: journals)
+        #expect(await c.syncNow() == .completed)
+        #expect(api.pulls == [0, 5])
+        #expect(try ModelContext(container).fetchCount(FetchDescriptor<StepResult>()) == 1)
+        guard case let .loaded(journal) = journals.load(for: Self.account) else { Issue.record("no journal"); return }
+        #expect(journal.cursor == 9)
+    }
+
+    @Test func resolvingIsRefusedWhileAPassIsRunning() async throws {
+        let container = try Self.makeContainer()
+        let api = ScriptedAPI()
+        let c = Self.coordinator(container, api, WorkoutScopeAuthority(scope: .account(Self.account)), journals: Self.journalStore())
+        var refused: Int?
+        api.onUpload = { refused = c.resolveAllConflicts(.useServer) }
+        #expect(await c.syncNow() == .completed)
+        #expect(refused == -1)
+    }
+
+    @Test func onlyTheConflictsTheUserWasShownAreResolved() async throws {
+        let container = try Self.makeContainer()
+        let context = container.mainContext
+        let s = Self.session(context)
+        let shown = Self.result(context, s)
+        let later = Self.result(context, s, index: 1)
+        var journal = try Self.syncedJournal(context, seq: 2)
+        shown.actualReps = 3
+        later.actualReps = 4
+        var a = try #require(journal.stepResults[shown.id.uuidString]?.acked); a.reps = 10
+        _ = try Self.engine().applyPull(Self.page(seq: 4, results: [a]), journal: &journal, in: context)
+        let journals = Self.journalStore()
+        try journals.save(journal)
+        let c = Self.coordinator(container, ScriptedAPI(), WorkoutScopeAuthority(scope: .account(Self.account)), journals: journals)
+        let seen = c.openConflicts()
+        #expect(seen == ["r:" + shown.id.uuidString])
+        // A second conflict arrives after the dialog opened.
+        var b = try #require(journal.stepResults[later.id.uuidString]?.acked); b.reps = 11
+        _ = try Self.engine().applyPull(Self.page(seq: 5, results: [b]), journal: &journal, in: context)
+        try journals.save(journal)
+        #expect(c.resolveAllConflicts(.useServer, shown: seen) == 0)
+        #expect(shown.actualReps == 10)
+        #expect(later.actualReps == 4)
+        #expect(c.openConflicts() == ["r:" + later.id.uuidString])
+    }
+
+    @Test func guestRecordsAreSentOnlyAfterAdoption() throws {
+        let context = ModelContext(try Self.makeContainer())
+        let guest = Self.session(context, owner: nil)
+        Self.result(context, guest, owner: nil)
+        try context.save()
+        let journal = WorkoutSyncJournal(accountID: Self.account)
+        #expect(try Self.engine().pushPlan(journal: journal, in: context).isEmpty)
+        try AccountScopedSyncStore().adoptGuestWorkoutData(for: Self.account, in: context)
+        let plan = try Self.engine().pushPlan(journal: journal, in: context)
+        #expect(plan.sessions.count == 1 && plan.stepResults.count == 1)
+    }
+}

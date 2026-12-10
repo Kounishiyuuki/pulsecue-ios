@@ -244,6 +244,8 @@ struct AccountLocalDataCleanup {
         }
         // The Runner's state is a file now (#293), not only a default.
         if RunnerPersistence.hasState(scope: scope) { return false }
+        // What the sync server acknowledged for this account (its journal).
+        if WorkoutSyncJournalStore.default().exists(for: accountID) { return false }
         let answers = GuestAdoptionConsent.Answers(
             workoutRaw: defaults.string(forKey: GuestAdoptionConsent.workoutAnsweredKey) ?? "",
             healthRaw: defaults.string(forKey: GuestAdoptionConsent.healthAnsweredKey) ?? ""
@@ -328,6 +330,9 @@ struct AccountLocalDataCleanup {
             defaults.removeObject(forKey: key)
         }
         RunnerPersistence.clear(scope: scope)
+        // A failure leaves the file, and `isClean` then keeps the cleanup
+        // pending so it is retried.
+        try? WorkoutSyncJournalStore.default().remove(for: accountID)
 
         let answers = GuestAdoptionConsent.Answers(
             workoutRaw: defaults.string(forKey: GuestAdoptionConsent.workoutAnsweredKey) ?? "",

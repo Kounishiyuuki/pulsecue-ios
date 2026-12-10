@@ -91,6 +91,7 @@ struct Pulse_CueApp: App {
             .environmentObject(authSession)
             .environmentObject(serverAccount)
             .environmentObject(dataScope)
+            .environment(\.workoutSync, AppRuntime.shared.workoutSync)
     }
 
     /// Routes incoming URLs to GoogleSignIn only. Returns immediately when the
@@ -120,6 +121,8 @@ final class AppRuntime {
     let dataScope: WorkoutDataScopeResolver
     let restTimers: RestTimerStore
     let coordinator: RestLiveActivityCoordinator
+    /// Workout sync. Built always, runs only while `WorkoutSyncFeature` is on.
+    let workoutSync: WorkoutSyncCoordinator?
     private var isWired = false
     private var restoring: Task<Void, Never>?
 
@@ -138,9 +141,10 @@ final class AppRuntime {
             // route does NOT write onboarding — it uses a separate root.
             settings.completeOnboarding()
         }
+        let tokenStore = KeychainServerSessionTokenStore()
         let account = ServerAccountStore(
             api: PulseCueAccountAPIClient(configuration: .fromMainBundle()),
-            tokenStore: KeychainServerSessionTokenStore(),
+            tokenStore: tokenStore,
             deviceName: UIDevice.current.name,
             recordConfirmedDeletion: { try AccountLocalDataCleanup(container: container).recordConfirmedDeletion(of: $0) }
         )
@@ -148,9 +152,15 @@ final class AppRuntime {
             account: account,
             isPendingDeletion: { AccountLocalDataCleanup(container: container).isPending($0) }
         )
+        let workoutSync = WorkoutSyncCoordinator(
+            container: container,
+            api: WorkoutSyncAPIClient(configuration: .fromMainBundle()),
+            token: { tokenStore.tokenIfPresent() },
+            authority: dataScope.authority
+        )
         self.init(container: container, settings: settings, runner: RunnerViewModel(settings: settings),
                   serverAccount: account, dataScope: dataScope,
-                  restTimers: .shared, coordinator: .shared)
+                  restTimers: .shared, coordinator: .shared, workoutSync: workoutSync)
         // A deleted account's cleanup that a crash or failed save interrupted.
         // Its rows are already out of every scope; this finishes removing them.
         AccountLocalDataCleanup(container: container).resumePending()
@@ -158,7 +168,8 @@ final class AppRuntime {
 
     init(container: ModelContainer, settings: SettingsStore, runner: RunnerViewModel,
          serverAccount: ServerAccountStore, dataScope: WorkoutDataScopeResolver,
-         restTimers: RestTimerStore, coordinator: RestLiveActivityCoordinator) {
+         restTimers: RestTimerStore, coordinator: RestLiveActivityCoordinator,
+         workoutSync: WorkoutSyncCoordinator? = nil) {
         self.container = container
         self.settings = settings
         self.runner = runner
@@ -166,6 +177,7 @@ final class AppRuntime {
         self.dataScope = dataScope
         self.restTimers = restTimers
         self.coordinator = coordinator
+        self.workoutSync = workoutSync
     }
 
     private static func makeSharedModelContainer() -> ModelContainer {
@@ -236,6 +248,17 @@ final class AppRuntime {
         // Reads the two timers only; nothing waits on it.
         coordinator.start(runner: runner, freeWorkout: restTimers, scope: dataScope.authority,
                           isOwnerVerified: { [weak dataScope] in dataScope?.isOwnerVerified ?? false })
+        // Workout sync: launch, foreground and a finished workout. Scope
+        // changes (sign-in) are observed by the coordinator itself. Each is
+        // debounced, and nothing happens while the feature is off.
+        if let workoutSync {
+            workoutSync.requestSync()
+            for name in [UIApplication.didBecomeActiveNotification, .workoutRecordFinished] {
+                NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak workoutSync] _ in
+                    MainActor.assumeIsolated { workoutSync?.requestSync() }
+                }
+            }
+        }
     }
 
     /// The launch's one account restore, started by whoever asks first and
