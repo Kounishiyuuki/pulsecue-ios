@@ -82,6 +82,30 @@ final class RunnerViewModel: ObservableObject {
     /// Drops still to come after the one on screen — or, before the working
     /// set is completed, every drop added to it. Never changes `Step.sets`.
     @Published private(set) var queuedDropCount = 0
+    /// A save that did not happen, for the screen to say once. Never set by
+    /// a save that worked; cleared when the user dismisses it.
+    @Published private(set) var saveIssue: SaveIssue?
+
+    enum SaveIssue: Equatable {
+        /// The set on screen was not recorded; it stays as it was, to retry.
+        case recordNotSaved
+        /// The position could not be kept for a relaunch; records are not
+        /// affected.
+        case progressNotSaved
+
+        var message: String {
+            switch self {
+            case .recordNotSaved:
+                return "記録を保存できませんでした。もう一度お試しください。"
+            case .progressNotSaved:
+                return "途中経過を保存できませんでした。記録には影響しませんが、アプリを終了するとこの位置から再開できない場合があります。"
+            }
+        }
+    }
+
+    func dismissSaveIssue() {
+        saveIssue = nil
+    }
     /// The completed set's rest a drop ended, kept so removing that drop can
     /// bring the rest back with its own deadline (under a new identity).
     private var heldRest: (deadline: Date, startedAt: Date?)?
@@ -1388,7 +1412,10 @@ final class RunnerViewModel: ObservableObject {
         // The id must be on disk before the row it names (#293): a relaunch
         // after the write then finds the row instead of writing a second
         // drop. When it cannot be saved, nothing is written.
-        guard saveState() else { return }
+        guard saveState() else {
+            saveIssue = .recordNotSaved
+            return
+        }
         let outcome = StepResultWriter.insertDrop(
             in: modelContext, id: entry.resultId, sessionId: sessionId,
             ownerAccountID: session?.ownerAccountID, step: step, parentResultId: entry.parentResultId,
@@ -1411,6 +1438,7 @@ final class RunnerViewModel: ObservableObject {
                 try saveContext(modelContext)
             } catch {
                 modelContext.delete(inserted)
+                saveIssue = .recordNotSaved
                 return
             }
             result = inserted
@@ -1592,7 +1620,9 @@ final class RunnerViewModel: ObservableObject {
             queuedDropCount: queuedDropCount > 0 ? queuedDropCount : nil,
             supersetMembers: supersetMembers.isEmpty ? nil : supersetMembers
         )
-        return RunnerPersistence.save(state, scope: scope)
+        let saved = RunnerPersistence.save(state, scope: scope)
+        if !saved, saveIssue == nil { saveIssue = .progressNotSaved }
+        return saved
     }
 
     private func restoreIfPossible() {

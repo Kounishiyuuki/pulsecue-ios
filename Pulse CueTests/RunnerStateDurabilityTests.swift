@@ -466,4 +466,60 @@ struct RunnerStateDurabilityTests {
         #expect(after.currentStep?.id == fx.steps[0].id && after.currentSetIndex == 1, "A2")
         after.endSessionEarly()
     }
+
+    // MARK: Saying a save failed
+
+    /// The drop could not be recorded: the screen says so once, the drop
+    /// keeps its id and values, nothing moves, no rest, and a retry records it.
+    @Test func aDropThatCouldNotBeRecordedSaysSoAndCanBeRetried() throws {
+        let fx = try fixture()
+        defer { finish(fx) }
+        let vm = runner(fx)
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try complete(vm)
+        let open = try #require(vm.drop)
+        vm.setCurrentWeight(42.5)
+        #expect(vm.saveIssue == nil)
+        fx.storage.failWrites = true
+        try complete(vm)
+        #expect(vm.saveIssue == .recordNotSaved)
+        #expect(vm.drop == open && vm.currentWeightKg == 42.5 && vm.phase == .exercise && vm.restDeadline == nil)
+        #expect(try results(fx).filter { $0.setType == .drop }.isEmpty)
+        vm.dismissSaveIssue()
+        #expect(vm.saveIssue == nil)
+        fx.storage.failWrites = false
+        try complete(vm)
+        #expect(vm.saveIssue == nil)
+        #expect(try results(fx).filter { $0.setType == .drop }.map(\.id) == [open.resultId])
+        vm.endSessionEarly()
+    }
+
+    /// The set was recorded but its position could not be kept: that is not
+    /// "not recorded".
+    @Test func aRecordedSetWhosePositionCouldNotBeSavedIsNotCalledUnrecorded() throws {
+        let fx = try fixture()
+        defer { finish(fx) }
+        let vm = runner(fx)
+        vm.start(routine: fx.routine)
+        fx.storage.failWrites = true
+        try complete(vm)
+        #expect(try results(fx).count == 1 && results(fx).first?.done == true)
+        #expect(vm.saveIssue == .progressNotSaved)
+        fx.storage.failWrites = false
+        vm.endSessionEarly()
+    }
+
+    @Test func aWorkoutThatSavesShowsNoIssue() throws {
+        let fx = try fixture()
+        defer { finish(fx) }
+        let vm = runner(fx)
+        vm.start(routine: fx.routine)
+        vm.addDrop()
+        try complete(vm)
+        try complete(vm)
+        try complete(vm)
+        #expect(vm.saveIssue == nil)
+        vm.endSessionEarly()
+    }
 }
