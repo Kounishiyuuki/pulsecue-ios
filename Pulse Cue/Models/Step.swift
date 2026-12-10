@@ -32,6 +32,13 @@ final class Step {
     /// pre-V19 step. A group is only ever read within one routine
     /// (`SupersetPlan`), so the same id elsewhere never joins it.
     var supersetGroupId: UUID?
+    /// The account of the routine this step belongs to (V20), kept in step
+    /// with `Routine.ownerAccountID`; nil for guest and undetermined.
+    var ownerAccountID: UUID?
+    /// Last local change (V20). nil for every pre-V20 step: no earlier
+    /// edit time is known, and none is made up. Informational only — sync
+    /// decides by server revision, never by this clock.
+    var updatedAt: Date?
 
     init(
         id: UUID = UUID(),

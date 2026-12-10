@@ -1603,7 +1603,7 @@ struct RunnerPlannedSetsSnapshotTests {
 
     private static func makeFixture(sets: [Int], exerciseId: String? = "bench_press", restSeconds: Int = 0) throws -> Fixture {
         RunnerPersistence.clear()
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let routine = Routine(name: "Planned")
@@ -1826,7 +1826,7 @@ struct RunnerExerciseSnapshotTests {
 
     private static func makeFixture(sets: [Int], exerciseIds: [String?]? = nil, restSeconds: Int = 0) throws -> Fixture {
         RunnerPersistence.clear()
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let routine = Routine(name: "Exercise")
@@ -2112,7 +2112,7 @@ struct RunnerReplacementGuardTests {
 
     private static func makeFixture(sets: Int = 3, restSeconds: Int = 0) throws -> Fixture {
         RunnerPersistence.clear()
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let routine = Routine(name: "Guard")
@@ -2292,7 +2292,7 @@ struct RunnerReplacementHistoryTests {
     @Test
     func replacingAStepNeverMovesItsHistoryToTheReplacement() throws {
         RunnerPersistence.clear()
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let container = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
         let context = ModelContext(container)
         let routine = Routine(name: "Push")
@@ -2462,7 +2462,7 @@ struct RunnerDropSetTests {
     /// crosses tests.
     private static func makeFixture(sets: [Int] = [3, 1], restSeconds: Int = 90) throws -> Fixture {
         let scope = WorkoutDataScope.account(UUID())
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
         let routine = Routine(name: "Drops")
         context.insert(routine)
@@ -2951,7 +2951,7 @@ struct RunnerDropSetTests {
     // MARK: History
 
     @Test func historyShowsRunnerDropsUnderTheirSetsNumberedFromThem() throws {
-        let context = try ModelContext(ModelContainer(for: Schema(versionedSchema: PulseCueSchemaV19.self),
+        let context = try ModelContext(ModelContainer(for: Schema(versionedSchema: PulseCueSchemaV20.self),
                                                       configurations: [ModelConfiguration(isStoredInMemoryOnly: true)]))
         let session = UUID(), step = UUID()
         func add(_ index: Int, _ raw: String? = nil, parent: StepResult? = nil) -> StepResult {
@@ -2996,7 +2996,7 @@ struct RunnerSupersetTests {
     /// group index share a superset.
     private static func makeFixture(_ spec: [(Int, Int, Int?, String?)]) throws -> Fixture {
         let scope = WorkoutDataScope.account(UUID())
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
         let routine = Routine(name: "Supersets")
         context.insert(routine)

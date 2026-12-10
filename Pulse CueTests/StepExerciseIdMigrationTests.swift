@@ -83,11 +83,11 @@ struct StepExerciseIdMigrationTests {
     /// V3 → V4 lightweight stage).
     private static func openV4Store(at url: URL, _ work: (ModelContext) throws -> Void) throws {
         let config = ModelConfiguration(
-            schema: Schema(versionedSchema: PulseCueSchemaV19.self),
+            schema: Schema(versionedSchema: PulseCueSchemaV20.self),
             url: url
         )
         let container = try ModelContainer(
-            for: Schema(versionedSchema: PulseCueSchemaV19.self),
+            for: Schema(versionedSchema: PulseCueSchemaV20.self),
             migrationPlan: PulseCueMigrationPlan.self,
             configurations: config
         )
@@ -771,9 +771,10 @@ struct SchemaHistoryLockTests {
         "17.0.0": "b1700e0273f500780750cf6e0d8029a46de43db64fac071950c452283ebac37e",
         "18.0.0": "67d08943ac7da7cf995430fe6716b994264a7ef1ea74a0c219d32a7dd3c3caf8",
         "19.0.0": "c8e02457ce886bff064430217beb03f88716cc10aaa5d88672ca04ad8497afbb",
+        "20.0.0": "bba6603ec12986f03762fec4013c636cbd1a7accd7e14ad0f4d6123a0d79eb10",
     ]
 
-    private static let expectedVersions: [Schema.Version] = (1...19).map { Schema.Version($0, 0, 0) }
+    private static let expectedVersions: [Schema.Version] = (1...20).map { Schema.Version($0, 0, 0) }
 
     @Test func everyKnownSchemaFingerprintIsLocked() {
         #expect(Set(Self.expectedFingerprints.keys) == Set(Self.expectedVersions.map { "\($0)" }))
@@ -812,6 +813,7 @@ struct SchemaHistoryLockTests {
         #expect(PulseCueSchemaV17.versionIdentifier == Schema.Version(17, 0, 0))
         #expect(PulseCueSchemaV18.versionIdentifier == Schema.Version(18, 0, 0))
         #expect(PulseCueSchemaV19.versionIdentifier == Schema.Version(19, 0, 0))
+        #expect(PulseCueSchemaV20.versionIdentifier == Schema.Version(20, 0, 0))
     }
 
     @Test func migrationPlanListsEveryKnownSchemaInOrder() {
@@ -913,8 +915,7 @@ struct SchemaHistoryLockTests {
     }
 
     /// V18 keeps its frozen `StepResult` and V4–V18 their frozen `Step` once
-    /// V19 adds the superset fields; V19 is the only version that lists the
-    /// live types.
+    /// V19 adds the superset fields. (V19's own `Step` is frozen since V20.)
     @Test func v18KeepsItsFrozenStepAndStepResult() {
         let v18 = PulseCueSchemaV18.models
         #expect(v18.contains { ObjectIdentifier($0) == ObjectIdentifier(PulseCueSchemaV18.StepResult.self) })
@@ -926,14 +927,37 @@ struct SchemaHistoryLockTests {
         let unfrozen: [any PersistentModel.Type] = v18.map { model -> any PersistentModel.Type in
             switch ObjectIdentifier(model) {
             case ObjectIdentifier(PulseCueSchemaV18.StepResult.self): return StepResult.self
-            case ObjectIdentifier(PulseCueSchemaV4.Step.self): return Step.self
+            case ObjectIdentifier(PulseCueSchemaV4.Step.self): return PulseCueSchemaV19.Step.self
             default: return model
             }
         }
         #expect(Self.fingerprint(unfrozen) != Self.expectedFingerprints["18.0.0"])
         #expect(Self.fingerprint(unfrozen) == Self.expectedFingerprints["19.0.0"])
         #expect(PulseCueSchemaV19.models.contains { ObjectIdentifier($0) == ObjectIdentifier(StepResult.self) })
-        #expect(PulseCueSchemaV19.models.contains { ObjectIdentifier($0) == ObjectIdentifier(Step.self) })
-        #expect(PulseCueMigrationPlan.schemas.last == PulseCueSchemaV19.self)
+        #expect(PulseCueSchemaV19.models.contains { ObjectIdentifier($0) == ObjectIdentifier(PulseCueSchemaV19.Step.self) })
+    }
+
+    /// V20 adds ownership to `Routine` and `Step`. V11–V19 keep the frozen
+    /// `PulseCueSchemaV11.Routine` and V19 its frozen `Step`; V20 is the only
+    /// version that lists the live `Routine` and `Step`.
+    @Test func v19KeepsItsFrozenRoutineAndStep() {
+        for schema in PulseCueMigrationPlan.schemas where schema.versionIdentifier < PulseCueSchemaV20.versionIdentifier {
+            #expect(!schema.models.contains { ObjectIdentifier($0) == ObjectIdentifier(Routine.self) }, "\(schema.versionIdentifier)")
+            #expect(!schema.models.contains { ObjectIdentifier($0) == ObjectIdentifier(Step.self) }, "\(schema.versionIdentifier)")
+        }
+        let v19 = PulseCueSchemaV19.models
+        #expect(v19.contains { ObjectIdentifier($0) == ObjectIdentifier(PulseCueSchemaV11.Routine.self) })
+        let unfrozen: [any PersistentModel.Type] = v19.map { model -> any PersistentModel.Type in
+            switch ObjectIdentifier(model) {
+            case ObjectIdentifier(PulseCueSchemaV11.Routine.self): return Routine.self
+            case ObjectIdentifier(PulseCueSchemaV19.Step.self): return Step.self
+            default: return model
+            }
+        }
+        #expect(Self.fingerprint(unfrozen) != Self.expectedFingerprints["19.0.0"])
+        #expect(Self.fingerprint(unfrozen) == Self.expectedFingerprints["20.0.0"])
+        #expect(PulseCueSchemaV20.models.contains { ObjectIdentifier($0) == ObjectIdentifier(Routine.self) })
+        #expect(PulseCueSchemaV20.models.contains { ObjectIdentifier($0) == ObjectIdentifier(Step.self) })
+        #expect(PulseCueMigrationPlan.schemas.last == PulseCueSchemaV20.self)
     }
 }

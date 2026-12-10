@@ -30,7 +30,7 @@ struct RunnerStateDurabilityTests {
         let key = try #require(RunnerPersistence.key(for: scope))
         let storage = MemoryRestSnapshotStorage()
         RunnerPersistence.storageOverrides[key] = storage
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
         let routine = Routine(name: "Durable")
         context.insert(routine)
