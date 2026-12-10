@@ -484,6 +484,30 @@ final class RunnerViewModel: ObservableObject {
         saveState()
     }
 
+    /// The set the plate calculator was opened for. nil when the set on screen
+    /// takes no load from it (not exercising, a drop being entered, a timed
+    /// or cardio step).
+    struct PlateWeightTarget: Equatable {
+        let sessionId: UUID
+        let stepId: UUID
+        let stepIndex: Int
+        let setIndex: Int
+    }
+
+    var plateWeightTarget: PlateWeightTarget? {
+        guard isRunning, phase == .exercise, drop == nil, currentStepAcceptsWeight,
+              let sessionId, let step = currentStep else { return nil }
+        return PlateWeightTarget(sessionId: sessionId, stepId: step.id, stepIndex: currentStepIndex, setIndex: currentSetIndex)
+    }
+
+    /// The calculator's "apply": the same as typing the weight, only while the
+    /// same set of the same workout is still on screen. False when refused.
+    func applyPlateWeight(_ kg: Double, expecting target: PlateWeightTarget) -> Bool {
+        guard plateWeightTarget == target, let value = SetWeight.validated(kg) else { return false }
+        setCurrentWeight(value)
+        return currentWeightKg == value
+    }
+
     /// Steps the current load; floors at 0. No-op while nothing is entered.
     func adjustCurrentWeight(by delta: Double) {
         guard let current = currentWeightKg else { return }

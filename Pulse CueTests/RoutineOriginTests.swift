@@ -8637,3 +8637,131 @@ struct FreeWorkoutSupersetRestPersistenceTests {
         #expect(rows(after, ids[0]).map(\.weightKg) == [10, 10, 10], "kept across a relaunch")
     }
 }
+
+/// The plate calculator's "apply" in Free Workout: only the open row it was
+/// opened for, as an ordinary weight edit — never a completion, never a
+/// logged set.
+@MainActor
+struct FreeWorkoutPlateWeightTests {
+    private struct Fixture {
+        let context: ModelContext
+        let launcher: FreeWorkoutLauncher
+        let notifications: RestNotificationSpy
+    }
+
+    private func fixture() throws -> Fixture {
+        let schema = Schema([Routine.self, Step.self, Session.self, StepResult.self, DayLog.self])
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let clock = RestClock(), expiry = RestExpiryQueue(), spy = RestNotificationSpy()
+        let store = RestTimerStore(notifications: spy, notificationsEnabled: { true }, now: { clock.now },
+                                   lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                                   scheduleExpiry: { expiry.schedule($0, $1) })
+        let launcher = FreeWorkoutLauncher(drafts: FreeWorkoutDraftStore(), restTimers: store)
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        return Fixture(context: context, launcher: launcher, notifications: spy)
+    }
+
+    private func bench(_ fx: Fixture, sets: Int = 1) throws -> (FreeWorkoutViewModel, UUID) {
+        fx.launcher.start()
+        let model = try #require(fx.launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        let stepId = try #require(model.cards.first?.id)
+        for _ in 1..<sets { model.addSet(to: stepId) }
+        return (model, stepId)
+    }
+
+    private func rows(_ model: FreeWorkoutViewModel, _ stepId: UUID) -> [FreeWorkoutViewModel.SetRow] {
+        model.cards.first { $0.id == stepId }?.rows ?? []
+    }
+
+    private func results(_ context: ModelContext) -> [StepResult] {
+        (try? context.fetch(FetchDescriptor<StepResult>())) ?? []
+    }
+
+    @Test func applyChangesOnlyThatOpenRowAndRecordsNothing() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx, sets: 2)
+        model.setWeight(60, for: rows(model, bench)[0].ref)
+        let ref = rows(model, bench)[0].ref
+        #expect(model.applyPlateWeight(102.5, for: ref))
+        #expect(rows(model, bench)[0].weightKg == 102.5)
+        #expect(rows(model, bench)[0].state == .draft)
+        #expect(results(fx.context).isEmpty)
+        #expect(model.activeRest == nil)
+    }
+
+    @Test func aLoggedSetIsNeverOverwritten() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        model.setWeight(60, for: rows(model, bench)[0].ref)
+        model.complete(rows(model, bench)[0].ref)
+        let done = rows(model, bench)[0]
+        #expect(done.state == .done)
+        #expect(!model.applyPlateWeight(100, for: done.ref))
+        #expect(results(fx.context).first?.weightKg == 60)
+    }
+
+    @Test func aStaleRefIsRefused() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx, sets: 2)
+        let stale = rows(model, bench)[0].ref
+        model.removeSet(stale)
+        // The row that moved into its place is another row.
+        #expect(!model.applyPlateWeight(80, for: stale))
+        #expect(rows(model, bench).allSatisfy { $0.weightKg != 80 })
+    }
+
+    @Test func aFinishedWorkoutIsRefused() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx, sets: 2)
+        model.setWeight(50, for: rows(model, bench)[0].ref)
+        model.complete(rows(model, bench)[0].ref)
+        let open = rows(model, bench)[1].ref
+        model.finish()
+        #expect(!model.applyPlateWeight(80, for: open))
+    }
+
+    @Test func invalidWeightsAreRefused() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        let ref = rows(model, bench)[0].ref
+        for kg in [-1, .nan, .infinity, SetWeight.maximumKg + 1] {
+            #expect(!model.applyPlateWeight(kg, for: ref))
+        }
+        #expect(rows(model, bench)[0].weightKg == nil)
+    }
+
+    @Test func aSetAddedAfterApplyStartsFromTheAppliedWeight() throws {
+        let fx = try fixture()
+        let (model, bench) = try bench(fx)
+        #expect(model.applyPlateWeight(92.5, for: rows(model, bench)[0].ref))
+        model.addSet(to: bench)
+        #expect(rows(model, bench).count == 2)
+        #expect(rows(model, bench)[1].weightKg == 92.5)
+    }
+
+    @Test func anAppliedWeightSurvivesARelaunchAsADraft() throws {
+        let storage = MemoryRestSnapshotStorage()
+        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+        let clock = RestClock(), expiry = RestExpiryQueue()
+        let timers = { RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
+                                      lifecycle: expiry.lifecycle, initiallyActive: true, expiryFeedback: { expiry.feedback() },
+                                      scheduleExpiry: { expiry.schedule($0, $1) }) }
+        let launcher = FreeWorkoutLauncher(drafts: FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() }), restTimers: timers())
+        launcher.configure(context: context, scope: .guest, authority: nil)
+        launcher.start()
+        let model = try #require(launcher.presented)
+        model.addExercise(exerciseId: "bench_press", title: "ベンチプレス")
+        let bench = try #require(model.cards.first?.id)
+        #expect(model.applyPlateWeight(77.5, for: rows(model, bench)[0].ref))
+
+        // A new process over the same draft file and records.
+        let after = FreeWorkoutViewModel(session: model.session, context: context,
+                                         drafts: FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() }), restTimers: timers())
+        let row = try #require(rows(after, bench).first)
+        #expect(row.weightKg == 77.5 && row.state == .draft)
+        #expect(results(context).isEmpty)
+        #expect(after.activeRest == nil)
+    }
+}
