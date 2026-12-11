@@ -17,6 +17,8 @@ type Body = {
 	changeSeq: number;
 	revisionVersion?: number;
 	setMetadataVersion?: number;
+	revisionRequired?: boolean;
+	error?: { code: string };
 	accepted: { sessions: { id: string; changeSeq: number }[]; stepResults: { id: string; changeSeq: number }[] };
 	conflicts: {
 		sessions: { id: string; server: Record<string, unknown> | null }[];
@@ -24,12 +26,12 @@ type Body = {
 	};
 };
 
-async function setup(subject = "apple-sub-rev") {
+async function setup(subject = "apple-sub-rev", extraEnv: Record<string, string> = {}) {
 	const db = await createTestDatabase();
 	const app = new Hono<AuthedEnv>();
 	app.post("/v1/sync/workouts", requireSession({ now: () => NOW }), makeUploadWorkoutsHandler({ now: () => NOW }));
 	app.get("/v1/sync/workouts", requireSession({ now: () => NOW }), handlePullWorkouts);
-	const env = { DB: db } as unknown as AuthedEnv["Bindings"];
+	const env = { DB: db, ...extraEnv } as unknown as AuthedEnv["Bindings"];
 	const signIn = async (sub: string) => {
 		const account = await findOrCreateAccountForIdentity(db, { provider: "apple", subject: sub }, NOW);
 		const issued = await createSession(db, account.user.id, { now: NOW });
@@ -238,5 +240,50 @@ describe("conditional writes", () => {
 		const { upload } = await setup();
 		expect((await upload({ sessions: [session("s1", { baseChangeSeq: -1 })] })).status).toBe(400);
 		expect((await upload({ sessions: [session("s1", { baseChangeSeq: 1.5 })] })).status).toBe(400);
+	});
+});
+
+describe("SYNC_REQUIRE_REVISION", () => {
+	const S = "00000000-0000-4000-8000-0000000000a1";
+	const R = "00000000-0000-4000-8000-0000000000b1";
+
+	it("is off by default: an upload without revisions is still written", async () => {
+		const { upload, pull } = await setup("apple-sub-req-off");
+		const res = await upload({ sessions: [session(S)], stepResults: [result(R, S)] });
+		expect(res.status).toBe(200);
+		expect(res.body.revisionRequired).toBe(false);
+		expect((await pull()).stepResults).toHaveLength(1);
+	});
+
+	it("when on, refuses a record without baseChangeSeq and writes nothing", async () => {
+		const { upload, pull } = await setup("apple-sub-req-on", { SYNC_REQUIRE_REVISION: "true" });
+		const res = await upload({
+			sessions: [{ ...session(S), baseChangeSeq: null }],
+			stepResults: [result(R, S)],
+		});
+		expect(res.status).toBe(409);
+		expect(res.body.error?.code).toBe("revision_required");
+		const after = await pull();
+		expect(after.sessions).toHaveLength(0);
+		expect(after.stepResults).toHaveLength(0);
+	});
+
+	it("when on, accepts conditional records and the empty capability probe", async () => {
+		const { upload } = await setup("apple-sub-req-ok", { SYNC_REQUIRE_REVISION: "true" });
+		const probe = await upload({ sessions: [], stepResults: [] });
+		expect(probe.status).toBe(200);
+		expect(probe.body.revisionRequired).toBe(true);
+		const res = await upload({
+			sessions: [{ ...session(S), baseChangeSeq: null }],
+			stepResults: [{ ...result(R, S), baseChangeSeq: null }],
+		});
+		expect(res.status).toBe(200);
+		expect(res.body.accepted.stepResults).toHaveLength(1);
+	});
+
+	it("only the exact value turns it on", async () => {
+		const { upload } = await setup("apple-sub-req-1", { SYNC_REQUIRE_REVISION: "1" });
+		const res = await upload({ sessions: [session(S)], stepResults: [] });
+		expect(res.status).toBe(200);
 	});
 });
