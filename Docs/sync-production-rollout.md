@@ -36,6 +36,32 @@
   - server 側の停止スイッチ `SYNC_PAUSED`（Draft PR #312）。手順は「5b. SYNC_PAUSED」を参照。
 - **gate を off にしても、ローカルの記録・journal・outbox は消さない**（gate は通信を止めるだけ）。
 
+## 最終的な反映順序（2026-12-11 に整理。まだ実行していない）
+
+前提: 本番は Worker version `ac3d6fa8-53a6-4d9d-8132-a20d89ce97ff`、0007・0008 は未適用、`SYNC_*` 変数は未設定、Workers Builds の Git 連携はなし。各手順は所有者が個別に承認してから行う。
+
+1. **本番 DB の backup**（手順 1）。Time Travel の bookmark を記録し、export を repo の外に暗号化して保管する。
+2. **0007・0008 の migration**（手順 2・3）。`migrations list --remote` で、2 件とも適用済みになったことを確認する。
+3. **Worker の deploy。制限を最初から有効にして出す**。
+   - 次の形で 1 回だけ実行する。
+     `npx wrangler deploy --config wrangler.api.jsonc --keep-vars --var SYNC_ALLOWED_USER_IDS:<内部 user UUID のカンマ区切り>`
+   - **`--keep-vars` は必須**。付けないと、Wrangler は「deploy 前に vars をすべて削除」する（`wrangler deploy --help` の記載）。本番の `GOOGLE_AUDIENCE` は dashboard で設定した変数なので消えてしまい、Google sign-in が止まる。
+   - allowlist を同じ deploy で渡すので、新しい Worker が制限なしで動く時間はない。新しい Worker に合う client を持つ利用者がまだいない（gate は既定 off）が、念のため。
+   - 慎重に進めるなら、最初は `--var SYNC_PAUSED:true` も付けて deploy する。疎通を確認してから、`SYNC_PAUSED` を外して限定同期を始める。
+   - deploy 直後に確認すること:
+     - dashboard の Variables に、`GOOGLE_AUDIENCE` と `SYNC_ALLOWED_USER_IDS` があること。
+     - 認証なしの `GET /v1/sync/routines` が 401（`SYNC_PAUSED` 中なら 503）。
+     - 一覧にない account の sync が 503 になること。
+   - 戻すときは手順 9 の rollback。
+4. **限定 account の allowlist**: 3 で設定済み。値の規則は手順 6 を参照（不正値なら全員拒否）。
+5. **`SYNC_REQUIRE_REVISION`**（手順 5）。
+   - 旧 client の有無を確認してから有効にする。gate を on にした端末が、すべて #308 以降の build であることが条件。
+   - 変数を追加すると新しい version が作られる。その後も既存の変数が残っていることを確認する。
+6. **限定同期の QA**（手順 6）。2 台以上の端末で、gate を on にして確認する。
+7. **一般提供の判断**。
+   - gate を既定 on にする小さな PR を出す。
+   - allowlist を削除する前に、旧 client と監視項目（手順 7）を確認する。
+
 ## 0. 所有者が先に確認すること（Cloudflare dashboard）
 
 1. **Workers Builds（Git 連携の自動 deploy）が `pulsecue-api` に設定されているか**。
@@ -75,7 +101,7 @@
 ## 4. Worker を deploy する（#309・#311 を含む main）
 
 - **前提: 2 と 3 が本番で適用済みであること**。列や table がないまま deploy すると、sync の endpoint が 500 を返す。
-- `npx wrangler deploy --config wrangler.api.jsonc`（または承認済みの Workers Builds）。
+- `npx wrangler deploy --config wrangler.api.jsonc --keep-vars`（`--keep-vars` がないと、dashboard で設定した変数がすべて消える）。限定同期の段階では、上の「最終的な反映順序」の 3 の形で実行する。
 - deploy 直後に確認すること:
   - 認証なしの `GET /v1/sync/routines` が 401 を返す（404 なら routine 同期の Worker になっていない）。
   - log に `sync_rejected` と 5xx が増えていない。
@@ -112,7 +138,9 @@
    - **起動引数で絞れるのは端末で、account は絞れない**。account は server 側の `SYNC_ALLOWED_USER_IDS`（#312）で絞る。
      - 値は、許可する内部 user id（`users.id`）のカンマ区切り。
      - 一覧にない user の `/v1/sync/*` は `503 sync_paused` になる。client は通信失敗として扱い、pending を残す。
-     - 未設定や空なら全員を許可する。`","` のように id が 1 つもない値は、誰も許可しない（安全側に倒す）。
+     - **全員を許可するのは、変数が未設定のときだけ**。設定されている場合は、user UUID のカンマ区切りでなければならない。空文字・空白だけ・区切り文字だけ・空の要素・UUID でない要素が 1 つでもあると、一覧の user も含めて全員を拒否する（打ち間違いで全員に開かないため）。
+     - 比較に使うのは `requireSession` で認証した user id だけ。client が送る値は使わない。
+     - `SYNC_PAUSED = "true"` は allowlist より優先し、一覧の user も止める。
      - 判定は `requireSession` の後、user rate limiter の前。拒否された要求は token を使わず、同期データも書かない。
      - **一般提供の前に、この変数を削除する**。
 3. 2 台以上の端末で、次を確認する。
