@@ -6,7 +6,8 @@
 
 ## 現在わかっていること（2026-12-11 時点、読み取りのみ）
 
-- 本番環境の状態は**まだ確認できていない**。この端末の Wrangler（4.149.0）の認証が期限切れで、対話できない環境では更新できなかったため（`wrangler whoami` が "Not logged in"）。
+- 本番環境の状態は**まだ確認できていない**。この端末の Wrangler（4.149.0）の認証が期限切れで、対話できない環境では更新できなかったため（`wrangler whoami` が "Not logged in"。2026-12-11 の再確認でも同じ）。
+- **自動 deploy がないと確認できるまで、server の変更（#309・#311・#312）は merge しない**。
 - 対話できる端末で `npx wrangler login` を実行した後、次の読み取り専用 command で確認する（いずれも `server/` で実行し、`--config wrangler.api.jsonc` を付ける）。
   - `npx wrangler whoami`
   - `npx wrangler deployments list`
@@ -21,14 +22,15 @@
   - 例: `xcrun devicectl device process launch --device <DEVICE> com.kounishiyuuki.pulsecue -workoutSync.enabled YES`
   - 引数を付けずに起動すれば off に戻る。
   - 一般の利用者は、この引数を付けて起動できない。
+  - 確認済み（Foundation 単体の probe）: 引数なしは false、引数ありは true（argument domain に `YES`）、もう一度引数なしで起動すると false。どの場合も persistent domain には書かれない。
+  - **app 全体での確認はまだ**: app の build は Info.plist の `PulseCueAPIBaseURL` で本番 Worker を向いていて、`PulseCueAPIConfiguration` は HTTPS しか受け付けない。そのため、Simulator から local Worker に繋いで gate を on にする試験はできない（本番に繋いで on にはしない）。やるなら、DEBUG だけで base URL を上書きする小さな変更を別の PR にする。
+  - **起動引数は端末単位の有効化で、account 単位ではない**。その端末でログインした account なら、どれでも同期する。限定検証で account を絞る方法は 6 を参照。
 - **一般提供**: 判定を「build に埋めた既定値 on」に変える小さな変更を、独立した PR にする。on の後は、ログインすると自動で同期する。設定画面には、同期の状態と手動同期だけを出す。
 - **障害時の停止**:
   - まず使えるのは Worker の rollback。
     - `revisionVersion` を返さない版に戻すと、client は `serverNotSupported` で送信を止める。
     - routine endpoint がない版に戻すと、client は workout だけを同期する。
-  - 一般提供の前に、server 側の停止スイッチを独立した Draft PR で用意する。
-    - Worker の変数（例: `SYNC_PAUSED="true"`）が設定されていると、`/v1/sync/*` が `503 sync_paused` を返す。
-    - client は 503 を通信失敗として扱う。pending を残し、backoff で再試行し、「すべて同期済み」とは出さない。
+  - server 側の停止スイッチ `SYNC_PAUSED`（Draft PR #312）。手順は「5b. SYNC_PAUSED」を参照。
 - **gate を off にしても、ローカルの記録・journal・outbox は消さない**（gate は通信を止めるだけ）。
 
 ## 0. 所有者が先に確認すること（Cloudflare dashboard）
@@ -86,12 +88,27 @@
 - 有効化: Variables に `SYNC_REQUIRE_REVISION = "true"` を追加する。
 - 戻すときは、この変数を削除する。
 
+## 5b. SYNC_PAUSED（同期の停止スイッチ、#312）
+
+- 停止: Variables に `SYNC_PAUSED = "true"` を追加する。値が厳密に `"true"` のときだけ止まり、`"TRUE"`・`"1"`・`"false"`・未設定では動き続ける。
+- 停止中:
+  - `/v1/sync/*`（workouts・routines の pull と upload）は `503 sync_paused`（`Retry-After: 300`）を返す。
+  - body limit・session 確認・rate limiter より前に返すので、D1 は読まず、部分的な書き込みも起きない。認証なしの要求にも同じ 503 を返す。
+  - ログイン、`/v1/me`、logout、account 削除は止まらない。
+  - client は 503 を `.unavailable`（通信失敗）として扱う。pending・cursor・ack を残したまま backoff で再試行し、「同期済み」とは表示しない。
+- 再開: 変数を削除する。client は次の再試行から通常どおり同期する。
+- 停止中は、deploy 直後の確認（認証なしの `GET /v1/sync/routines` が 401）が 503 になる。確認は再開してから行う。
+- 隔離環境での確認済み: local Worker（`--var SYNC_PAUSED:true`）で、停止中は 503 で D1 は変化なし。再開後は 401・200 で、pull の changeSeq は 1。
+
 ## 6. 限定 account での同期
 
 1. V20 の build（gate off）を TestFlight で配る。
-2. 内部の account だけ gate を on にする。
+2. 内部の端末だけ gate を on にする。
    - 現在 gate は UserDefaults の `workoutSync.enabled` で、本番に切り替え UI はない。
-   - 切り替え方法（debug メニューや remote 設定など）は、別途承認を得てから実装する。
+   - 起動引数（`-workoutSync.enabled YES`）は Xcode や `devicectl` から起動した開発端末でしか使えず、TestFlight の端末では使えない。
+   - **起動引数で絞れるのは端末で、account は絞れない**。account で絞るには、次のどちらかを別途承認のうえ小さく実装する。
+     - server 側で、許可した user id 以外の `/v1/sync/*` に `503 sync_paused` を返す（#312 の middleware に allowlist の変数を足す）。client はこれまでどおり通信失敗として扱う。
+     - 検証期間は、許可した内部 account だけが、gate を on にした開発端末でログインする運用にする（仕組みによる制限ではない）。
 3. 2 台以上の端末で、次を確認する。
    - Workout と Routine の往復
    - 競合
@@ -111,7 +128,7 @@
 
 ## 8. 中止する条件
 
-次のどれかに当てはまったら、gate を off にして Worker を戻す。
+次のどれかに当てはまったら、まず `SYNC_PAUSED = "true"` で同期を止める（#312 が本番に入っていれば）。そのうえで、gate を off にして Worker を戻す。
 
 - 5xx が、反映前より目に見えて増えた。
 - 端末で記録が消えた、重複した、または別 account に見えた。
