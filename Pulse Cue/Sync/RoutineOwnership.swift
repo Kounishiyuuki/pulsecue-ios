@@ -120,8 +120,10 @@ enum RoutineStamping {
     private static var suspended = 0
     private static var observer: NSObjectProtocol?
 
-    /// Once per process. `scope` is read at save time.
-    static func install(scope: @escaping @MainActor () -> WorkoutDataScope, now: @escaping () -> Date = Date.init) {
+    /// Once per process. `scope` is read at save time. Only contexts of
+    /// `container` — the app's store — are stamped: another store in the same
+    /// process (a test's) is not the signed-in person's.
+    static func install(container: ModelContainer, scope: @escaping @MainActor () -> WorkoutDataScope, now: @escaping () -> Date = Date.init) {
         guard observer == nil else { return }
         observer = NotificationCenter.default.addObserver(forName: ModelContext.willSave, object: nil, queue: nil) { note in
             // The app writes routines on the main thread only (no model actor,
@@ -129,7 +131,7 @@ enum RoutineStamping {
             // unstamped rather than crossing actors, and a debug build stops
             // on one that carries a routine or step, so a new path cannot
             // slip past ownership and `updatedAt` quietly.
-            guard let context = note.object as? ModelContext else { return }
+            guard let context = note.object as? ModelContext, context.container === container else { return }
             guard Thread.isMainThread else {
                 #if DEBUG
                 let rows = context.insertedModelsArray + context.changedModelsArray + context.deletedModelsArray
