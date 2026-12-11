@@ -22,7 +22,7 @@ struct WorkoutSyncTests {
     static let other = UUID()
 
     static func makeContainer() throws -> ModelContainer {
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         return try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
     }
 

@@ -23,6 +23,20 @@ enum RoutineOrigin: String, Codable, CaseIterable, Sendable {
     case freeWorkout
 }
 
+/// Whose routine this is, for sync (V20). Stored as its raw string.
+///
+/// `nil` (`Routine.ownership == nil`) is a row from before V20 that
+/// `RoutineOwnershipBackfill` has not classified yet; it is never synced.
+enum RoutineOwnership: String, Codable, CaseIterable, Sendable {
+    /// Belongs to `ownerAccountID`; synced to that account only.
+    case account
+    /// Made or used signed out. Synced only after guest-data adoption.
+    case guest
+    /// Used by more than one owner before V20. Kept for local use, never
+    /// synced and never adopted, until the user settles it explicitly.
+    case undetermined
+}
+
 @Model
 final class Routine {
     @Attribute(.unique) var id: UUID
@@ -42,6 +56,18 @@ final class Routine {
     var savedTrainingPlanId: UUID?
     /// Zero-based day position inside that plan; nil when unlinked.
     var planDayIndex: Int?
+    /// The account this routine belongs to (V20); nil for guest and
+    /// undetermined routines. Read with `ownership`.
+    var ownerAccountID: UUID?
+    /// `RoutineOwnership` raw value (V20). Never read directly.
+    var ownershipRaw: String?
+
+    /// nil: not yet classified (a pre-V20 row), or a value a newer build
+    /// wrote. Either way, not synced.
+    var ownership: RoutineOwnership? {
+        get { ownershipRaw.flatMap(RoutineOwnership.init(rawValue:)) }
+        set { ownershipRaw = newValue?.rawValue }
+    }
 
     /// Effective origin. Legacy (pre-V5) rows have no stored value and are by
     /// definition library routines, so they read as `.userSaved`.

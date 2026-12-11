@@ -7273,7 +7273,7 @@ struct FreeWorkoutDropParentTests {
     }
 
     private func fixture() throws -> Fixture {
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
         let clock = RestClock(), expiry = RestExpiryQueue()
         let store = RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
@@ -7920,7 +7920,7 @@ struct FreeWorkoutSupersetTests {
     }
 
     private func fixture() throws -> Fixture {
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
         let clock = RestClock(), expiry = RestExpiryQueue()
         let store = RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
@@ -8178,7 +8178,7 @@ struct FreeWorkoutSupersetTests {
 @MainActor
 struct FreeWorkoutNewSetValueTests {
     private func fixture() throws -> (FreeWorkoutLauncher, ModelContext, FreeWorkoutDraftStore) {
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
         let clock = RestClock(), expiry = RestExpiryQueue()
         let store = RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },
@@ -8343,7 +8343,7 @@ struct FreeWorkoutNewSetValueTests {
 
     @Test func carriedValuesSurviveARelaunch() throws {
         let storage = MemoryRestSnapshotStorage()
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
         let drafts = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { $0() })
         let launcher = FreeWorkoutLauncher(drafts: drafts)
@@ -8385,7 +8385,7 @@ struct FreeWorkoutSupersetRestPersistenceTests {
 
     private func fixture(storage: MemoryRestSnapshotStorage = MemoryRestSnapshotStorage(),
                          flushes: Bool = true) throws -> Fixture {
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
         let store = restTimers()
         let drafts = FreeWorkoutDraftStore(storage: storage, scheduleFlush: { work in if flushes { work() } })
@@ -8742,7 +8742,7 @@ struct FreeWorkoutPlateWeightTests {
 
     @Test func anAppliedWeightSurvivesARelaunchAsADraft() throws {
         let storage = MemoryRestSnapshotStorage()
-        let schema = Schema(versionedSchema: PulseCueSchemaV19.self)
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
         let context = ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
         let clock = RestClock(), expiry = RestExpiryQueue()
         let timers = { RestTimerStore(notifications: RestNotificationSpy(), notificationsEnabled: { true }, now: { clock.now },

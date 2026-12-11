@@ -152,6 +152,7 @@ final class AppRuntime {
             account: account,
             isPendingDeletion: { AccountLocalDataCleanup(container: container).isPending($0) }
         )
+        RoutineStamping.install(container: container, scope: { [authority = dataScope.authority] in authority.scope })
         let workoutSync = WorkoutSyncCoordinator(
             container: container,
             api: WorkoutSyncAPIClient(configuration: .fromMainBundle()),
@@ -198,13 +199,13 @@ final class AppRuntime {
         }
         #endif
         let modelConfiguration = ModelConfiguration(
-            schema: Schema(versionedSchema: PulseCueSchemaV19.self),
+            schema: Schema(versionedSchema: PulseCueSchemaV20.self),
             isStoredInMemoryOnly: inMemory
         )
 
         do {
             let container = try ModelContainer(
-                for: Schema(versionedSchema: PulseCueSchemaV19.self),
+                for: Schema(versionedSchema: PulseCueSchemaV20.self),
                 migrationPlan: PulseCueMigrationPlan.self,
                 configurations: modelConfiguration
             )
@@ -213,6 +214,9 @@ final class AppRuntime {
             // every drop as it was, read by position, and the next launch
             // tries again.
             DropParentBackfill.run(in: ModelContext(container))
+            // Same rules: once per unclassified routine, never fatal, never
+            // from whoever is signed in. Before stamping is installed.
+            RoutineOwnershipBackfill.run(in: ModelContext(container))
             return container
         } catch {
             fatalError("Could not create ModelContainer: \(error)")
@@ -1081,6 +1085,36 @@ enum PulseCueSchemaV10: VersionedSchema {
 /// lightweight and no row is rewritten or removed.
 enum PulseCueSchemaV11: VersionedSchema {
     static var versionIdentifier = Schema.Version(11, 0, 0)
+
+    /// `Routine` exactly as it shipped from V11 through V19. Frozen when V20
+    /// added ownership, so V11–V19 keep describing the on-disk shape.
+    @Model
+    final class Routine {
+        @Attribute(.unique) var id: UUID
+        var name: String
+        var createdAt: Date
+        var updatedAt: Date
+        var isPinned: Bool
+        var storedOrigin: RoutineOrigin?
+        var savedTrainingPlanId: UUID?
+        var planDayIndex: Int?
+
+        var origin: RoutineOrigin { storedOrigin ?? .userSaved }
+
+        init(id: UUID = UUID(), name: String, createdAt: Date = Date(), updatedAt: Date = Date(),
+             isPinned: Bool = false, origin: RoutineOrigin? = .userSaved,
+             savedTrainingPlanId: UUID? = nil, planDayIndex: Int? = nil) {
+            self.id = id
+            self.name = name
+            self.createdAt = createdAt
+            self.updatedAt = updatedAt
+            self.isPinned = isPinned
+            self.storedOrigin = origin
+            self.savedTrainingPlanId = savedTrainingPlanId
+            self.planDayIndex = planDayIndex
+        }
+    }
+
     static var models: [any PersistentModel.Type] {
         PulseCueSchemaV10.models.map {
             ObjectIdentifier($0) == ObjectIdentifier(PulseCueSchemaV5.Routine.self) ? Routine.self : $0
@@ -1539,11 +1573,65 @@ enum PulseCueSchemaV18: VersionedSchema {
 /// a V18 build again.
 enum PulseCueSchemaV19: VersionedSchema {
     static var versionIdentifier = Schema.Version(19, 0, 0)
+
+    /// `Step` exactly as it shipped in V19. Frozen when V20 added ownership
+    /// and `updatedAt`, so V19 keeps describing the on-disk shape.
+    @Model
+    final class Step {
+        @Attribute(.unique) var id: UUID
+        var routineId: UUID
+        var order: Int
+        var title: String
+        var sets: Int
+        var repsTarget: Int
+        var restSeconds: Int
+        var note: String
+        var isWarmup: Bool
+        var exerciseId: String?
+        var supersetGroupId: UUID?
+
+        init(id: UUID = UUID(), routineId: UUID, order: Int, title: String, sets: Int, repsTarget: Int,
+             restSeconds: Int, note: String = "", isWarmup: Bool = false, exerciseId: String? = nil,
+             supersetGroupId: UUID? = nil) {
+            self.id = id
+            self.routineId = routineId
+            self.order = order
+            self.title = title
+            self.sets = sets
+            self.repsTarget = repsTarget
+            self.restSeconds = restSeconds
+            self.note = note
+            self.isWarmup = isWarmup
+            self.exerciseId = exerciseId
+            self.supersetGroupId = supersetGroupId
+        }
+    }
+
     static var models: [any PersistentModel.Type] {
         PulseCueSchemaV18.models.map { model -> any PersistentModel.Type in
             switch ObjectIdentifier(model) {
             case ObjectIdentifier(PulseCueSchemaV18.StepResult.self): return StepResult.self
             case ObjectIdentifier(PulseCueSchemaV4.Step.self): return Step.self
+            default: return model
+            }
+        }
+    }
+}
+
+/// Adds ownership to routines and steps for Routine sync (#306):
+/// `Routine.ownerAccountID` and `Routine.ownershipRaw`, `Step.ownerAccountID`
+/// and `Step.updatedAt`. All optional, so the stage is lightweight and every
+/// existing row migrates to nil — "not yet classified", which is never
+/// synced. `RoutineOwnershipBackfill` then classifies them from the sessions
+/// that used them; nothing is assigned to whoever is signed in. A store
+/// opened at V20 cannot be opened by a V19 build again.
+enum PulseCueSchemaV20: VersionedSchema {
+    static var versionIdentifier = Schema.Version(20, 0, 0)
+    static var models: [any PersistentModel.Type] {
+        PulseCueSchemaV19.models.map { model -> any PersistentModel.Type in
+            switch ObjectIdentifier(model) {
+            case ObjectIdentifier(PulseCueSchemaV11.Routine.self): return Routine.self
+            case ObjectIdentifier(PulseCueSchemaV19.Step.self): return Step.self
             default: return model
             }
         }
@@ -1571,7 +1659,8 @@ enum PulseCueMigrationPlan: SchemaMigrationPlan {
             PulseCueSchemaV16.self,
             PulseCueSchemaV17.self,
             PulseCueSchemaV18.self,
-            PulseCueSchemaV19.self
+            PulseCueSchemaV19.self,
+            PulseCueSchemaV20.self
         ]
     }
 
@@ -1648,6 +1737,10 @@ enum PulseCueMigrationPlan: SchemaMigrationPlan {
             .lightweight(
                 fromVersion: PulseCueSchemaV18.self,
                 toVersion: PulseCueSchemaV19.self
+            ),
+            .lightweight(
+                fromVersion: PulseCueSchemaV19.self,
+                toVersion: PulseCueSchemaV20.self
             )
         ]
     }
