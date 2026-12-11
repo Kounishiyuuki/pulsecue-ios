@@ -122,3 +122,66 @@ describe("pausing and resuming", () => {
 		expect(pulled.changeSeq).toBe(1);
 	});
 });
+
+describe("SYNC_ALLOWED_USER_IDS", () => {
+	const SYNC_ROUTES = [
+		{ path: "/v1/sync/workouts", method: "POST", body: { sessions: [], stepResults: [] } },
+		{ path: "/v1/sync/workouts?since=0", method: "GET" },
+		{ path: "/v1/sync/routines", method: "POST", body: { routines: [] } },
+		{ path: "/v1/sync/routines?since=0", method: "GET" },
+	] as const;
+
+	async function userId(): Promise<string> {
+		const row = await db
+			.prepare("SELECT user_id FROM sessions LIMIT 1")
+			.first<{ user_id: string }>();
+		return row!.user_id;
+	}
+
+	function sendAllowing(allowed: string | undefined, route: (typeof SYNC_ROUTES)[number]) {
+		return worker.fetch(
+			new Request(`https://api.test${route.path}`, {
+				method: route.method,
+				headers: {
+					authorization: `Bearer ${token}`,
+					"content-type": "application/json",
+					"cf-connecting-ip": "203.0.113.1",
+				},
+				body: "body" in route ? JSON.stringify(route.body) : undefined,
+			}),
+			{ ...env(), SYNC_ALLOWED_USER_IDS: allowed },
+			{} as ExecutionContext,
+		);
+	}
+
+	it.each(SYNC_ROUTES)("refuses $method $path for a user outside the list", async (route) => {
+		const res = await sendAllowing("00000000-0000-4000-8000-000000000999", route);
+		expect(res.status).toBe(503);
+		expect(((await res.json()) as { error: { code: string } }).error.code).toBe("sync_paused");
+		expect(limiters.callsTo("SYNC_USER_RATE_LIMITER")).toHaveLength(0);
+		const writes = db
+			.recorded()
+			.filter(({ sql }) => /^\s*(INSERT|UPDATE|DELETE)/i.test(sql) && !/sessions/i.test(sql));
+		expect(writes).toHaveLength(0);
+	});
+
+	it.each(SYNC_ROUTES)("lets a listed user through on $method $path", async (route) => {
+		const res = await sendAllowing(` other-id , ${await userId()} `, route);
+		expect(res.status).toBe(200);
+	});
+
+	it.each([undefined, "", "  "])("allows everyone when the list is %j", async (allowed) => {
+		const res = await sendAllowing(allowed, SYNC_ROUTES[1]);
+		expect(res.status).toBe(200);
+	});
+
+	it("refuses everyone when the list is set but names no one", async () => {
+		const res = await sendAllowing(" , ", SYNC_ROUTES[1]);
+		expect(res.status).toBe(503);
+	});
+
+	it("still answers 401 without a session, before the list is consulted", async () => {
+		const res = await send("/v1/sync/workouts?since=0", "GET", undefined, undefined, false);
+		expect(res.status).toBe(401);
+	});
+});

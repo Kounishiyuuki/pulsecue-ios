@@ -19,7 +19,8 @@ struct WorkoutProgressView: View {
     @Query(sort: [SortDescriptor(\Session.startedAt, order: .reverse)])
     private var allSessions: [Session]
     @Query private var allStepResults: [StepResult]
-    @Query private var routines: [Routine]
+    @Query private var allRoutines: [Routine]
+    private var routines: [Routine] { dataScope.scope.visible(allRoutines) }
     @Query private var allSteps: [Step]
 
     /// Progress is a claim about the signed-in account's own training.

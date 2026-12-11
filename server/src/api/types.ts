@@ -80,6 +80,14 @@ export interface ApiEnv {
 	SYNC_USER_RATE_LIMITER?: RateLimit;
 	/** `logout-all` and `DELETE /v1/me` together, keyed by the user UUID. */
 	ACCOUNT_USER_RATE_LIMITER?: RateLimit;
+	/**
+	 * `"true"`: a sync upload must carry `baseChangeSeq` (null or a number)
+	 * on every record; one without it is refused with 409
+	 * `revision_required` instead of being written unconditionally. Unset by
+	 * default, so clients from before revisions keep working. Turn it on only
+	 * once no such client remains (see the README, "Conditional writes").
+	 */
+	SYNC_REQUIRE_REVISION?: string;
 
 	/**
 	 * Operator stop switch: exactly `"true"` makes every `/v1/sync/*` route
@@ -87,6 +95,14 @@ export interface ApiEnv {
 	 * other value leaves sync running.
 	 */
 	SYNC_PAUSED?: string;
+
+	/**
+	 * Optional comma-separated user ids. When set, only these users can use
+	 * `/v1/sync/*`; everyone else gets the same `503 sync_paused` as a full
+	 * pause. Unset or empty means every signed-in user may sync. For a
+	 * limited production trial; see `middleware/syncPaused.ts`.
+	 */
+	SYNC_ALLOWED_USER_IDS?: string;
 }
 
 /**

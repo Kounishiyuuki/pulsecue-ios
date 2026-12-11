@@ -118,6 +118,15 @@ export function makeUploadWorkoutsHandler(deps: { now?: () => number } = {}) {
 		if (!parsed.success) {
 			return reject(c, correlationId, "malformed_request", 400);
 		}
+		const revisionRequired = c.env.SYNC_REQUIRE_REVISION === "true";
+		if (
+			revisionRequired &&
+			[...parsed.data.sessions, ...parsed.data.stepResults].some(
+				(record) => record.baseChangeSeq === undefined,
+			)
+		) {
+			return revisionRequiredResponse(c, correlationId);
+		}
 
 		try {
 			const result = await uploadWorkoutData(
@@ -135,6 +144,7 @@ export function makeUploadWorkoutsHandler(deps: { now?: () => number } = {}) {
 				stepResults: result.stepResults,
 				setMetadataVersion: SET_METADATA_VERSION,
 				revisionVersion: REVISION_VERSION,
+				revisionRequired,
 				// Per record. A conditional record is in exactly one of these;
 				// a conflict was not written, and `server` is what is stored
 				// (null if nothing is) so the client can decide without a pull.
@@ -297,7 +307,7 @@ function conflict(c: Context<AuthedEnv>, correlationId: string) {
  * Only the resource is named. No counts — they would tell a client exactly
  * how much room is left to probe — and no ids, user or SQL.
  */
-function quotaExceeded(
+export function quotaExceeded(
 	c: Context<AuthedEnv>,
 	correlationId: string,
 	resource: StorageQuotaResource,
@@ -324,7 +334,7 @@ function quotaExceeded(
 }
 
 /** The account is no longer active, so sync is closed for it. */
-function accountGone(c: Context<AuthedEnv>, correlationId: string) {
+export function accountGone(c: Context<AuthedEnv>, correlationId: string) {
 	console.warn(
 		JSON.stringify({
 			event: "sync_rejected",
@@ -355,7 +365,7 @@ function accountGone(c: Context<AuthedEnv>, correlationId: string) {
  * The body carries no row counts, sequence numbers or SQL — only a code an
  * operator can search the logs for.
  */
-function invariantViolation(c: Context<AuthedEnv>, correlationId: string) {
+export function invariantViolation(c: Context<AuthedEnv>, correlationId: string) {
 	console.error(
 		JSON.stringify({
 			event: "sync_failed",
@@ -375,7 +385,26 @@ function invariantViolation(c: Context<AuthedEnv>, correlationId: string) {
 	);
 }
 
-function reject(
+/**
+ * An upload without revisions while they are required. 409: the request is
+ * well-formed, but writing it unconditionally could overwrite another
+ * device's newer record. The client must be updated; retrying cannot help.
+ */
+function revisionRequiredResponse(c: Context<AuthedEnv>, correlationId: string) {
+	console.warn(JSON.stringify({ event: "sync_rejected", reason: "revision_required", correlationId }));
+	return c.json(
+		{
+			error: {
+				code: "revision_required",
+				message: "This app version cannot sync. Update the app.",
+				correlationId,
+			},
+		},
+		409,
+	);
+}
+
+export function reject(
 	c: Context<AuthedEnv>,
 	correlationId: string,
 	reason: string,
@@ -401,7 +430,7 @@ function reject(
 	);
 }
 
-async function readJson(c: Context<AuthedEnv>): Promise<unknown> {
+export async function readJson(c: Context<AuthedEnv>): Promise<unknown> {
 	try {
 		return await c.req.json();
 	} catch {

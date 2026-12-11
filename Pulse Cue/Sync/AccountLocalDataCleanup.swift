@@ -20,8 +20,11 @@
 //      adoption "already asked" lists and the last-confirmed account id.
 //
 //  Guest rows (`nil` owner) cannot be named here: the API takes a `UUID`, not
-//  a scope. Routines, gyms, machines and device settings carry no owner, so
-//  nothing proves they were the account's; they stay.
+//  a scope. Routines and their steps are the account's only when V20 says so
+//  (`RoutineOwnership.account` with this owner); guest and undetermined
+//  routines, gyms, machines and device settings carry no owner, so nothing
+//  proves they were the account's; they stay. Deleting a routine here never
+//  queues a server delete: the server removed the account's routines itself.
 //
 //  Order, and why — every step is a persistent state a crash can stop at, and
 //  each one is safe to resume from:
@@ -280,7 +283,16 @@ struct AccountLocalDataCleanup {
         let tombstones = try context.fetch(FetchDescriptor<SyncTombstone>(predicate: #Predicate { $0.accountID == accountID }))
         let cursors = try context.fetch(FetchDescriptor<SyncCursor>(predicate: #Predicate { $0.accountID == accountID }))
 
-        let rows: [any PersistentModel] = sessions + results + logs + meals + profiles + outbox + tombstones + cursors
+        var rows: [any PersistentModel] = sessions + results + logs + meals + profiles + outbox + tombstones + cursors
+        if context.hasRoutineOwnership {
+            let account = RoutineOwnership.account.rawValue
+            let routines = try context.fetch(FetchDescriptor<Routine>(predicate: #Predicate {
+                $0.ownerAccountID == owner && $0.ownershipRaw == account
+            }))
+            let steps = try context.fetch(FetchDescriptor<Step>(predicate: #Predicate { $0.ownerAccountID == owner }))
+            rows += routines as [any PersistentModel]
+            rows += steps as [any PersistentModel]
+        }
         return rows.filter { Self.owner(of: $0) == accountID }
     }
 
@@ -313,6 +325,8 @@ struct AccountLocalDataCleanup {
         case let row as SyncOutboxItem: row.accountID
         case let row as SyncTombstone: row.accountID
         case let row as SyncCursor: row.accountID
+        case let row as Routine: row.ownership == .account ? row.ownerAccountID : nil
+        case let row as Step: row.ownerAccountID
         default: nil
         }
     }

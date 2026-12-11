@@ -14,6 +14,7 @@ describe("account schema", () => {
 			"auth_identities",
 			"auth_nonces",
 			"provider_credentials",
+			"routines",
 			"sessions",
 			"step_results",
 			"user_change_seq",
@@ -47,6 +48,7 @@ describe("account schema", () => {
 			// Synced data is user-owned too, and must go with the account.
 			"workout_sessions",
 			"step_results",
+			"routines",
 		];
 		for (const table of userOwned) {
 			const ddl = (results.find((r) => r.name === table)?.sql ?? "").toLowerCase();

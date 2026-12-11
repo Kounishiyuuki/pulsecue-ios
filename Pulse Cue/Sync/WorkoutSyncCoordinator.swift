@@ -47,6 +47,9 @@ final class WorkoutSyncCoordinator: ObservableObject {
 
     enum Failure: Equatable {
         case offline
+        /// 429: too many requests. Retried after `Retry-After` or the
+        /// backoff, whichever is longer.
+        case rateLimited(retryAfterSeconds: Int?)
         case unauthorized
         /// The server does not yet keep every field or honour revisions.
         case serverNotSupported
@@ -59,10 +62,17 @@ final class WorkoutSyncCoordinator: ObservableObject {
         var phase: Phase = .disabled
         var lastSyncedAt: Date?
         var pending = WorkoutSyncEngine.Pending()
+        /// The server answered 404 for routines on the last pass: workouts
+        /// synced, routines did not, so the account is not "all synced".
+        var routinesUnsupported = false
 
-        /// "All synced" is said only when there is provably nothing left.
+        /// "All synced" is said only when there is provably nothing left of
+        /// this account's. Routines whose owner is undetermined are not the
+        /// account's until settled; they are shown, not counted.
         var isFullySynced: Bool {
-            phase == .idle && lastSyncedAt != nil && pending == WorkoutSyncEngine.Pending()
+            var counted = pending
+            counted.ownerUndetermined = 0
+            return phase == .idle && lastSyncedAt != nil && !routinesUnsupported && counted == WorkoutSyncEngine.Pending()
         }
     }
 
@@ -145,8 +155,12 @@ final class WorkoutSyncCoordinator: ObservableObject {
         switch outcome {
         case .failed(.offline):
             failures += 1
-            let seconds = min(30 * Int(pow(2.0, Double(min(failures - 1, 6)))), 1800)
-            requestSync(after: .seconds(seconds))
+            requestSync(after: .seconds(Self.backoffSeconds(failures: failures)))
+        case let .failed(.rateLimited(retryAfter)):
+            // Never sooner than the backoff, so a server sending 0 cannot make
+            // this a tight loop; a long Retry-After is capped at an hour.
+            failures += 1
+            requestSync(after: .seconds(max(Self.backoffSeconds(failures: failures), min(retryAfter ?? 0, 3600))))
         case .completed:
             failures = 0
         default:
@@ -154,6 +168,10 @@ final class WorkoutSyncCoordinator: ObservableObject {
             // same thing cannot help. The next trigger tries again.
             break
         }
+    }
+
+    static func backoffSeconds(failures: Int) -> Int {
+        min(30 * Int(pow(2.0, Double(min(max(failures, 1) - 1, 6)))), 1800)
     }
 
     // MARK: - One pass
@@ -189,7 +207,48 @@ final class WorkoutSyncCoordinator: ObservableObject {
                 return fail(.serverNotSupported, journal: journal, engine: engine, context: context)
             }
 
-            // 2. Upload.
+            // 2. Routines, before workouts, so a session pulled below finds
+            //    its routine. Pulled first: the page (a GET, not rate
+            //    limited like uploads) says whether the server has routine
+            //    sync, and a local edit meeting a newer server version
+            //    becomes a conflict here instead of an upload. A server
+            //    without routine sync answers 404 and workouts go on alone.
+            do {
+                var moreRoutines = true
+                while moreRoutines {
+                    let page = try await api.pullRoutines(since: journal.routineCursor, sessionToken: token)
+                    guard alive() else { return .scopeChanged }
+                    guard RoutineSyncCapability.isSupported(routineSyncVersion: page.routineSyncVersion,
+                                                            revisionVersion: page.revisionVersion) else {
+                        return fail(.serverNotSupported, journal: journal, engine: engine, context: context)
+                    }
+                    guard page.changeSeq >= journal.routineCursor else { return fail(.rejected("cursor")) }
+                    var next = journal
+                    _ = try engine.applyRoutinePull(page, journal: &next, in: context, now: now())
+                    next.routineCursor = page.changeSeq
+                    guard commit(context, next) else { return fail(.saveFailed) }
+                    journal = next
+                    moreRoutines = page.hasMore
+                }
+                let routinePlan = try engine.routinePushPlan(journal: journal, in: context)
+                for item in routinePlan.localOnlyDeletes {
+                    try engine.store.confirmDeletion(.routine, item.entityID, for: accountID, in: context, now: now())
+                }
+                for batch in routinePlan.batches() {
+                    let response = try await api.uploadRoutines(batch, sessionToken: token)
+                    guard alive() else { return .scopeChanged }
+                    guard try engine.applyRoutineUpload(response, sent: batch, journal: &journal, in: context, now: now()) else {
+                        return fail(.serverNotSupported, journal: journal, engine: engine, context: context)
+                    }
+                    guard commit(context, journal) else { return fail(.saveFailed) }
+                }
+                status.routinesUnsupported = false
+            } catch let WorkoutSyncAPIError.rejected(status, _) where status == 404 {
+                guard alive() else { return .scopeChanged }
+                self.status.routinesUnsupported = true
+            }
+
+            // 3. Upload workouts.
             let plan = try engine.pushPlan(journal: journal, in: context)
             for item in plan.localOnlyDeletes {
                 // Never acknowledged by the server: nothing to tell it.
@@ -204,7 +263,7 @@ final class WorkoutSyncCoordinator: ObservableObject {
                 guard commit(context, journal) else { return fail(.saveFailed) }
             }
 
-            // 3. Pull until caught up. The cursor moves only after the page
+            // 4. Pull until caught up. The cursor moves only after the page
             //    is saved; a failed save leaves it where it was.
             var more = true
             while more {
@@ -233,6 +292,7 @@ final class WorkoutSyncCoordinator: ObservableObject {
             guard alive() else { return .scopeChanged }
             switch error {
             case .unavailable, .malformedResponse: return fail(.offline, journal: journal, engine: engine, context: context)
+            case let .rateLimited(retryAfter): return fail(.rateLimited(retryAfterSeconds: retryAfter), journal: journal, engine: engine, context: context)
             case .unauthorized: return fail(.unauthorized, journal: journal, engine: engine, context: context)
             case .notConfigured: return fail(.rejected("not_configured"))
             case let .rejected(_, code): return fail(.rejected(code ?? "rejected"), journal: journal, engine: engine, context: context)
@@ -248,9 +308,13 @@ final class WorkoutSyncCoordinator: ObservableObject {
     /// No rollback on failure: it would discard every unsaved change in the
     /// main context, the user's included. What sync applied and could not
     /// record is recognised by content on the next pass.
+    ///
+    /// Saved with `RoutineStamping` suspended: what sync wrote is the
+    /// server's, so a step keeps its `updatedAt` and a routine the server
+    /// deleted is not queued for deletion again.
     private func commit(_ context: ModelContext, _ journal: WorkoutSyncJournal) -> Bool {
         do {
-            if context.hasChanges { try context.save() }
+            if context.hasChanges { try RoutineStamping.withoutStamping { try context.save() } }
             try journals.save(journal)
             return true
         } catch {
@@ -268,13 +332,15 @@ final class WorkoutSyncCoordinator: ObservableObject {
 
     // MARK: - Conflicts
 
-    /// The open conflicts as the user is shown them ("s:" session, "r:" set).
+    /// The open conflicts as the user is shown them ("s:" session, "r:" set,
+    /// "t:" routine).
     func openConflicts() -> Set<String> {
         guard case let .account(accountID) = authority.scope,
               case let .loaded(journal) = journals.load(for: accountID)
         else { return [] }
         return Set(journal.sessions.filter { $0.value.conflict != nil }.keys.map { "s:" + $0 })
             .union(journal.stepResults.filter { $0.value.conflict != nil }.keys.map { "r:" + $0 })
+            .union(journal.routines.filter { $0.value.conflict != nil }.keys.map { "t:" + $0 })
     }
 
     /// Resolves the open conflicts the same way — only those in `shown` when
@@ -298,6 +364,9 @@ final class WorkoutSyncCoordinator: ObservableObject {
         }
         for key in journal.stepResults.filter({ $0.value.conflict != nil }).keys where shown?.contains("r:" + key) ?? true {
             do { try engine.resolveStepResult(key, resolution, journal: &journal, in: context, now: now()) } catch { refused += 1 }
+        }
+        for key in journal.routines.filter({ $0.value.conflict != nil }).keys where shown?.contains("t:" + key) ?? true {
+            do { try engine.resolveRoutine(key, resolution, journal: &journal, in: context, now: now()) } catch { refused += 1 }
         }
         guard commit(context, journal) else { status.phase = .failed(.saveFailed); return refused }
         status.pending = (try? engine.pending(journal: journal, in: context)) ?? status.pending

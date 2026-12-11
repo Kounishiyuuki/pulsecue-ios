@@ -221,7 +221,7 @@ export class SyncTombstonedError extends Error {
 }
 
 /** Which per-user storage quota an upload would have exceeded. */
-export type StorageQuotaResource = "sessions" | "step_results";
+export type StorageQuotaResource = "sessions" | "step_results" | "routines";
 
 /**
  * The upload would take this user past a storage quota.
@@ -460,7 +460,7 @@ function isUnconditional(row: { baseChangeSeq?: number | null }): boolean {
  *
  * Unconditional rows are written as before.
  */
-function planConditional<In extends { id: string; baseChangeSeq?: number | null }, Row extends { id: string; change_seq: number }>(
+export function planConditional<In extends { id: string; baseChangeSeq?: number | null }, Row extends { id: string; change_seq: number }>(
 	rows: In[],
 	stored: Map<string, Row>,
 	matches: (row: In, stored: Row) => boolean,
@@ -490,7 +490,7 @@ function planConditional<In extends { id: string; baseChangeSeq?: number | null 
 	return { write, unchanged, conflicts };
 }
 
-function splitOutcome<In extends { id: string; baseChangeSeq?: number | null }>(
+export function splitOutcome<In extends { id: string; baseChangeSeq?: number | null }>(
 	written: In[],
 	changed: (index: number) => boolean,
 	changeSeq: number,
@@ -611,7 +611,7 @@ function assertNoDuplicateIds(
  * raises is the honest source of the refusal, even when a preflight above was
  * supposed to have caught it first.
  */
-function translateWriteAbort(error: unknown): Error {
+export function translateWriteAbort(error: unknown): Error {
 	const message = error instanceof Error ? error.message : String(error);
 	if (message.includes("sync_user_not_active")) {
 		return new SyncAccountNotActiveError();
@@ -627,11 +627,14 @@ function translateWriteAbort(error: unknown): Error {
 	if (message.includes("storage_quota_step_results")) {
 		return new SyncStorageQuotaExceededError("step_results");
 	}
+	if (message.includes("storage_quota_routines")) {
+		return new SyncStorageQuotaExceededError("routines");
+	}
 	return error instanceof Error ? error : new Error(message);
 }
 
 /** Pulls the sequence out of the batch's final statement. */
-function readSequenceFromBatch(
+export function readSequenceFromBatch(
 	batchResults: { results: unknown[] }[],
 ): number {
 	const last = batchResults[batchResults.length - 1];
@@ -819,7 +822,7 @@ async function assertDropParentsConsistent(
 }
 
 /** Splits ids so no query exceeds D1's 100-bind-parameter limit. */
-function chunkIds(ids: string[]): string[][] {
+export function chunkIds(ids: string[]): string[][] {
 	const chunks: string[][] = [];
 	for (let index = 0; index < ids.length; index += SYNC_ID_CHUNK_SIZE) {
 		chunks.push(ids.slice(index, index + SYNC_ID_CHUNK_SIZE));
@@ -960,7 +963,7 @@ function activeUser(alias: string): string {
  * and there is no path in this schema that puts an account back to 'active',
  * so absence is terminal rather than transient.
  */
-async function assertAccountActive(
+export async function assertAccountActive(
 	db: SqlDatabase,
 	userId: string,
 ): Promise<void> {
@@ -983,7 +986,7 @@ async function assertAccountActive(
  * hand a deleting account its data. Joining `users` here asks the question at
  * the moment the answer is used.
  */
-async function activeUserChangeSeq(
+export async function activeUserChangeSeq(
 	db: SqlDatabase,
 	userId: string,
 ): Promise<number> {
@@ -1106,9 +1109,9 @@ export async function pullWorkoutData(
  * `users` row, so neither a concurrent write nor a deletion starting midway
  * can change what this page contains.
  */
-async function readPage<T extends { change_seq: number }>(
+export async function readPage<T extends { change_seq: number }>(
 	db: SqlDatabase,
-	table: "workout_sessions" | "step_results",
+	table: "workout_sessions" | "step_results" | "routines",
 	userId: string,
 	sinceSeq: number,
 	limit: number,

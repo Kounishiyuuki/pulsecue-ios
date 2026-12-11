@@ -23,7 +23,7 @@ import {
 } from "./middleware/bodyLimit";
 import { limitByIp, limitByUser } from "./middleware/rateLimit";
 import { type AuthedEnv, requireSession } from "./middleware/requireSession";
-import { rejectWhileSyncPaused } from "./middleware/syncPaused";
+import { limitSyncToAllowedUsers, rejectWhileSyncPaused } from "./middleware/syncPaused";
 import { makeAppleAuthHandler } from "./routes/authApple";
 import { makeGoogleAuthHandler } from "./routes/authGoogle";
 import { makeDeleteMeHandler } from "./routes/deleteMe";
@@ -32,6 +32,7 @@ import {
 	handlePullWorkouts,
 	makeUploadWorkoutsHandler,
 } from "./routes/syncWorkouts";
+import { handlePullRoutines, makeUploadRoutinesHandler } from "./routes/syncRoutines";
 import { handleGetMe } from "./routes/me";
 import type { ApiEnv } from "./types";
 
@@ -125,10 +126,22 @@ app.post(
 	limitBody(SYNC_UPLOAD_BODY_LIMIT_BYTES),
 	apiIpLimit(),
 	requireSession(),
+	limitSyncToAllowedUsers(),
 	limitByUser("SYNC_USER_RATE_LIMITER", "sync"),
 	makeUploadWorkoutsHandler(),
 );
-app.get("/v1/sync/workouts", apiIpLimit(), requireSession(), handlePullWorkouts);
+app.get("/v1/sync/workouts", apiIpLimit(), requireSession(), limitSyncToAllowedUsers(), handlePullWorkouts);
+// Routines and their steps, one revision per routine (0008).
+app.post(
+	"/v1/sync/routines",
+	limitBody(SYNC_UPLOAD_BODY_LIMIT_BYTES),
+	apiIpLimit(),
+	requireSession(),
+	limitSyncToAllowedUsers(),
+	limitByUser("SYNC_USER_RATE_LIMITER", "sync"),
+	makeUploadRoutinesHandler(),
+);
+app.get("/v1/sync/routines", apiIpLimit(), requireSession(), limitSyncToAllowedUsers(), handlePullRoutines);
 
 // Shares the account limiter with logout-all: one budget for every
 // account-wide mutation, so alternating between them buys nothing.

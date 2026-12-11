@@ -12,7 +12,9 @@ struct RoutinePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var settings: SettingsStore
-    @Query(sort: [SortDescriptor(\Routine.updatedAt, order: .reverse)]) private var routines: [Routine]
+    @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
+    @Query(sort: [SortDescriptor(\Routine.updatedAt, order: .reverse)]) private var allRoutines: [Routine]
+    private var routines: [Routine] { dataScope.scope.visible(allRoutines) }
     @Query private var allSteps: [Step]
 
     /// Selection is delivered before dismissal so existing callers can retain

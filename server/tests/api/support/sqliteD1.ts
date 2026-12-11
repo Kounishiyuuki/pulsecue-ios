@@ -33,6 +33,7 @@ const MIGRATION_FILES = [
 	"0005_workout_sync.sql",
 	"0006_sync_storage_quota.sql",
 	"0007_workout_record_fields.sql",
+	"0008_routine_sync.sql",
 ];
 
 // `.href`, not the URL object: this package pulls in both the Workers and

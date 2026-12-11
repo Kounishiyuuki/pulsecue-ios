@@ -1208,6 +1208,7 @@ struct SavedTrainingPlanDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var runnerViewModel: RunnerViewModel
     @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
     @Query private var routines: [Routine]
     @Query private var steps: [Step]
     @State private var restStore = RoutineRestPreferenceStore()
@@ -1228,7 +1229,7 @@ struct SavedTrainingPlanDetailView: View {
         self._routines = Query(filter: #Predicate<Routine> { $0.savedTrainingPlanId == planId })
     }
 
-    private var days: [Routine] { SavedTrainingPlanStore.routines(of: plan, in: routines) }
+    private var days: [Routine] { SavedTrainingPlanStore.routines(of: plan, in: dataScope.scope.visible(routines)) }
 
     var body: some View {
         List {
