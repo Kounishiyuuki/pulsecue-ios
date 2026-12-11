@@ -44,12 +44,48 @@ struct PulseCueAPIConfiguration: Equatable {
 
     /// Reads `PulseCueAPIBaseURL` from the main bundle's Info.plist.
     static func fromMainBundle(
-        bundle: Bundle = .main
+        bundle: Bundle = .main,
+        defaults: UserDefaults = .standard
     ) -> PulseCueAPIConfiguration {
-        PulseCueAPIConfiguration(
+        #if DEBUG
+        if let override = debugLoopbackOverride(defaults) {
+            return PulseCueAPIConfiguration(baseURL: override)
+        }
+        #endif
+        return PulseCueAPIConfiguration(
             rawValue: bundle.object(forInfoDictionaryKey: "PulseCueAPIBaseURL") as? String
         )
     }
+
+    #if DEBUG
+    /// Launch argument naming a local Worker, e.g.
+    /// `-PulseCueAPIBaseURLOverride http://127.0.0.1:8799/`.
+    static let debugOverrideKey = "PulseCueAPIBaseURLOverride"
+
+    /// DEBUG builds only, so a local Worker can be tested without touching
+    /// Info.plist. Read from the launch-argument domain alone: nothing written
+    /// to UserDefaults can redirect the app, and the next plain launch is back
+    /// on Info.plist. Loopback only (plain HTTP allowed there, since a local
+    /// Worker has no certificate); any other value is ignored, never used.
+    static func debugLoopbackOverride(_ defaults: UserDefaults) -> URL? {
+        guard let raw = defaults.volatileDomain(forName: UserDefaults.argumentDomain)[debugOverrideKey] as? String
+        else { return nil }
+        return debugLoopbackURL(raw)
+    }
+
+    static func debugLoopbackURL(_ raw: String) -> URL? {
+        guard let components = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = components.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let host = components.host, ["127.0.0.1", "localhost"].contains(host),
+              components.user == nil, components.password == nil
+        else { return nil }
+        var normalized = components
+        if !normalized.path.hasSuffix("/") { normalized.path += "/" }
+        normalized.query = nil
+        normalized.fragment = nil
+        return normalized.url
+    }
+    #endif
 
     /// True only when a usable API endpoint is configured.
     var isConfigured: Bool { baseURL != nil }
