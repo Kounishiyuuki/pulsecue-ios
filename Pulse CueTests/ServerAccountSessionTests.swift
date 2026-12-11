@@ -206,6 +206,13 @@ final class PulseCueAPIConfigurationTests: XCTestCase {
         XCTAssertNil(PulseCueAPIConfiguration.debugLoopbackOverride(defaults))
     }
 
+    @MainActor
+    func testANormalLaunchKeepsTheProductionTokenSlot() {
+        // No override argument in this process: the slot must be the one
+        // existing installs already store their token in.
+        XCTAssertEqual(AppRuntime.sessionTokenAccount, "server-session-token")
+    }
+
     func testBuildsPathsAgainstAConfiguredHost() {
         let configuration = PulseCueAPIConfiguration(rawValue: "https://api.example.com")
         XCTAssertTrue(configuration.isConfigured)

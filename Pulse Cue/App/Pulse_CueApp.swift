@@ -126,6 +126,18 @@ final class AppRuntime {
     private var isWired = false
     private var restoring: Task<Void, Never>?
 
+    /// The Keychain slot for the session token. A DEBUG launch pointed at a
+    /// local Worker uses its own slot, so the production token is never sent
+    /// to it and a local token can never be sent to production afterwards.
+    static var sessionTokenAccount: String {
+        #if DEBUG
+        if PulseCueAPIConfiguration.debugLoopbackOverride(.standard) != nil {
+            return "server-session-token.debug-loopback"
+        }
+        #endif
+        return "server-session-token"
+    }
+
     private convenience init() {
         // Built first: the account store needs it to record a confirmed
         // deletion before it can delete the session.
@@ -141,7 +153,7 @@ final class AppRuntime {
             // route does NOT write onboarding — it uses a separate root.
             settings.completeOnboarding()
         }
-        let tokenStore = KeychainServerSessionTokenStore()
+        let tokenStore = KeychainServerSessionTokenStore(account: Self.sessionTokenAccount)
         let account = ServerAccountStore(
             api: PulseCueAccountAPIClient(configuration: .fromMainBundle()),
             tokenStore: tokenStore,
