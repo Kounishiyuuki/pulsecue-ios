@@ -23,6 +23,7 @@ import {
 } from "./middleware/bodyLimit";
 import { limitByIp, limitByUser } from "./middleware/rateLimit";
 import { type AuthedEnv, requireSession } from "./middleware/requireSession";
+import { rejectWhileSyncPaused } from "./middleware/syncPaused";
 import { makeAppleAuthHandler } from "./routes/authApple";
 import { makeGoogleAuthHandler } from "./routes/authGoogle";
 import { makeDeleteMeHandler } from "./routes/deleteMe";
@@ -115,6 +116,9 @@ app.post(
 	limitByUser("ACCOUNT_USER_RATE_LIMITER", "account"),
 	handleLogoutAll,
 );
+// Registered before the sync routes so it runs ahead of their body limit,
+// auth and rate limiter: a paused request reads and writes nothing.
+app.use("/v1/sync/*", rejectWhileSyncPaused());
 // The first sync slice. Not full multi-device sync — see the README.
 app.post(
 	"/v1/sync/workouts",

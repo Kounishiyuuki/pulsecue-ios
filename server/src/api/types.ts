@@ -80,6 +80,13 @@ export interface ApiEnv {
 	SYNC_USER_RATE_LIMITER?: RateLimit;
 	/** `logout-all` and `DELETE /v1/me` together, keyed by the user UUID. */
 	ACCOUNT_USER_RATE_LIMITER?: RateLimit;
+
+	/**
+	 * Operator stop switch: exactly `"true"` makes every `/v1/sync/*` route
+	 * answer `503 sync_paused` (see `middleware/syncPaused.ts`). Unset or any
+	 * other value leaves sync running.
+	 */
+	SYNC_PAUSED?: string;
 }
 
 /**
