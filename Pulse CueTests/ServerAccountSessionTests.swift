@@ -180,6 +180,39 @@ final class PulseCueAPIConfigurationTests: XCTestCase {
         }
     }
 
+    func testDebugOverrideAcceptsLoopbackOnly() {
+        XCTAssertEqual(PulseCueAPIConfiguration.debugLoopbackURL("http://127.0.0.1:8799")?.absoluteString,
+                       "http://127.0.0.1:8799/")
+        XCTAssertEqual(PulseCueAPIConfiguration.debugLoopbackURL("http://localhost:8787/")?.absoluteString,
+                       "http://localhost:8787/")
+        for raw in [
+            "https://pulsecue-api.example.workers.dev",
+            "http://192.168.0.10:8787",
+            "http://127.0.0.1.example.com",
+            "http://user:pass@127.0.0.1:8787",
+            "ftp://127.0.0.1",
+            "",
+        ] {
+            XCTAssertNil(PulseCueAPIConfiguration.debugLoopbackURL(raw), "should reject \(raw)")
+        }
+    }
+
+    func testDebugOverrideIsIgnoredUnlessGivenAsALaunchArgument() {
+        // A value persisted in UserDefaults must never redirect the app.
+        let suite = "PulseCueAPIConfigurationTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("http://127.0.0.1:8799/", forKey: PulseCueAPIConfiguration.debugOverrideKey)
+        XCTAssertNil(PulseCueAPIConfiguration.debugLoopbackOverride(defaults))
+    }
+
+    @MainActor
+    func testANormalLaunchKeepsTheProductionTokenSlot() {
+        // No override argument in this process: the slot must be the one
+        // existing installs already store their token in.
+        XCTAssertEqual(AppRuntime.sessionTokenAccount, "server-session-token")
+    }
+
     func testBuildsPathsAgainstAConfiguredHost() {
         let configuration = PulseCueAPIConfiguration(rawValue: "https://api.example.com")
         XCTAssertTrue(configuration.isConfigured)
