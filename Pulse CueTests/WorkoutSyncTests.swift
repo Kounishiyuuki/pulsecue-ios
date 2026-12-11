@@ -608,8 +608,11 @@ struct WorkoutSyncTests {
         #expect(await c.syncNow() == .scopeChanged)
         // Nothing of the workout acknowledged. (The routine phase before it
         // may have saved its own, empty, cursor.)
-        if case let .loaded(journal) = journals.load(for: Self.account) {
+        switch journals.load(for: Self.account) {
+        case .missing: break
+        case let .loaded(journal):
             #expect(journal.sessions.isEmpty && journal.stepResults.isEmpty && journal.cursor == 0)
+        default: Issue.record("journal unreadable")
         }
     }
 

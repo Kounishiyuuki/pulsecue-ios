@@ -4,6 +4,33 @@
 
 対象: migration 0007（workout の列追加）・0008（`routines` table）、#309（`SYNC_REQUIRE_REVISION`）、#311（routine 同期の Worker）、V20 の iOS client。
 
+## 現在わかっていること（2026-12-11 時点、読み取りのみ）
+
+- 本番環境の状態は**まだ確認できていない**。この端末の Wrangler（4.149.0）の認証が期限切れで、対話できない環境では更新できなかったため（`wrangler whoami` が "Not logged in"）。
+- 対話できる端末で `npx wrangler login` を実行した後、次の読み取り専用 command で確認する（いずれも `server/` で実行し、`--config wrangler.api.jsonc` を付ける）。
+  - `npx wrangler whoami`
+  - `npx wrangler deployments list`
+  - `npx wrangler versions list`
+  - `npx wrangler d1 migrations list pulsecue-api --remote`
+- **#309 と #311 は textual に衝突する**（`server/src/api/routes/syncWorkouts.ts` の `reject` の宣言）。解決の仕方は、#309 の `revisionRequiredResponse` を残し、#311 の `export function reject` にすること。この解決を入れた tree で server 776/776 を確認済み。後に merge する方の PR で、同じ解決をする。
+
+## 同期 gate の方針
+
+- **現状**: gate は runtime 設定。`UserDefaults` の `workoutSync.enabled`（既定 false）で、build 設定や server の値ではない。切り替える UI はない。
+- **開発者・限定 account での検証**: 既存の仕組みを使う。起動引数で設定すると、UserDefaults の argument domain に入り、その起動のあいだだけ有効になる（保存されない）。
+  - 例: `xcrun devicectl device process launch --device <DEVICE> com.kounishiyuuki.pulsecue -workoutSync.enabled YES`
+  - 引数を付けずに起動すれば off に戻る。
+  - 一般の利用者は、この引数を付けて起動できない。
+- **一般提供**: 判定を「build に埋めた既定値 on」に変える小さな変更を、独立した PR にする。on の後は、ログインすると自動で同期する。設定画面には、同期の状態と手動同期だけを出す。
+- **障害時の停止**:
+  - まず使えるのは Worker の rollback。
+    - `revisionVersion` を返さない版に戻すと、client は `serverNotSupported` で送信を止める。
+    - routine endpoint がない版に戻すと、client は workout だけを同期する。
+  - 一般提供の前に、server 側の停止スイッチを独立した Draft PR で用意する。
+    - Worker の変数（例: `SYNC_PAUSED="true"`）が設定されていると、`/v1/sync/*` が `503 sync_paused` を返す。
+    - client は 503 を通信失敗として扱う。pending を残し、backoff で再試行し、「すべて同期済み」とは出さない。
+- **gate を off にしても、ローカルの記録・journal・outbox は消さない**（gate は通信を止めるだけ）。
+
 ## 0. 所有者が先に確認すること（Cloudflare dashboard）
 
 1. **Workers Builds（Git 連携の自動 deploy）が `pulsecue-api` に設定されているか**。
@@ -98,6 +125,9 @@
   - `/v1/sync/routines` がない版に戻すと、client は workout だけを同期する。
   - どちらの場合も、記録は失われない。
 - **DB**: 0007 の列と 0008 の table は **DROP しない**。旧 Worker はこれらを無視する。
+  - 0007 以前の Worker の upsert は、旧来の列だけを `DO UPDATE SET` する。そのため、rollback しても新しい metadata（RIR、set type、drop の親、superset など）は消えない。
+  - ただし、rollback 中に旧 Worker が旧来の列を更新すると、metadata はその更新に合わない古い値のまま残る。rollback 中は gate を off にして、新しい client からの書き込みを止めること。
+  - **revision 必須化を外した場合のリスク**: `SYNC_REQUIRE_REVISION` を外すと、`baseChangeSeq` のない古い client の upload が、無条件に上書きとして受け付けられる。別の端末で書いた新しい記録が失われうる。外すのは、古い client がいないと確認できたときだけにする。
   - データが壊れた場合だけ、所有者の判断で Time Travel（`d1 time-travel restore`）を使う。restore はその時点より後の書き込みをすべて失う。
 - **`SYNC_REQUIRE_REVISION`**: 変数を削除する。
 - **iOS**: gate を off にする。V20 の store は V19 に戻せないので、iOS 側の rollback は build を戻すのではなく、gate を off にすることで行う。
