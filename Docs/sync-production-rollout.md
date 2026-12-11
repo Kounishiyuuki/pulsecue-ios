@@ -6,14 +6,15 @@
 
 ## 現在わかっていること（2026-12-11 時点、読み取りのみ）
 
-- 本番環境の状態は**まだ確認できていない**。この端末の Wrangler（4.149.0）の認証が期限切れで、対話できない環境では更新できなかったため（`wrangler whoami` が "Not logged in"。2026-12-11 の再確認でも同じ）。
-- **自動 deploy がないと確認できるまで、server の変更（#309・#311・#312）は merge しない**。
-- 対話できる端末で `npx wrangler login` を実行した後、次の読み取り専用 command で確認する（いずれも `server/` で実行し、`--config wrangler.api.jsonc` を付ける）。
-  - `npx wrangler whoami`
-  - `npx wrangler deployments list`
-  - `npx wrangler versions list`
-  - `npx wrangler d1 migrations list pulsecue-api --remote`
-- **#309 と #311 は textual に衝突する**（`server/src/api/routes/syncWorkouts.ts` の `reject` の宣言）。解決の仕方は、#309 の `revisionRequiredResponse` を残し、#311 の `export function reject` にすること。この解決を入れた tree で server 776/776 を確認済み。後に merge する方の PR で、同じ解決をする。
+- 認証: Wrangler 4.149.0 で OAuth ログイン済み（`wrangler whoami`）。
+- **自動 deploy**: なし。dashboard の Settings → Build で Git repository が未接続、Production branch も未設定（所有者が確認）。repo の workflow も typecheck と test だけ。そのため main への merge は本番に反映されない。
+- **本番 Worker**: 最新の deployment は version `ac3d6fa8-53a6-4d9d-8132-a20d89ce97ff`（2026-10-27、Source: Secret Change）。これが rollback 先になる。
+  - Variables は `GOOGLE_AUDIENCE` だけ。`SYNC_REQUIRE_REVISION`・`SYNC_PAUSED`・`SYNC_ALLOWED_USER_IDS` は未設定。
+- **本番 D1**: `d1 migrations list --remote` で、未適用は `0007_workout_record_fields.sql` と `0008_routine_sync.sql` の 2 件。0006 までは適用済み。
+- **整合性**: 本番 Worker は 2026-10-27 の build で、0007・0008 を使う code（#308・#311）より前のもの。未適用の列や table を参照しないので、**現在の Worker と D1 は整合している**。
+- **main の状態**: #309 と #311 は merge 済み。今の main を deploy すると 0007・0008 の列と table を使うので、**deploy の前に手順 2・3 が必須**。
+- 確認に使った command（いずれも読み取り専用。`server/` で `--config wrangler.api.jsonc` を付ける）: `whoami`・`deployments list`・`versions view <id>`・`d1 migrations list pulsecue-api --remote`。
+- #309 と #311 の衝突（`syncWorkouts.ts` の `reject`）は、#309 の `revisionRequiredResponse` を残し、#311 の `export function reject` を採る形で解決して merge 済み。
 
 ## 同期 gate の方針
 
@@ -23,7 +24,9 @@
   - 引数を付けずに起動すれば off に戻る。
   - 一般の利用者は、この引数を付けて起動できない。
   - 確認済み（Foundation 単体の probe）: 引数なしは false、引数ありは true（argument domain に `YES`）、もう一度引数なしで起動すると false。どの場合も persistent domain には書かれない。
-  - **app 全体での確認はまだ**: app の build は Info.plist の `PulseCueAPIBaseURL` で本番 Worker を向いていて、`PulseCueAPIConfiguration` は HTTPS しか受け付けない。そのため、Simulator から local Worker に繋いで gate を on にする試験はできない（本番に繋いで on にはしない）。やるなら、DEBUG だけで base URL を上書きする小さな変更を別の PR にする。
+  - local Worker で試すときは、DEBUG build に `-PulseCueAPIBaseURLOverride http://127.0.0.1:8799/` を付ける（#313）。loopback しか受け付けず、保存もされない。
+  - Simulator での確認済み（#313）: ログインしていない状態では、gate が on でも off でも `/v1/sync` への要求は 0 件。終了後、gate の key は保存されていない。
+  - 未確認: ログインした状態で gate を on にしたときの app 全体の同期。local Worker には Sign in with Apple でログインできないため。
   - **起動引数は端末単位の有効化で、account 単位ではない**。その端末でログインした account なら、どれでも同期する。限定検証で account を絞る方法は 6 を参照。
 - **一般提供**: 判定を「build に埋めた既定値 on」に変える小さな変更を、独立した PR にする。on の後は、ログインすると自動で同期する。設定画面には、同期の状態と手動同期だけを出す。
 - **障害時の停止**:
@@ -106,9 +109,12 @@
 2. 内部の端末だけ gate を on にする。
    - 現在 gate は UserDefaults の `workoutSync.enabled` で、本番に切り替え UI はない。
    - 起動引数（`-workoutSync.enabled YES`）は Xcode や `devicectl` から起動した開発端末でしか使えず、TestFlight の端末では使えない。
-   - **起動引数で絞れるのは端末で、account は絞れない**。account で絞るには、次のどちらかを別途承認のうえ小さく実装する。
-     - server 側で、許可した user id 以外の `/v1/sync/*` に `503 sync_paused` を返す（#312 の middleware に allowlist の変数を足す）。client はこれまでどおり通信失敗として扱う。
-     - 検証期間は、許可した内部 account だけが、gate を on にした開発端末でログインする運用にする（仕組みによる制限ではない）。
+   - **起動引数で絞れるのは端末で、account は絞れない**。account は server 側の `SYNC_ALLOWED_USER_IDS`（#312）で絞る。
+     - 値は、許可する内部 user id（`users.id`）のカンマ区切り。
+     - 一覧にない user の `/v1/sync/*` は `503 sync_paused` になる。client は通信失敗として扱い、pending を残す。
+     - 未設定や空なら全員を許可する。`","` のように id が 1 つもない値は、誰も許可しない（安全側に倒す）。
+     - 判定は `requireSession` の後、user rate limiter の前。拒否された要求は token を使わず、同期データも書かない。
+     - **一般提供の前に、この変数を削除する**。
 3. 2 台以上の端末で、次を確認する。
    - Workout と Routine の往復
    - 競合

@@ -629,6 +629,20 @@ struct WorkoutSyncTests {
         #expect(WorkoutSyncStatusView.summary(c.status).contains("未同期 2件"))
     }
 
+    /// The server's `SYNC_PAUSED` switch answers 503. It must read as "offline"
+    /// (keep everything, back off), never as a rejection or a sign-out.
+    @Test func aPausedServerReadsAsUnavailableForPullAndUpload() async throws {
+        let body = Data(#"{"error":{"code":"sync_paused","message":"Sync is temporarily paused."}}"#.utf8)
+        let client = WorkoutSyncAPIClient(unvalidatedBaseURL: URL(string: "https://api.test/")!,
+                                          transport: StubTransport(status: 503, body: body))
+        await #expect(throws: WorkoutSyncAPIError.unavailable) {
+            _ = try await client.pull(since: 0, sessionToken: "t")
+        }
+        await #expect(throws: WorkoutSyncAPIError.unavailable) {
+            _ = try await client.upload(WorkoutSyncUploadRequest(sessions: [], stepResults: []), sessionToken: "t")
+        }
+    }
+
     @Test func aPageIsAppliedBeforeTheCursorMoves() async throws {
         let container = try Self.makeContainer()
         let sid = UUID()
