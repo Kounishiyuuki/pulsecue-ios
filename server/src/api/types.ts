@@ -88,6 +88,21 @@ export interface ApiEnv {
 	 * once no such client remains (see the README, "Conditional writes").
 	 */
 	SYNC_REQUIRE_REVISION?: string;
+
+	/**
+	 * Operator stop switch: exactly `"true"` makes every `/v1/sync/*` route
+	 * answer `503 sync_paused` (see `middleware/syncPaused.ts`). Unset or any
+	 * other value leaves sync running.
+	 */
+	SYNC_PAUSED?: string;
+
+	/**
+	 * Optional comma-separated user ids. When set, only these users can use
+	 * `/v1/sync/*`; everyone else gets the same `503 sync_paused` as a full
+	 * pause. Unset or empty means every signed-in user may sync. For a
+	 * limited production trial; see `middleware/syncPaused.ts`.
+	 */
+	SYNC_ALLOWED_USER_IDS?: string;
 }
 
 /**

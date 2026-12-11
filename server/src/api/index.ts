@@ -23,6 +23,7 @@ import {
 } from "./middleware/bodyLimit";
 import { limitByIp, limitByUser } from "./middleware/rateLimit";
 import { type AuthedEnv, requireSession } from "./middleware/requireSession";
+import { limitSyncToAllowedUsers, rejectWhileSyncPaused } from "./middleware/syncPaused";
 import { makeAppleAuthHandler } from "./routes/authApple";
 import { makeGoogleAuthHandler } from "./routes/authGoogle";
 import { makeDeleteMeHandler } from "./routes/deleteMe";
@@ -116,26 +117,31 @@ app.post(
 	limitByUser("ACCOUNT_USER_RATE_LIMITER", "account"),
 	handleLogoutAll,
 );
+// Registered before the sync routes so it runs ahead of their body limit,
+// auth and rate limiter: a paused request reads and writes nothing.
+app.use("/v1/sync/*", rejectWhileSyncPaused());
 // The first sync slice. Not full multi-device sync — see the README.
 app.post(
 	"/v1/sync/workouts",
 	limitBody(SYNC_UPLOAD_BODY_LIMIT_BYTES),
 	apiIpLimit(),
 	requireSession(),
+	limitSyncToAllowedUsers(),
 	limitByUser("SYNC_USER_RATE_LIMITER", "sync"),
 	makeUploadWorkoutsHandler(),
 );
-app.get("/v1/sync/workouts", apiIpLimit(), requireSession(), handlePullWorkouts);
+app.get("/v1/sync/workouts", apiIpLimit(), requireSession(), limitSyncToAllowedUsers(), handlePullWorkouts);
 // Routines and their steps, one revision per routine (0008).
 app.post(
 	"/v1/sync/routines",
 	limitBody(SYNC_UPLOAD_BODY_LIMIT_BYTES),
 	apiIpLimit(),
 	requireSession(),
+	limitSyncToAllowedUsers(),
 	limitByUser("SYNC_USER_RATE_LIMITER", "sync"),
 	makeUploadRoutinesHandler(),
 );
-app.get("/v1/sync/routines", apiIpLimit(), requireSession(), handlePullRoutines);
+app.get("/v1/sync/routines", apiIpLimit(), requireSession(), limitSyncToAllowedUsers(), handlePullRoutines);
 
 // Shares the account limiter with logout-all: one budget for every
 // account-wide mutation, so alternating between them buys nothing.
