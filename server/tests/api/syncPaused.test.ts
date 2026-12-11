@@ -166,17 +166,59 @@ describe("SYNC_ALLOWED_USER_IDS", () => {
 	});
 
 	it.each(SYNC_ROUTES)("lets a listed user through on $method $path", async (route) => {
-		const res = await sendAllowing(` other-id , ${await userId()} `, route);
+		const res = await sendAllowing(
+			` 00000000-0000-4000-8000-000000000999 , ${(await userId()).toUpperCase()} `,
+			route,
+		);
 		expect(res.status).toBe(200);
 	});
 
-	it.each([undefined, "", "  "])("allows everyone when the list is %j", async (allowed) => {
-		const res = await sendAllowing(allowed, SYNC_ROUTES[1]);
+	it("allows everyone only when the variable is unset", async () => {
+		const res = await sendAllowing(undefined, SYNC_ROUTES[1]);
 		expect(res.status).toBe(200);
 	});
 
-	it("refuses everyone when the list is set but names no one", async () => {
-		const res = await sendAllowing(" , ", SYNC_ROUTES[1]);
+	it.each(["", "  ", ",", " , ", "not-a-uuid"])(
+		"refuses everyone, the listed user included, when the value is %j",
+		async (allowed) => {
+			for (const route of SYNC_ROUTES) {
+				const res = await sendAllowing(allowed, route);
+				expect(res.status).toBe(503);
+			}
+		},
+	);
+
+	it("refuses everyone when one entry is malformed, even if the user is listed", async () => {
+		const res = await sendAllowing(`${await userId()},,`, SYNC_ROUTES[1]);
+		expect(res.status).toBe(503);
+		const bad = await sendAllowing(`${await userId()}, x`, SYNC_ROUTES[0]);
+		expect(bad.status).toBe(503);
+	});
+
+	it("matches the authenticated user, not an id the client sends", async () => {
+		const other = "00000000-0000-4000-8000-000000000999";
+		const res = await worker.fetch(
+			new Request("https://api.test/v1/sync/workouts?since=0&userId=" + other, {
+				headers: {
+					authorization: `Bearer ${token}`,
+					"x-user-id": other,
+					"cf-connecting-ip": "203.0.113.1",
+				},
+			}),
+			{ ...env(), SYNC_ALLOWED_USER_IDS: other },
+			{} as ExecutionContext,
+		);
+		expect(res.status).toBe(503);
+	});
+
+	it("SYNC_PAUSED stops a listed user too", async () => {
+		const res = await worker.fetch(
+			new Request("https://api.test/v1/sync/workouts?since=0", {
+				headers: { authorization: `Bearer ${token}`, "cf-connecting-ip": "203.0.113.1" },
+			}),
+			{ ...env("true"), SYNC_ALLOWED_USER_IDS: await userId() },
+			{} as ExecutionContext,
+		);
 		expect(res.status).toBe(503);
 	});
 

@@ -112,7 +112,9 @@
    - **起動引数で絞れるのは端末で、account は絞れない**。account は server 側の `SYNC_ALLOWED_USER_IDS`（#312）で絞る。
      - 値は、許可する内部 user id（`users.id`）のカンマ区切り。
      - 一覧にない user の `/v1/sync/*` は `503 sync_paused` になる。client は通信失敗として扱い、pending を残す。
-     - 未設定や空なら全員を許可する。`","` のように id が 1 つもない値は、誰も許可しない（安全側に倒す）。
+     - **全員を許可するのは、変数が未設定のときだけ**。設定されている場合は、user UUID のカンマ区切りでなければならない。空文字・空白だけ・区切り文字だけ・空の要素・UUID でない要素が 1 つでもあると、一覧の user も含めて全員を拒否する（打ち間違いで全員に開かないため）。
+     - 比較に使うのは `requireSession` で認証した user id だけ。client が送る値は使わない。
+     - `SYNC_PAUSED = "true"` は allowlist より優先し、一覧の user も止める。
      - 判定は `requireSession` の後、user rate limiter の前。拒否された要求は token を使わず、同期データも書かない。
      - **一般提供の前に、この変数を削除する**。
 3. 2 台以上の端末で、次を確認する。
