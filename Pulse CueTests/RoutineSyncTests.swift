@@ -374,4 +374,215 @@ struct RoutineSyncTests {
         #expect(c.status.isFullySynced)
         #expect(WorkoutSyncStatusView.summary(c.status).contains("所有者が未確定のルーティン 1件は同期しません"))
     }
+
+    // MARK: - Account lifecycle
+
+    @Test func aRoutineIsOnlyVisibleAndStartableInItsOwnersScope() throws {
+        let context = ModelContext(try WorkoutSyncTests.makeContainer())
+        let other = UUID()
+        let mine = Self.routine(context)
+        let theirs = Self.routine(context, owner: other)
+        let guest = Self.routine(context, owner: nil, ownership: .guest)
+        let unclear = Self.routine(context, owner: nil, ownership: .undetermined)
+        let all = [mine, theirs, guest, unclear]
+        #expect(WorkoutDataScope.account(Self.account).visible(all).map(\.id) == [mine.id, unclear.id])
+        #expect(WorkoutDataScope.account(other).visible(all).map(\.id) == [theirs.id, unclear.id])
+        #expect(WorkoutDataScope.guest.visible(all).map(\.id) == [guest.id, unclear.id])
+        #expect(WorkoutDataScope.undetermined.visible(all).map(\.id) == [unclear.id])
+
+        // The Runner refuses another account's routine even when handed it by id.
+        try context.save()
+        let runner = RunnerViewModel(settings: SettingsStore(defaults: UserDefaults(suiteName: "test.scope.\(UUID().uuidString)")!))
+        runner.configure(modelContext: context, scope: .account(other))
+        runner.start(routine: mine)
+        #expect(runner.sessionId == nil)
+        #expect(try context.fetchCount(FetchDescriptor<Session>()) == 0)
+        runner.start(routine: theirs)
+        #expect(runner.sessionId != nil)
+    }
+
+    @Test func accountDeletionRemovesOnlyThatAccountsRoutinesAndQueuesNothing() throws {
+        let container = try WorkoutSyncTests.makeContainer()
+        let c = ModelContext(container)
+        let other = UUID()
+        let mine = Self.routine(c)
+        let hidden = Self.routine(c, origin: .freeWorkout, steps: 1)
+        let theirs = Self.routine(c, owner: other)
+        let guest = Self.routine(c, owner: nil, ownership: .guest)
+        let unclear = Self.routine(c, owner: nil, ownership: .undetermined)
+        // History of the other account that used the deleted account's routine id stays.
+        c.insert(Session(routineId: mine.id, dayDate: Date(), status: .completed, ownerAccountID: other))
+        try RoutineStamping.withoutStamping { try c.save() }
+        let mineID = mine.id, hiddenID = hidden.id
+        let defaults = UserDefaults(suiteName: "test.cleanup.\(UUID().uuidString)")!
+        // Stamping on, as in the app: the cleanup's delete must not reach the outbox.
+        let token = NotificationCenter.default.addObserver(forName: ModelContext.willSave, object: nil, queue: nil) { note in
+            guard let saving = note.object as? ModelContext else { return }
+            MainActor.assumeIsolated { RoutineStamping.stamp(saving, scope: .account(Self.account), now: Date()) }
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        try AccountLocalDataCleanup(container: container, defaults: defaults, processID: UUID()).run(for: Self.account)
+
+        let fresh = ModelContext(container)
+        let left = Set(try fresh.fetch(FetchDescriptor<Routine>()).map(\.id))
+        #expect(left == [theirs.id, guest.id, unclear.id])
+        #expect(!left.contains(mineID) && !left.contains(hiddenID))
+        #expect(try fresh.fetch(FetchDescriptor<Step>()).allSatisfy { $0.ownerAccountID != Self.account })
+        #expect(try fresh.fetchCount(FetchDescriptor<Step>()) == 6)
+        #expect(try fresh.fetchCount(FetchDescriptor<SyncOutboxItem>()) == 0)
+        #expect(try fresh.fetchCount(FetchDescriptor<Session>()) == 1)
+        // A later launch finds it clean and drops the marker.
+        let later = AccountLocalDataCleanup(container: container, defaults: defaults, processID: UUID())
+        later.resumePending()
+        #expect(later.isPending(Self.account) == false)
+    }
+
+    @Test func aDeletedAccountsRoutineDeletionIsNeverQueued() throws {
+        let context = ModelContext(try WorkoutSyncTests.makeContainer())
+        let routine = Self.routine(context, steps: 0)
+        context.insert(PendingAccountLocalCleanup(accountID: Self.account))
+        try AccountScopedSyncStore().recordRoutineDeletion(routine, in: context)
+        #expect(try context.fetchCount(FetchDescriptor<SyncOutboxItem>()) == 0)
+    }
+
+    @Test func guestRoutinesAloneAskForAdoptionAndADeclineLeavesThemTheGuests() throws {
+        let context = ModelContext(try WorkoutSyncTests.makeContainer())
+        let unclear = Self.routine(context, owner: nil, ownership: .undetermined)
+        try context.save()
+        let none = GuestAdoptionConsent.Answers(workoutRaw: "", healthRaw: "")
+        // Undetermined routines are never offered.
+        #expect(GuestAdoptionConsent.question(for: Self.account, answers: none, in: context) == nil)
+
+        let guest = Self.routine(context, owner: nil, ownership: .guest)
+        try context.save()
+        let question = try #require(GuestAdoptionConsent.question(for: Self.account, answers: none, in: context))
+        #expect(question.workout)
+        // Declined: answered, nothing moved, nothing queued or sent.
+        let declined = none.marking(question)
+        #expect(GuestAdoptionConsent.question(for: Self.account, answers: declined, in: context) == nil)
+        #expect(guest.ownership == .guest && guest.ownerAccountID == nil)
+        #expect(try Self.engine().routinePushPlan(journal: WorkoutSyncJournal(accountID: Self.account), in: context).routines.isEmpty)
+        #expect(unclear.ownership == .undetermined)
+    }
+
+    @Test func aFailedSaveKeepsTheDeleteAndItsOutboxEntryTogether() throws {
+        let container = try WorkoutSyncTests.makeContainer()
+        let c = ModelContext(container)
+        let routine = Self.routine(c, steps: 0)
+        try RoutineStamping.withoutStamping { try c.save() }
+        c.delete(routine)
+        RoutineStamping.stamp(c, scope: .account(Self.account), now: Date())
+        // The save that would carry both fails and is rolled back: neither lands.
+        c.rollback()
+        let fresh = ModelContext(container)
+        #expect(try fresh.fetchCount(FetchDescriptor<Routine>()) == 1)
+        #expect(try fresh.fetchCount(FetchDescriptor<SyncOutboxItem>()) == 0)
+    }
+
+    // MARK: - Rate limits and partial support
+
+    final class LimitedAPI: WorkoutSyncAPI {
+        let base = API()
+        var limitRoutinePulls = 1
+        var retryAfter: Int? = 120
+        var routinePulls = 0
+
+        func upload(_ request: WorkoutSyncUploadRequest, sessionToken: String) async throws -> WorkoutSyncUploadResponse {
+            try await base.upload(request, sessionToken: sessionToken)
+        }
+        func pull(since: Int, sessionToken: String) async throws -> WorkoutSyncPullResponse {
+            try await base.pull(since: since, sessionToken: sessionToken)
+        }
+        func uploadRoutines(_ request: RoutineSyncUploadRequest, sessionToken: String) async throws -> RoutineSyncUploadResponse {
+            try await base.uploadRoutines(request, sessionToken: sessionToken)
+        }
+        func pullRoutines(since: Int, sessionToken: String) async throws -> RoutineSyncPullResponse {
+            routinePulls += 1
+            if limitRoutinePulls > 0 {
+                limitRoutinePulls -= 1
+                throw WorkoutSyncAPIError.rateLimited(retryAfterSeconds: retryAfter)
+            }
+            return try await base.pullRoutines(since: since, sessionToken: sessionToken)
+        }
+    }
+
+    @Test func a429LosesNothingAdvancesNothingAndTheNextPassFinishes() async throws {
+        let container = try WorkoutSyncTests.makeContainer()
+        let routine = Self.routine(container.mainContext)
+        try container.mainContext.save()
+        let api = LimitedAPI()
+        let journals = WorkoutSyncTests.journalStore()
+        let c = WorkoutSyncCoordinator(container: container, api: api, token: { "t" },
+                                       authority: WorkoutScopeAuthority(scope: .account(Self.account)),
+                                       journals: journals, isEnabled: { true }, debounce: .seconds(3600))
+        #expect(await c.syncNow() == .failed(.rateLimited(retryAfterSeconds: 120)))
+        #expect(!c.status.isFullySynced)
+        #expect(c.status.pending.unsynced == 1)
+        #expect(WorkoutSyncStatusView.summary(c.status).contains("自動で再試行"))
+        if case let .loaded(journal) = journals.load(for: Self.account) {
+            #expect(journal.routineCursor == 0 && journal.routines.isEmpty)
+        }
+        #expect(api.base.routineUploads.isEmpty)
+        // One request per pass, no retry loop inside it.
+        #expect(api.routinePulls == 1)
+
+        #expect(await c.syncNow() == .completed)
+        #expect(api.base.routineUploads.flatMap(\.routines).map(\.record.id) == [routine.id.uuidString])
+        #expect(c.status.isFullySynced)
+    }
+
+    @Test func theRetryWaitNeverDropsBelowTheBackoff() {
+        #expect(WorkoutSyncCoordinator.backoffSeconds(failures: 1) == 30)
+        #expect(WorkoutSyncCoordinator.backoffSeconds(failures: 3) == 120)
+        #expect(WorkoutSyncCoordinator.backoffSeconds(failures: 50) == 1800)
+    }
+
+    struct Stub429: AccountHTTPTransport {
+        let header: String?
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            let response = HTTPURLResponse(url: request.url!, statusCode: 429, httpVersion: nil,
+                                           headerFields: header.map { ["Retry-After": $0] } ?? [:])!
+            return (Data(#"{"error":{"code":"rate_limited"}}"#.utf8), response)
+        }
+    }
+
+    @Test func theClientReports429AsRateLimitedWithRetryAfter() async {
+        for (header, expected) in [("90", 90), (nil, nil), ("soon", nil)] as [(String?, Int?)] {
+            let api = WorkoutSyncAPIClient(unvalidatedBaseURL: URL(string: "http://127.0.0.1:1")!, transport: Stub429(header: header))
+            await #expect(throws: WorkoutSyncAPIError.rateLimited(retryAfterSeconds: expected)) {
+                _ = try await api.pullRoutines(since: 0, sessionToken: "t")
+            }
+        }
+    }
+
+    @Test func workoutsSyncedOnAnOldServerAreNotCalledAllSynced() async throws {
+        let container = try WorkoutSyncTests.makeContainer()
+        let api = API()
+        api.routinesSupported = false
+        let c = Self.coordinator(container, api)
+        #expect(await c.syncNow() == .completed)
+        #expect(c.status.routinesUnsupported && !c.status.isFullySynced)
+        let text = WorkoutSyncStatusView.summary(c.status)
+        #expect(text.contains("ルーティンはサーバーが未対応") && !text.contains("すべて同期済み"))
+    }
+
+    @Test func aRemoteChangeWaitingForAWorkoutIsShownAsWaitingNotUnresolved() async throws {
+        let container = try WorkoutSyncTests.makeContainer()
+        let context = container.mainContext
+        let routine = Self.routine(context)
+        var journal = try Self.syncedJournal(context, seq: 2)
+        context.insert(Session(routineId: routine.id, dayDate: Date(), status: .inProgress, ownerAccountID: Self.account))
+        var server = try #require(journal.routines[routine.id.uuidString]?.acked)
+        server.name = "リモート編集"
+        _ = try Self.engine().applyRoutinePull(Self.page(seq: 6, [server]), journal: &journal, in: context)
+        let pending = try Self.engine().pending(journal: journal, in: context)
+        #expect(pending.waitingForWorkout == 1 && pending.unresolved == 0)
+        var status = WorkoutSyncCoordinator.Status()
+        status.phase = .idle
+        status.lastSyncedAt = Date()
+        status.pending = pending
+        let text = WorkoutSyncStatusView.summary(status)
+        #expect(text.contains("トレーニング終了後に反映 1件") && !text.contains("未解決"))
+        #expect(routine.name == "胸の日")
+    }
 }

@@ -7,8 +7,11 @@
 //  account with different sessions; a third token is another account.
 //
 //  Runs only when the local Worker's address and tokens are passed in
-//  (TEST_RUNNER_WORKOUT_SYNC_LOCAL_URL / _TOKEN_A / _TOKEN_B / _TOKEN_OTHER);
-//  otherwise every test here is skipped. It is never pointed anywhere else.
+//  (TEST_RUNNER_WORKOUT_SYNC_LOCAL_URL / _TOKEN_A / _TOKEN_B / _TOKEN_OTHER,
+//  and _ROUTINE_TOKEN_A / _B / _OTHER); otherwise every test here is skipped.
+//  It is never pointed anywhere else. Each scenario has accounts of its own,
+//  so the per-user upload rate limit one uses never throttles the next:
+//  `server/scripts/local-sync-it-accounts.sh` makes them in a fresh local D1.
 //
 
 import Foundation
@@ -22,10 +25,13 @@ private enum LocalWorker {
     static let tokenA = env["WORKOUT_SYNC_TOKEN_A"]
     static let tokenB = env["WORKOUT_SYNC_TOKEN_B"]
     static let tokenOther = env["WORKOUT_SYNC_TOKEN_OTHER"]
+    static let routineTokenA = env["WORKOUT_SYNC_ROUTINE_TOKEN_A"]
+    static let routineTokenB = env["WORKOUT_SYNC_ROUTINE_TOKEN_B"]
+    static let routineTokenOther = env["WORKOUT_SYNC_ROUTINE_TOKEN_OTHER"]
     /// Loopback only, so this suite cannot reach a deployed server.
     static var isAvailable: Bool {
         guard let host = url?.host, ["127.0.0.1", "localhost"].contains(host) else { return false }
-        return tokenA != nil && tokenB != nil && tokenOther != nil
+        return [tokenA, tokenB, tokenOther, routineTokenA, routineTokenB, routineTokenOther].allSatisfy { $0 != nil }
     }
 }
 
@@ -150,8 +156,8 @@ struct WorkoutSyncLocalWorkerTests {
     /// train from where the old one left off, and what must never change.
     @Test func routinesAndWorkoutsRoundTripThenEditConflictAndDelete() async throws {
         let account = UUID()
-        let a = try Self.device(account: account, token: LocalWorker.tokenA!)
-        let b = try Self.device(account: account, token: LocalWorker.tokenB!)
+        let a = try Self.device(account: account, token: LocalWorker.routineTokenA!)
+        let b = try Self.device(account: account, token: LocalWorker.routineTokenB!)
 
         // 1. A creates a routine with a superset.
         let routine = Routine(name: "上半身 \(UUID().uuidString.prefix(4))")
@@ -268,7 +274,7 @@ struct WorkoutSyncLocalWorkerTests {
         #expect(try a.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 5)
 
         // Another account sees none of it.
-        let other = try Self.device(account: UUID(), token: LocalWorker.tokenOther!)
+        let other = try Self.device(account: UUID(), token: LocalWorker.routineTokenOther!)
         #expect(await other.coordinator.syncNow() == .completed)
         #expect(try other.context.fetch(FetchDescriptor<Routine>()).contains { $0.id == rid } == false)
     }

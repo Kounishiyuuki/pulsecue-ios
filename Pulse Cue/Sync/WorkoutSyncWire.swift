@@ -283,6 +283,8 @@ enum WorkoutSyncAPIError: Error, Equatable {
     /// The server refused the request as built. Retrying it unchanged cannot
     /// succeed, so it is reported rather than retried.
     case rejected(status: Int, code: String?)
+    /// 429. Waiting helps; `Retry-After` (seconds) when the server sent one.
+    case rateLimited(retryAfterSeconds: Int?)
     case malformedResponse
 }
 
@@ -363,6 +365,9 @@ struct WorkoutSyncAPIClient: WorkoutSyncAPI {
         switch response.statusCode {
         case 200..<300: return
         case 401, 403: throw WorkoutSyncAPIError.unauthorized
+        case 429:
+            let header = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces)
+            throw WorkoutSyncAPIError.rateLimited(retryAfterSeconds: header.flatMap { Int($0) }.map { max(0, $0) })
         // 404: an endpoint this server does not have (routines on a server
         // from before 0008). Not retried as if the network were down.
         case 400, 404, 409, 413:

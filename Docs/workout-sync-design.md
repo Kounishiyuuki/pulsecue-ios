@@ -127,8 +127,8 @@ iOS client: `feature/workout-sync-client`（Draft PR）
   - V11〜V19 の `Routine` と V19 の `Step` を freeze し、V1〜V19 の fingerprint は変えていない。
 - **既存 Routine の owner**（`RoutineOwnershipBackfill`、起動時に1回・冪等・失敗しても止めない）: ログイン中の account には割り当てない。使った session の owner で決める。
   - 1つの account だけ → その account
-  - guest だけ / 未使用 / 履歴削除済み → guest（移行承認で account に入る）
-  - 複数の owner → `undetermined`（ローカルではそのまま使える。同期・移行の対象にしない。設定に件数を表示）
+  - guest だけ / 未使用 / 履歴削除済み → **account の痕跡が端末に一切ないときだけ** guest（移行承認で account に入る）。account の session・step result・DayLog、同期の cursor・outbox・tombstone、削除 cleanup の marker、最終確認 account・移行回答の UserDefaults のどれかが残っていれば `undetermined`（削除された workout で別 account が使っていた可能性を否定できないため）
+  - 複数の owner（guest と account の両方を含む） → `undetermined`（ローカルではそのまま使える。同期・移行の対象にしない。設定に「同期しません」と件数を表示）
   - hidden（`freeWorkout`）も同じ規則。Step は Routine に合わせる。ID は変えない。
 - **新規・編集・削除**（`RoutineStamping`、`ModelContext.willSave`）: owner のない新規 Routine に作成時の scope を記録する（scope 未確定なら記録しない）。Step は Routine の owner を引き継ぎ、編集された Step に `updatedAt` を付ける。account の Routine を削除すると、同じ save で outbox に delete を積む。
 - **server**（migration 0008）: `routines` を `(user_id, id)` 主キーで持ち、steps は同じ行の JSON にする。
@@ -141,40 +141,38 @@ iOS client: `feature/workout-sync-client`（Draft PR）
   - 同期で書いた内容は stamping を止めて保存する。server の `updatedAt` をそのまま残し、再送の往復を起こさないため。
   - `savedTrainingPlanId` / `planDayIndex` はこの端末だけの情報なので、送らない。適用しても消さない。
 - **履歴の保護**: Routine を編集・削除しても、過去の `StepResult` の AtExecution field は変えない。
+- **表示と実行の範囲**（`WorkoutDataScope.canAccess`）: account の Routine はその account の scope だけ、guest の Routine は guest の scope だけで一覧・編集・実行できる。`undetermined` と未分類は V20 以前と同じく全 scope で使える（同期はしない）。scope 未確定の間は `undetermined` と未分類だけ。Runner の `start(routine:)` も同じ規則で拒否する。
+- **guest の移行**: guest の Routine だけがあり guest の workout がなくても、移行の確認を出す。承認しなければ guest のまま（送らない）。承認すると Routine と Step の owner を同じ transaction で更新する（失敗時は元に戻す）。
+- **account 削除**: server は `routines` を `users` の ON DELETE CASCADE で消す。削除要求の時点で session が失効するので、古い端末・古い outbox からの書き込みは 401 になる。端末では `AccountLocalDataCleanup` が、その account の Routine（hidden を含む）と Step、outbox・tombstone・cursor・journal（conflict・未解決・保留中の適用を含む）を消す。guest・`undetermined`・他 account の Routine と、他 account の workout 履歴は残す。削除 marker がある account の Routine 削除は outbox に積まない。
+- **書き込み経路**: Routine / Step の保存はすべて main thread（model actor・background context はない）。別 thread の保存に Routine / Step が含まれると、debug build では assert で止まる。
 
 ## 7. タイミング・UI・feature gate
 
 - **同期するタイミング**: account scope の変化（ログイン）、起動時（`wire`）、foreground 復帰、Workout の完了・終了、手動同期。
   - debounce は 3 秒。セットごとの同期や定期 polling はしない。
   - 通信失敗時は、30 秒から始めて最大 30 分までの指数 backoff で再試行する。
+  - HTTP 429 は `rateLimited` として扱い、`Retry-After`（上限 1 時間）と backoff の長い方を待って再試行する。1 回の同期の中では再試行しない。cursor と ack は保存が成功したときだけ進むため、429 で未同期の変更は失われない。
   - 認証エラー、server 非対応、拒否のときは自動で再試行しない。
 - **設定画面の表示**: 同期中 / 最終同期日時 / 未同期 N 件 / 競合 N 件 / 未解決 N 件 / 失敗の理由 / 今すぐ同期 / 競合を解決。
-  - 「すべて同期済み」と出すのは、直近の同期が成功し、未同期・競合・未解決がすべて 0 のときだけ。
+  - 「すべて同期済み」と出すのは、直近の同期が成功し、未同期・競合・未解決・トレーニング終了待ちがすべて 0 で、server が routine 同期に対応しているときだけ。
+  - server が routine 同期に未対応（404）のときは「トレーニング記録は同期済み。ルーティンは未対応」と出す。
+  - 進行中の workout のために保留している remote 変更は、「未解決」ではなく「トレーニング終了後に反映 N件」と出す。
 - **feature gate**: `WorkoutSyncFeature`（UserDefaults の `workoutSync.enabled`）。既定は off。off の間は設定にも表示せず、通信もしない。本番で有効にする UI はまだない。
 
 ## 8. deploy 順序と rollback
 
-1. 本番 D1 に 0007 を適用する（列の追加のみ）。
-2. Worker を deploy する（`revisionVersion` が有効になる）。
-3. 旧形式（`baseChangeSeq` なし）の upload をする client がないことを確認し、`SYNC_REQUIRE_REVISION="true"` にする（#309）。
-4. 本番 D1 に 0008 を適用する（table の追加と、quota 列の追加のみ）。続けて routine 同期の Worker を deploy する。
-5. V20 の iOS client を出荷する（gate は off のまま）。
-6. 限られた利用者で gate を on にする。
+本番の手順書は [sync-production-rollout.md](sync-production-rollout.md)。要点:
 
-- **rollback**:
-  - Worker は旧版に戻してよい。
-    - `revisionVersion` を返さない版に戻すと、client は送信を止める。
-    - `/v1/sync/routines` がない版に戻すと、client は workout だけ同期する。
-    - どちらの場合も、記録は失われない。
-  - 0007 の列、0008 の table は DROP しない。
-  - `SYNC_REQUIRE_REVISION` は消せば元に戻る。
-  - iOS は gate を off にすれば止まる。
-  - **V20 は V19 に戻せない**。V20 で開いた store は、V19 の build では開けない。
+- migration（0007・0008）を先に適用し、その後で Worker を deploy する。逆順にすると、Worker が存在しない列・table を読む。
+- `SYNC_REQUIRE_REVISION` は、旧形式の client がいないと確認してから有効にする。
+- rollback では Worker を戻す。schema は DROP しない。iOS は gate を off にする。
+- **V20 は V19 に戻せない**。V20 で開いた store は V19 の build では開けない。
 
 ## 9. 残っているリスク
 
 - 旧形式（base なし）の送信をする client が現れた場合、`SYNC_REQUIRE_REVISION` を設定するまでは、その client が無条件に上書きする（互換性のため）。現在の iOS は使っていない。
 - conflict の解決は record 単位で、まとめて一括で選ぶ方式だけ。record ごとに選ぶ UI はまだない。
 - server に旧形式で保存された record は、server の値のまま ack する（app が保持しない `title` / `completedAt` だけは空にして比べる）。そのため、この端末が補った値は、未同期として一度送られる。
-- `undetermined` の Routine を確定させる UI は、まだない。
-- guest の Routine だけがあり、guest の workout がない場合、移行の確認画面が出るかどうかは確認していない。
+- `undetermined` の Routine を確定させる UI はない（初期リリースでは作らない）。account の痕跡がある端末では、guest が作った未使用の Routine も `undetermined` になり、同期されない。
+- account を削除して痕跡がすべて消えた端末では、その account が使っていなかった Routine は guest と判定されうる。V20 以前から Routine は端末内で共有されていたため、新たに見えるようになる情報はない。
+- 進行中の Routine の判定は `endedAt == nil` の session に絞ってから status を見る。進行中なのに `endedAt` が入っている session（server の異常データ）は、使用中とみなされない。

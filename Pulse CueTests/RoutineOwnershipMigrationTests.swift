@@ -99,8 +99,8 @@ struct RoutineOwnershipMigrationTests {
             #expect(routines.allSatisfy { $0.ownership == nil && $0.ownerAccountID == nil })
             #expect(try c.fetch(FetchDescriptor<Step>()).allSatisfy { $0.ownerAccountID == nil && $0.updatedAt == nil })
 
-            let summary = RoutineOwnershipBackfill.run(in: c)
-            #expect(summary == .init(account: 2, guest: 3, undetermined: 1))
+            let summary = RoutineOwnershipBackfill.run(in: c, defaults: Self.emptyDefaults())
+            #expect(summary == .init(account: 2, guest: 0, undetermined: 4))
         }
 
         let c = try Self.openV20(url)
@@ -114,9 +114,11 @@ struct RoutineOwnershipMigrationTests {
         // Two owners → undetermined, nobody's.
         #expect(try routine(shared).ownership == .undetermined && routine(shared).ownerAccountID == nil)
         #expect(try step(sharedStep).ownerAccountID == nil)
-        // Used signed out, never used, or its history deleted → guest.
+        // Used signed out, never used, or its history deleted, on a device
+        // accounts have used → undetermined: an account's deleted workout may
+        // have used it, so it is never offered to whoever signs in next.
         for id in [guestUsed, unused, orphaned] {
-            #expect(try routine(id).ownership == .guest && routine(id).ownerAccountID == nil)
+            #expect(try routine(id).ownership == .undetermined && routine(id).ownerAccountID == nil)
         }
         #expect(try routine(unused).origin == .userSaved)
         #expect(try routine(orphaned).origin == .workoutGenerated)
@@ -151,10 +153,48 @@ struct RoutineOwnershipMigrationTests {
         #expect(results.first { $0.id == timed }?.actualDurationSeconds == 45)
 
         // A second launch changes nothing, and the store reopens again.
-        #expect(RoutineOwnershipBackfill.run(in: c) == .init())
+        #expect(RoutineOwnershipBackfill.run(in: c, defaults: Self.emptyDefaults()) == .init())
         let again = try Self.openV20(url)
         #expect(try again.fetch(FetchDescriptor<Routine>()).first { $0.id == shared }?.ownership == .undetermined)
         #expect(try again.fetch(FetchDescriptor<Step>()).first { $0.id == bench }?.updatedAt == nil)
+    }
+
+    private static func emptyDefaults() -> UserDefaults {
+        let name = "pulsecue-backfill-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
+    @Test("Without any sign of an account, unused and guest-used routines are a guest's; one trace of an account makes them undetermined")
+    func guestClassificationNeedsADeviceThatNeverHadAnAccount() throws {
+        func classify(_ prepare: (ModelContext, UserDefaults) -> Void) throws -> [RoutineOwnership?] {
+            let c = try Self.context()
+            let used = Routine(name: "ゲスト使用"), unused = Routine(name: "未使用")
+            RoutineStamping.withoutStamping {
+                c.insert(used)
+                c.insert(unused)
+                c.insert(Session(routineId: used.id, dayDate: Date(), ownerAccountID: nil))
+            }
+            let defaults = Self.emptyDefaults()
+            prepare(c, defaults)
+            try RoutineStamping.withoutStamping { try c.save() }
+            RoutineOwnershipBackfill.run(in: c, defaults: defaults)
+            return [used.ownership, unused.ownership]
+        }
+        #expect(try classify { _, _ in } == [.guest, .guest])
+        // Used by a guest and by an account: whose it is cannot be told.
+        #expect(try classify { c, _ in
+            let used = try! c.fetch(FetchDescriptor<Routine>()).first { $0.name == "ゲスト使用" }!
+            c.insert(Session(routineId: used.id, dayDate: Date(), ownerAccountID: UUID()))
+        } == [.undetermined, .undetermined])
+        // A confirmed sign-in, with every workout of that account since deleted.
+        #expect(try classify { _, d in d.set(UUID().uuidString, forKey: WorkoutDataScopeResolver.lastConfirmedAccountKey) }
+                == [.undetermined, .undetermined])
+        // An account's day log is enough.
+        #expect(try classify { c, _ in c.insert(DayLog(date: Date(), ownerAccountID: UUID())) } == [.undetermined, .undetermined])
+        // A deletion still being cleaned up.
+        #expect(try classify { c, _ in c.insert(PendingAccountLocalCleanup(accountID: UUID())) } == [.undetermined, .undetermined])
     }
 
     @Test("An older store (V17) reaches V20 through every stage")

@@ -8,11 +8,14 @@
 //
 //  - `RoutineOwnershipBackfill` classifies pre-V20 rows once, from the
 //    sessions that used each routine. It never looks at who is signed in:
-//    a routine one account used is that account's; one only guests used, or
-//    nobody used, is a guest's (offered through adoption, never assumed); one
-//    used by more than one owner is `undetermined`, kept for local use and
-//    never synced or adopted. Step ids, routine ids and every other field are
-//    left as they are.
+//    a routine one account used is that account's; one used by more than one
+//    owner is `undetermined`, kept for local use and never synced or adopted.
+//    One only guests used, or nobody used, is a guest's (offered through
+//    adoption, never assumed) only on a device that shows no sign of ever
+//    having had an account. Otherwise an account may have used it in a
+//    workout since deleted, so it is `undetermined` too: handing it to the
+//    next account to sign in could hand over someone else's routine. Step
+//    ids, routine ids and every other field are left as they are.
 //
 //  - `RoutineStamping`, on every save of any context: a routine or step
 //    inserted without ownership takes the scope it was made in, a step
@@ -47,11 +50,30 @@ enum RoutineOwnershipBackfill {
     /// fatal: a failed pass leaves them unclassified (not synced) and the next
     /// launch tries again.
     @discardableResult
-    static func run(in context: ModelContext) -> Summary {
-        (try? classify(in: context)) ?? Summary()
+    static func run(in context: ModelContext, defaults: UserDefaults = .standard) -> Summary {
+        (try? classify(in: context, defaults: defaults)) ?? Summary()
     }
 
-    static func classify(in context: ModelContext) throws -> Summary {
+    /// Whether this device has ever held an account's data or session, from
+    /// what is left of it. False means every unowned row is a guest's.
+    static func deviceHadAccount(in context: ModelContext, defaults: UserDefaults) throws -> Bool {
+        let hasOwnedSession = try context.fetchCount(FetchDescriptor<Session>(predicate: #Predicate { $0.ownerAccountID != nil })) > 0
+        let hasOwnedResult = try context.fetchCount(FetchDescriptor<StepResult>(predicate: #Predicate { $0.ownerAccountID != nil })) > 0
+        let hasOwnedLog = try context.fetchCount(FetchDescriptor<DayLog>(predicate: #Predicate { $0.ownerAccountID != nil })) > 0
+        let hasSyncState = try context.fetchCount(FetchDescriptor<SyncCursor>()) > 0
+            || context.fetchCount(FetchDescriptor<SyncOutboxItem>()) > 0
+            || context.fetchCount(FetchDescriptor<SyncTombstone>()) > 0
+            || context.fetchCount(FetchDescriptor<PendingAccountLocalCleanup>()) > 0
+        let keys = [
+            WorkoutDataScopeResolver.lastConfirmedAccountKey,
+            GuestAdoptionConsent.workoutAnsweredKey,
+            GuestAdoptionConsent.healthAnsweredKey,
+        ]
+        let hasAccountDefaults = keys.contains { !(defaults.string(forKey: $0) ?? "").isEmpty }
+        return hasOwnedSession || hasOwnedResult || hasOwnedLog || hasSyncState || hasAccountDefaults
+    }
+
+    static func classify(in context: ModelContext, defaults: UserDefaults = .standard) throws -> Summary {
         guard context.hasRoutineOwnership else { return Summary() }
         let unclassified = try context.fetch(FetchDescriptor<Routine>(predicate: #Predicate { $0.ownershipRaw == nil }))
         guard !unclassified.isEmpty else { return Summary() }
@@ -63,6 +85,7 @@ enum RoutineOwnershipBackfill {
         let ids = Set(unclassified.map(\.id))
         let steps = try context.fetch(FetchDescriptor<Step>()).filter { ids.contains($0.routineId) }
         let stepsByRoutine = Dictionary(grouping: steps, by: \.routineId)
+        let hadAccount = try deviceHadAccount(in: context, defaults: defaults)
 
         var summary = Summary()
         RoutineStamping.withoutStamping {
@@ -77,9 +100,14 @@ enum RoutineOwnershipBackfill {
                     routine.ownership = .account
                     owner = account
                     summary.account += 1
+                } else if hadAccount {
+                    // Used only signed out, or never used, on a device an
+                    // account has used: its sessions may have been deleted.
+                    routine.ownership = .undetermined
+                    owner = nil
+                    summary.undetermined += 1
                 } else {
-                    // Used only signed out, or never used (its sessions may
-                    // have been deleted): a guest's, adopted only on request.
+                    // No account ever: a guest's, adopted only on request.
                     routine.ownership = .guest
                     owner = nil
                     summary.guest += 1
@@ -103,13 +131,25 @@ enum RoutineStamping {
     private static var suspended = 0
     private static var observer: NSObjectProtocol?
 
-    /// Once per process. `scope` is read at save time.
-    static func install(scope: @escaping @MainActor () -> WorkoutDataScope, now: @escaping () -> Date = Date.init) {
+    /// Once per process. `scope` is read at save time. Only contexts of
+    /// `container` — the app's store — are stamped: another store in the same
+    /// process (a test's) is not the signed-in person's.
+    static func install(container: ModelContainer, scope: @escaping @MainActor () -> WorkoutDataScope, now: @escaping () -> Date = Date.init) {
         guard observer == nil else { return }
         observer = NotificationCenter.default.addObserver(forName: ModelContext.willSave, object: nil, queue: nil) { note in
-            // The app writes routines on the main context only. A save on
-            // another thread is left unstamped rather than crossing actors.
-            guard Thread.isMainThread, let context = note.object as? ModelContext else { return }
+            // The app writes routines on the main thread only (no model actor,
+            // no background context). A save on another thread is left
+            // unstamped rather than crossing actors, and a debug build stops
+            // on one that carries a routine or step, so a new path cannot
+            // slip past ownership, `updatedAt` and the delete outbox quietly.
+            guard let context = note.object as? ModelContext, context.container === container else { return }
+            guard Thread.isMainThread else {
+                #if DEBUG
+                let rows = context.insertedModelsArray + context.changedModelsArray + context.deletedModelsArray
+                assert(!rows.contains { $0 is Routine || $0 is Step }, "Routine or Step saved off the main thread")
+                #endif
+                return
+            }
             MainActor.assumeIsolated {
                 stamp(context, scope: scope(), now: now())
             }

@@ -287,7 +287,7 @@ final class RunnerViewModel: ObservableObject {
         // No workout is started under an unknown scope. It would have to guess
         // an owner, and the harmless-looking guess — "guest for now" — makes an
         // account holder's workout invisible the moment their session confirms.
-        guard scope.canCreateWorkouts else { return }
+        guard scope.canCreateWorkouts, scope.canAccess(routine) else { return }
         completion = nil
         completionFinalSet = nil
         completionTarget = nil

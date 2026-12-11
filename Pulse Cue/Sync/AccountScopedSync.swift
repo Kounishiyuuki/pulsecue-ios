@@ -294,6 +294,14 @@ struct AccountScopedSyncStore {
         )
     }
 
+    /// Whether any routine is a guest's (V20), the part adoption hands over
+    /// even when there is no guest workout.
+    func hasGuestRoutines(in context: ModelContext) throws -> Bool {
+        guard context.hasRoutineOwnership else { return false }
+        let guest = RoutineOwnership.guest.rawValue
+        return try context.fetchCount(FetchDescriptor<Routine>(predicate: #Predicate { $0.ownershipRaw == guest })) > 0
+    }
+
     // MARK: Guest adoption
 
     /// What one adoption actually moved. Zeroes mean there was nothing to
@@ -665,6 +673,12 @@ struct AccountScopedSyncStore {
     /// told to the server; a guest's or an undetermined one is not.
     func recordRoutineDeletion(_ routine: Routine, in context: ModelContext, now: Date = Date()) throws {
         guard routine.ownership == .account, let accountID = routine.ownerAccountID else { return }
+        // A deleted account's cleanup removes its routines; the server already
+        // removed them, so nothing is queued that would outlive the account.
+        let pending = try context.fetchCount(FetchDescriptor<PendingAccountLocalCleanup>(
+            predicate: #Predicate { $0.accountID == accountID }
+        ))
+        guard pending == 0 else { return }
         try record(.delete, .routine, routine.id, for: accountID, in: context, now: now)
     }
 

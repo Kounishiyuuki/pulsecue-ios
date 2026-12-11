@@ -506,6 +506,18 @@ struct WorkoutSyncTests {
         var pages: [WorkoutSyncPullResponse] = []
         var onUpload: (() -> Void)?
         var failWith: WorkoutSyncAPIError?
+        /// A current server has routine sync; with none to send, empty pages.
+        var routinesSupported = true
+
+        func uploadRoutines(_ request: RoutineSyncUploadRequest, sessionToken: String) async throws -> RoutineSyncUploadResponse {
+            guard routinesSupported else { throw WorkoutSyncAPIError.rejected(status: 404, code: nil) }
+            return .init(changeSeq: 1, routineSyncVersion: 1, revisionVersion: 1, accepted: [], conflicts: [])
+        }
+
+        func pullRoutines(since: Int, sessionToken: String) async throws -> RoutineSyncPullResponse {
+            guard routinesSupported else { throw WorkoutSyncAPIError.rejected(status: 404, code: nil) }
+            return .init(changeSeq: max(since, 1), hasMore: false, routineSyncVersion: 1, revisionVersion: 1, routines: [])
+        }
 
         func upload(_ request: WorkoutSyncUploadRequest, sessionToken: String) async throws -> WorkoutSyncUploadResponse {
             if let failWith { throw failWith }
@@ -594,7 +606,11 @@ struct WorkoutSyncTests {
         }
         let c = Self.coordinator(container, api, authority, journals: journals)
         #expect(await c.syncNow() == .scopeChanged)
-        #expect(journals.load(for: Self.account) == .missing)   // nothing acknowledged
+        // Nothing of the workout acknowledged. (The routine phase before it
+        // may have saved its own, empty, cursor.)
+        if case let .loaded(journal) = journals.load(for: Self.account) {
+            #expect(journal.sessions.isEmpty && journal.stepResults.isEmpty && journal.cursor == 0)
+        }
     }
 
     @Test func offlineFailsWithoutLosingAnything() async throws {

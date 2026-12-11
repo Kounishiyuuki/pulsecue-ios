@@ -152,7 +152,7 @@ final class AppRuntime {
             account: account,
             isPendingDeletion: { AccountLocalDataCleanup(container: container).isPending($0) }
         )
-        RoutineStamping.install(scope: { [authority = dataScope.authority] in authority.scope })
+        RoutineStamping.install(container: container, scope: { [authority = dataScope.authority] in authority.scope })
         let workoutSync = WorkoutSyncCoordinator(
             container: container,
             api: WorkoutSyncAPIClient(configuration: .fromMainBundle()),

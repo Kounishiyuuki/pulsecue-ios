@@ -79,8 +79,7 @@ extension WorkoutSyncEngine {
     func routineState(in context: ModelContext) throws -> RoutineState {
         var state = RoutineState()
         guard context.hasRoutineOwnership else { return state }
-        let inProgress = SessionStatus.inProgress.rawValue
-        state.inUse = Set(try context.fetch(FetchDescriptor<Session>()).filter { $0.status.rawValue == inProgress }.map(\.routineId))
+        state.inUse = try Self.routinesInUse(in: context)
         let account = accountID
         let owned = try context.fetch(FetchDescriptor<Routine>(predicate: #Predicate { $0.ownerAccountID == account }))
             .filter { $0.ownership == .account }
@@ -181,8 +180,7 @@ extension WorkoutSyncEngine {
         var summary = PullSummary()
         let retry = journal.unresolvedRoutines.values.map { WorkoutSyncPulled(record: $0.record, changeSeq: $0.changeSeq) }
         journal.unresolvedRoutines = [:]
-        let inProgress = SessionStatus.inProgress.rawValue
-        let inUse = Set(try context.fetch(FetchDescriptor<Session>()).filter { $0.status.rawValue == inProgress }.map(\.routineId))
+        let inUse = try Self.routinesInUse(in: context)
         // Newest revision of each id wins when a retry and the page both hold it.
         var latest: [String: WorkoutSyncPulled<RoutineSyncRecord>] = [:]
         for pulled in retry + page.routines where (latest[pulled.record.id]?.changeSeq ?? -1) <= pulled.changeSeq {
@@ -337,8 +335,7 @@ extension WorkoutSyncEngine {
                 entry = .init(changeSeq: nil, acked: nil, conflict: nil)
                 break
             }
-            let inProgress = SessionStatus.inProgress.rawValue
-            if try context.fetch(FetchDescriptor<Session>()).contains(where: { $0.routineId == id && $0.status.rawValue == inProgress }) {
+            if try Self.routinesInUse(in: context).contains(id) {
                 throw ResolveError.cannotRestore
             }
             if server.deleted {
@@ -361,6 +358,15 @@ extension WorkoutSyncEngine {
             entry = .init(changeSeq: conflict.serverChangeSeq, acked: server, conflict: nil)
         }
         journal.routines[key] = entry
+    }
+
+    /// Routines an in-progress workout is using. Narrowed in the store to
+    /// sessions with no end yet — a running workout never has one — and then
+    /// checked by status in memory: predicates over the Codable status enum
+    /// are not reliable in SwiftData.
+    static func routinesInUse(in context: ModelContext) throws -> Set<UUID> {
+        let open = try context.fetch(FetchDescriptor<Session>(predicate: #Predicate { $0.endedAt == nil }))
+        return Set(open.filter { $0.status == .inProgress }.map(\.routineId))
     }
 
     // MARK: Status

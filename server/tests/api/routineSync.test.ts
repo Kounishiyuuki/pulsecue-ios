@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
 import { findOrCreateAccountForIdentity } from "../../src/api/db/accounts";
 import { createSession } from "../../src/api/db/sessions";
+import { hardDeleteUser, requestAccountDeletion } from "../../src/api/db/accountDeletion";
 import { handlePullRoutines, makeUploadRoutinesHandler } from "../../src/api/routes/syncRoutines";
 import { handlePullWorkouts, makeUploadWorkoutsHandler } from "../../src/api/routes/syncWorkouts";
 import { requireSession } from "../../src/api/middleware/requireSession";
@@ -195,5 +196,20 @@ describe("routine sync", () => {
 		await upload([routine(R, null), routine("r2", null, { steps: [step("t1", 0)] })]);
 		const row = await db.prepare(`SELECT routine_count FROM user_storage_usage`).first<{ routine_count: number }>();
 		expect(row?.routine_count).toBe(2);
+	});
+	it("a deleting account can no longer write routines, and hard deletion removes them", async () => {
+		const { upload, db, signIn } = await setup();
+		const other = await signIn("apple-keep");
+		await upload([routine(R, null)]);
+		await upload([routine(R, null)], other);
+		const ids = await db.prepare(`SELECT DISTINCT user_id FROM routines ORDER BY rowid`).all<{ user_id: string }>();
+		const victim = ids.results[0]!.user_id;
+		await requestAccountDeletion(db, victim, NOW);
+		const late = await upload([routine("r9", null, { steps: [step("z1", 0)] })]);
+		expect(late.status).toBe(401);
+		await hardDeleteUser(db, victim);
+		const left = await db.prepare(`SELECT user_id FROM routines`).all<{ user_id: string }>();
+		expect(left.results.map((r) => r.user_id)).not.toContain(victim);
+		expect(left.results).toHaveLength(1);
 	});
 });

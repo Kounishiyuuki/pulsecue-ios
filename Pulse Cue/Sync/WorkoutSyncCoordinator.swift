@@ -47,6 +47,9 @@ final class WorkoutSyncCoordinator: ObservableObject {
 
     enum Failure: Equatable {
         case offline
+        /// 429: too many requests. Retried after `Retry-After` or the
+        /// backoff, whichever is longer.
+        case rateLimited(retryAfterSeconds: Int?)
         case unauthorized
         /// The server does not yet keep every field or honour revisions.
         case serverNotSupported
@@ -59,6 +62,9 @@ final class WorkoutSyncCoordinator: ObservableObject {
         var phase: Phase = .disabled
         var lastSyncedAt: Date?
         var pending = WorkoutSyncEngine.Pending()
+        /// The server answered 404 for routines on the last pass: workouts
+        /// synced, routines did not, so the account is not "all synced".
+        var routinesUnsupported = false
 
         /// "All synced" is said only when there is provably nothing left of
         /// this account's. Routines whose owner is undetermined are not the
@@ -66,7 +72,7 @@ final class WorkoutSyncCoordinator: ObservableObject {
         var isFullySynced: Bool {
             var counted = pending
             counted.ownerUndetermined = 0
-            return phase == .idle && lastSyncedAt != nil && counted == WorkoutSyncEngine.Pending()
+            return phase == .idle && lastSyncedAt != nil && !routinesUnsupported && counted == WorkoutSyncEngine.Pending()
         }
     }
 
@@ -149,8 +155,12 @@ final class WorkoutSyncCoordinator: ObservableObject {
         switch outcome {
         case .failed(.offline):
             failures += 1
-            let seconds = min(30 * Int(pow(2.0, Double(min(failures - 1, 6)))), 1800)
-            requestSync(after: .seconds(seconds))
+            requestSync(after: .seconds(Self.backoffSeconds(failures: failures)))
+        case let .failed(.rateLimited(retryAfter)):
+            // Never sooner than the backoff, so a server sending 0 cannot make
+            // this a tight loop; a long Retry-After is capped at an hour.
+            failures += 1
+            requestSync(after: .seconds(max(Self.backoffSeconds(failures: failures), min(retryAfter ?? 0, 3600))))
         case .completed:
             failures = 0
         default:
@@ -158,6 +168,10 @@ final class WorkoutSyncCoordinator: ObservableObject {
             // same thing cannot help. The next trigger tries again.
             break
         }
+    }
+
+    static func backoffSeconds(failures: Int) -> Int {
+        min(30 * Int(pow(2.0, Double(min(max(failures, 1) - 1, 6)))), 1800)
     }
 
     // MARK: - One pass
@@ -228,8 +242,10 @@ final class WorkoutSyncCoordinator: ObservableObject {
                     }
                     guard commit(context, journal) else { return fail(.saveFailed) }
                 }
+                status.routinesUnsupported = false
             } catch let WorkoutSyncAPIError.rejected(status, _) where status == 404 {
                 guard alive() else { return .scopeChanged }
+                self.status.routinesUnsupported = true
             }
 
             // 3. Upload workouts.
@@ -276,6 +292,7 @@ final class WorkoutSyncCoordinator: ObservableObject {
             guard alive() else { return .scopeChanged }
             switch error {
             case .unavailable, .malformedResponse: return fail(.offline, journal: journal, engine: engine, context: context)
+            case let .rateLimited(retryAfter): return fail(.rateLimited(retryAfterSeconds: retryAfter), journal: journal, engine: engine, context: context)
             case .unauthorized: return fail(.unauthorized, journal: journal, engine: engine, context: context)
             case .notConfigured: return fail(.rejected("not_configured"))
             case let .rejected(_, code): return fail(.rejected(code ?? "rejected"), journal: journal, engine: engine, context: context)

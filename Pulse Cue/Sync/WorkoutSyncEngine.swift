@@ -615,6 +615,9 @@ struct WorkoutSyncEngine {
         /// Routines used by several owners before V20: never synced until
         /// settled. Shown, but not this account's to count as unsynced.
         var ownerUndetermined = 0
+        /// Remote routine changes held only because a workout in progress
+        /// uses the routine. Applied after it ends; not a failure.
+        var waitingForWorkout = 0
     }
 
     func pending(journal: WorkoutSyncJournal, in context: ModelContext) throws -> Pending {
@@ -629,13 +632,15 @@ struct WorkoutSyncEngine {
                 && journal.sessions[entry.acked?.sessionId ?? ""]?.acked?.deleted != true
         }.count
         let routines = try routinePending(journal: journal, in: context)
+        let waiting = journal.unresolvedRoutines.values.filter { $0.reason == "inProgress" }.count
         return Pending(
             unsynced: plan.sessions.count + plan.stepResults.count + routines.unsynced,
             conflicts: journal.conflictCount,
-            unresolved: journal.unresolvedCount,
+            unresolved: journal.unresolvedCount - waiting,
             unsendable: local.unsendable.count + routines.unsendable,
             missingLocally: missingSessions + missingResults + routines.missingLocally,
-            ownerUndetermined: routines.undetermined
+            ownerUndetermined: routines.undetermined,
+            waitingForWorkout: waiting
         )
     }
 }
