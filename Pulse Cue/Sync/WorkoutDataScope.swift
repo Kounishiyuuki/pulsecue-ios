@@ -100,6 +100,28 @@ enum WorkoutDataScope: Hashable {
         results.filter { matches(ownerAccountID: $0.ownerAccountID) }
     }
 
+    /// Whether a routine may be shown, edited or started in this scope (V20).
+    ///
+    /// An account's routine only to that account, a guest's only signed out —
+    /// the rule sessions follow. A routine whose owner is not known (used by
+    /// more than one owner before V20, or not yet classified) stays usable
+    /// everywhere, as every routine was before V20, but is never synced.
+    func canAccess(_ routine: Routine) -> Bool {
+        switch routine.ownership {
+        case .account?:
+            if case let .account(id) = self { return routine.ownerAccountID == id }
+            return false
+        case .guest?:
+            return self == .guest
+        case .undetermined?, nil:
+            return true
+        }
+    }
+
+    func visible(_ routines: [Routine]) -> [Routine] {
+        routines.filter(canAccess)
+    }
+
     // MARK: Resolution
 
     /// The scope implied by an account state, given the last account the

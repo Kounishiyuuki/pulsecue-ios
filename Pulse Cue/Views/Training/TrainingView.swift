@@ -53,7 +53,8 @@ struct TrainingView: View {
     /// and each of those used to be free to fetch its own. Same descriptor as
     /// the library's was, so ordering is unchanged.
     @Query(sort: [SortDescriptor(\Routine.updatedAt, order: .reverse)])
-    private var routines: [Routine]
+    private var allRoutines: [Routine]
+    private var routines: [Routine] { dataScope.scope.visible(allRoutines) }
     @Query(sort: [SortDescriptor(\Session.startedAt, order: .reverse)])
     private var allSessions: [Session]
     @Query private var allStepResults: [StepResult]

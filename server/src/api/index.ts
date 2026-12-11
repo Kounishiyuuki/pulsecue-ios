@@ -31,6 +31,7 @@ import {
 	handlePullWorkouts,
 	makeUploadWorkoutsHandler,
 } from "./routes/syncWorkouts";
+import { handlePullRoutines, makeUploadRoutinesHandler } from "./routes/syncRoutines";
 import { handleGetMe } from "./routes/me";
 import type { ApiEnv } from "./types";
 
@@ -125,6 +126,16 @@ app.post(
 	makeUploadWorkoutsHandler(),
 );
 app.get("/v1/sync/workouts", apiIpLimit(), requireSession(), handlePullWorkouts);
+// Routines and their steps, one revision per routine (0008).
+app.post(
+	"/v1/sync/routines",
+	limitBody(SYNC_UPLOAD_BODY_LIMIT_BYTES),
+	apiIpLimit(),
+	requireSession(),
+	limitByUser("SYNC_USER_RATE_LIMITER", "sync"),
+	makeUploadRoutinesHandler(),
+);
+app.get("/v1/sync/routines", apiIpLimit(), requireSession(), handlePullRoutines);
 
 // Shares the account limiter with logout-all: one budget for every
 // account-wide mutation, so alternating between them buys nothing.

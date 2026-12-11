@@ -202,8 +202,12 @@ enum GuestAdoptionConsent {
     /// The question to ask `accountID` now, or nil when there is nothing
     /// unanswered to hand over.
     static func question(for accountID: UUID, answers: Answers, in context: ModelContext) -> Question? {
+        // Guest routines alone are enough to ask: they would otherwise stay
+        // out of the account with nobody having been asked.
+        let store = AccountScopedSyncStore()
         let workout = !answers.answeredWorkout(accountID)
-            && !((try? AccountScopedSyncStore().guestSessions(in: context)) ?? []).isEmpty
+            && (!((try? store.guestSessions(in: context)) ?? []).isEmpty
+                || ((try? store.hasGuestRoutines(in: context)) ?? false))
         let healthUnanswered = !answers.answeredHealth(accountID)
         let health = healthUnanswered
             && ((try? HealthDataAdoptionStore().hasGuestHealthData(in: context)) ?? false)

@@ -556,6 +556,17 @@ client last saw for that record, or `null` for "never seen on the server".
   revisions can still overwrite unconditionally — turn it on before enabling
   multi-device sync, once no such client is in use.
 
+#### Routines (`/v1/sync/routines`, migration 0008)
+
+One record per routine, its steps inside it as a JSON array, so a reorder or
+a superset change is one revision and never reaches another device half
+applied. `baseChangeSeq` is **required** on every record (null = create only if
+absent); there is no unconditional write. Same `accepted` / `conflicts`
+rules as workouts; a delete is `{id, baseChangeSeq, deleted: true}` and is a
+terminal tombstone. Responses carry `routineSyncVersion: 1`. No workout row
+references a routine, so deleting one never touches history. Pull with
+`GET /v1/sync/routines?since=` (its own cursor; same paging rules).
+
 #### Limits, and where they come from
 
 One upload writes at most **500 records, sessions and step results counted

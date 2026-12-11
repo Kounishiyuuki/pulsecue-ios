@@ -18,14 +18,24 @@
 //    ids, routine ids and every other field are left as they are.
 //
 //  - `RoutineStamping`, on every save of any context: a routine or step
-//    inserted without ownership takes the scope it was made in, and a step
-//    inserted or changed gets `updatedAt`. One hook instead of one line in
+//    inserted without ownership takes the scope it was made in, a step
+//    inserted or changed gets `updatedAt`, and an account's routine that is
+//    deleted queues its deletion for sync. One hook instead of one line in
 //    each of the many places routines are created and edited, so a new
 //    editing path cannot forget it.
 //
 
 import Foundation
 import SwiftData
+
+extension ModelContext {
+    /// Whether this store's `Routine` has V20's ownership. Only an older
+    /// schema opened directly (migration tests) lacks it; querying the field
+    /// there would throw from inside Core Data.
+    var hasRoutineOwnership: Bool {
+        container.schema.entitiesByName["Routine"]?.attributes.contains { $0.name == "ownershipRaw" } ?? false
+    }
+}
 
 @MainActor
 enum RoutineOwnershipBackfill {
@@ -64,6 +74,7 @@ enum RoutineOwnershipBackfill {
     }
 
     static func classify(in context: ModelContext, defaults: UserDefaults = .standard) throws -> Summary {
+        guard context.hasRoutineOwnership else { return Summary() }
         let unclassified = try context.fetch(FetchDescriptor<Routine>(predicate: #Predicate { $0.ownershipRaw == nil }))
         guard !unclassified.isEmpty else { return Summary() }
 
@@ -130,7 +141,7 @@ enum RoutineStamping {
             // no background context). A save on another thread is left
             // unstamped rather than crossing actors, and a debug build stops
             // on one that carries a routine or step, so a new path cannot
-            // slip past ownership and `updatedAt` quietly.
+            // slip past ownership, `updatedAt` and the delete outbox quietly.
             guard let context = note.object as? ModelContext, context.container === container else { return }
             guard Thread.isMainThread else {
                 #if DEBUG
@@ -180,6 +191,11 @@ enum RoutineStamping {
         }
         for step in context.changedModelsArray.compactMap({ $0 as? Step }) {
             step.updatedAt = now
+        }
+        // A deleted routine of the account is told to the server, in this
+        // same save. Whatever screen deleted it, none has to remember to.
+        for routine in context.deletedModelsArray.compactMap({ $0 as? Routine }) {
+            try? AccountScopedSyncStore().recordRoutineDeletion(routine, in: context, now: now)
         }
     }
 }

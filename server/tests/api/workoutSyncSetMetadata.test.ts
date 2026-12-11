@@ -453,7 +453,7 @@ describe("0007 on a database that already has data", () => {
 		);
 		const usageBefore = snapshot(`SELECT * FROM user_storage_usage`);
 
-		apply(db, files.filter((name) => name >= "0007"));
+		apply(db, files.filter((name) => name.startsWith("0007")));
 
 		expect(
 			snapshot(`SELECT id, user_id, session_id, reps, weight_kg, duration_seconds FROM step_results`),

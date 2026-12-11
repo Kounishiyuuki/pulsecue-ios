@@ -72,15 +72,36 @@ struct WorkoutSyncJournal: Codable, Equatable {
     var unresolvedSessions: [String: Unresolved<WorkoutSyncSessionRecord>] = [:]
     var unresolvedStepResults: [String: Unresolved<WorkoutSyncStepResultRecord>] = [:]
 
+    // Routines (#306). Optional on disk so a journal written before them is
+    // read as it is — with no routine acknowledged yet — not as unreadable.
+    private var routineEntries: [String: Entry<RoutineSyncRecord>]?
+    private var unresolvedRoutineEntries: [String: Unresolved<RoutineSyncRecord>]?
+    private var routineCursorValue: Int?
+
+    var routines: [String: Entry<RoutineSyncRecord>] {
+        get { routineEntries ?? [:] }
+        set { routineEntries = newValue }
+    }
+    var unresolvedRoutines: [String: Unresolved<RoutineSyncRecord>] {
+        get { unresolvedRoutineEntries ?? [:] }
+        set { unresolvedRoutineEntries = newValue }
+    }
+    /// Routines are pulled from their own endpoint, with their own cursor.
+    var routineCursor: Int {
+        get { routineCursorValue ?? 0 }
+        set { routineCursorValue = newValue }
+    }
+
     init(accountID: UUID) {
         self.accountID = accountID
     }
 
     var conflictCount: Int {
         sessions.values.filter { $0.conflict != nil }.count + stepResults.values.filter { $0.conflict != nil }.count
+            + routines.values.filter { $0.conflict != nil }.count
     }
 
-    var unresolvedCount: Int { unresolvedSessions.count + unresolvedStepResults.count }
+    var unresolvedCount: Int { unresolvedSessions.count + unresolvedStepResults.count + unresolvedRoutines.count }
 }
 
 /// Reads and writes one journal file per account.
