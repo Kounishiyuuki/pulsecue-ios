@@ -118,6 +118,15 @@ export function makeUploadWorkoutsHandler(deps: { now?: () => number } = {}) {
 		if (!parsed.success) {
 			return reject(c, correlationId, "malformed_request", 400);
 		}
+		const revisionRequired = c.env.SYNC_REQUIRE_REVISION === "true";
+		if (
+			revisionRequired &&
+			[...parsed.data.sessions, ...parsed.data.stepResults].some(
+				(record) => record.baseChangeSeq === undefined,
+			)
+		) {
+			return revisionRequiredResponse(c, correlationId);
+		}
 
 		try {
 			const result = await uploadWorkoutData(
@@ -135,6 +144,7 @@ export function makeUploadWorkoutsHandler(deps: { now?: () => number } = {}) {
 				stepResults: result.stepResults,
 				setMetadataVersion: SET_METADATA_VERSION,
 				revisionVersion: REVISION_VERSION,
+				revisionRequired,
 				// Per record. A conditional record is in exactly one of these;
 				// a conflict was not written, and `server` is what is stored
 				// (null if nothing is) so the client can decide without a pull.
@@ -372,6 +382,25 @@ export function invariantViolation(c: Context<AuthedEnv>, correlationId: string)
 			},
 		},
 		500,
+	);
+}
+
+/**
+ * An upload without revisions while they are required. 409: the request is
+ * well-formed, but writing it unconditionally could overwrite another
+ * device's newer record. The client must be updated; retrying cannot help.
+ */
+function revisionRequiredResponse(c: Context<AuthedEnv>, correlationId: string) {
+	console.warn(JSON.stringify({ event: "sync_rejected", reason: "revision_required", correlationId }));
+	return c.json(
+		{
+			error: {
+				code: "revision_required",
+				message: "This app version cannot sync. Update the app.",
+				correlationId,
+			},
+		},
+		409,
 	);
 }
 

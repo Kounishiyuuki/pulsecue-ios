@@ -80,6 +80,14 @@ export interface ApiEnv {
 	SYNC_USER_RATE_LIMITER?: RateLimit;
 	/** `logout-all` and `DELETE /v1/me` together, keyed by the user UUID. */
 	ACCOUNT_USER_RATE_LIMITER?: RateLimit;
+	/**
+	 * `"true"`: a sync upload must carry `baseChangeSeq` (null or a number)
+	 * on every record; one without it is refused with 409
+	 * `revision_required` instead of being written unconditionally. Unset by
+	 * default, so clients from before revisions keep working. Turn it on only
+	 * once no such client remains (see the README, "Conditional writes").
+	 */
+	SYNC_REQUIRE_REVISION?: string;
 }
 
 /**
