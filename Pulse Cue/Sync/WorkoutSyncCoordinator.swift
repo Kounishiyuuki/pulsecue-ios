@@ -23,9 +23,45 @@ import SwiftData
 enum WorkoutSyncFeature {
     static let enabledKey = "workoutSync.enabled"
 
+    /// DEBUG builds only: the developer-tools switch, saved so a QA run
+    /// survives the app being reopened from the home screen (which drops
+    /// launch arguments). A separate key, never read by a Release build.
+    static let debugOverrideKey = "workoutSync.debugEnabled"
+
     /// False unless explicitly turned on. Production has no switch for it yet.
+    ///
+    /// A launch argument (`-workoutSync.enabled YES|NO`) wins, either way.
+    /// Without one, a DEBUG build follows its developer switch; a Release
+    /// build is off. Only the argument domain is read for the launch value,
+    /// so nothing written to UserDefaults can turn a Release build on.
     static func isEnabled(_ defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: enabledKey)
+        resolve(launchValue: launchValue(defaults), debugOverride: debugOverride(defaults))
+    }
+
+    static func launchValue(_ defaults: UserDefaults = .standard) -> Bool? {
+        switch defaults.volatileDomain(forName: UserDefaults.argumentDomain)[enabledKey] {
+        case let value as String: return (value as NSString).boolValue
+        case let value as Bool: return value
+        case let value as NSNumber: return value.boolValue
+        default: return nil
+        }
+    }
+
+    static func debugOverride(_ defaults: UserDefaults = .standard) -> Bool {
+        #if DEBUG
+        defaults.bool(forKey: debugOverrideKey)
+        #else
+        false
+        #endif
+    }
+
+    static func resolve(launchValue: Bool?, debugOverride: Bool) -> Bool {
+        if let launchValue { return launchValue }
+        #if DEBUG
+        return debugOverride
+        #else
+        return false
+        #endif
     }
 }
 
