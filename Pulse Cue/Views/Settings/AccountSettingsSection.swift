@@ -27,6 +27,11 @@ struct AccountSettingsSection: View {
     @EnvironmentObject private var serverAccount: ServerAccountStore
     @Environment(\.modelContext) private var modelContext
     @Environment(\.workoutSync) private var workoutSync
+    #if DEBUG
+    /// Observed only so the sync status appears or hides as soon as the
+    /// developer switch is flipped; the gate itself is `WorkoutSyncFeature`.
+    @AppStorage(WorkoutSyncFeature.debugOverrideKey) private var debugSyncSwitch = false
+    #endif
 
     @State private var showLoginSheet = false
 

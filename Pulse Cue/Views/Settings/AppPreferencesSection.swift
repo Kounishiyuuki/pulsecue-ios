@@ -270,6 +270,10 @@ struct AppPreferencesSection: View {
             ) {
                 APIHealthQAView()
             }
+
+            Divider().overlay(AppTheme.separator)
+
+            DebugWorkoutSyncGateRow()
         }
         .pulseCard()
     }
@@ -311,3 +315,49 @@ struct AppPreferencesSection: View {
     }
 #endif
 }
+
+#if DEBUG
+/// DEBUG-only switch for the existing workout/routine sync gate, so a device
+/// QA run keeps sync on after the app is reopened from the home screen.
+/// Changes only this device's gate: the server's allowlist and pause still
+/// decide whether anything is accepted. Turning it off deletes nothing —
+/// journal, acks, cursors and pending records stay for the next time.
+struct DebugWorkoutSyncGateRow: View {
+    @Environment(\.workoutSync) private var workoutSync
+    @State private var debugOverride = WorkoutSyncFeature.debugOverride()
+    private let launchValue = WorkoutSyncFeature.launchValue()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(
+                get: { debugOverride },
+                set: { newValue in
+                    UserDefaults.standard.set(newValue, forKey: WorkoutSyncFeature.debugOverrideKey)
+                    debugOverride = newValue
+                    workoutSync?.requestSync()
+                }
+            )) {
+                HStack(spacing: 6) {
+                    Text("クラウド同期")
+                        .font(.subheadline.weight(.medium))
+                    PulseStatusBadge("DEBUG", kind: .warning)
+                }
+            }
+            .disabled(launchValue != nil)
+            Text(statusText)
+                .font(.caption2)
+                .foregroundStyle(AppTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var statusText: String {
+        let effective = WorkoutSyncFeature.resolve(launchValue: launchValue, debugOverride: debugOverride)
+        let state = effective ? "現在: オン" : "現在: オフ"
+        if launchValue != nil {
+            return "\(state)（起動引数で指定中。このスイッチより優先されます）"
+        }
+        return "\(state)（再起動後も保持。オフにしても未同期の記録は消えません）"
+    }
+}
+#endif

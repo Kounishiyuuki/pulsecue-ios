@@ -555,6 +555,29 @@ struct WorkoutSyncTests {
         #expect(!UserDefaults.standard.bool(forKey: WorkoutSyncFeature.enabledKey))
     }
 
+    @Test func aLaunchArgumentWinsOverTheDebugSwitchEitherWay() {
+        #expect(WorkoutSyncFeature.resolve(launchValue: true, debugOverride: false))
+        #expect(!WorkoutSyncFeature.resolve(launchValue: false, debugOverride: true))
+        #expect(!WorkoutSyncFeature.resolve(launchValue: nil, debugOverride: false))
+        // This test target builds DEBUG, where the saved switch applies.
+        #expect(WorkoutSyncFeature.resolve(launchValue: nil, debugOverride: true))
+    }
+
+    @Test func theDebugSwitchIsSavedAndAPersistedGateKeyIsNotHonoured() throws {
+        let suite = "WorkoutSyncFeatureTests-\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        // Only a launch argument may set the gate key; a stored one is ignored.
+        defaults.set(true, forKey: WorkoutSyncFeature.enabledKey)
+        #expect(WorkoutSyncFeature.launchValue(defaults) == nil)
+        #expect(!WorkoutSyncFeature.isEnabled(defaults))
+        defaults.set(true, forKey: WorkoutSyncFeature.debugOverrideKey)
+        // A fresh instance reads it back: it survives a relaunch.
+        #expect(WorkoutSyncFeature.isEnabled(try #require(UserDefaults(suiteName: suite))))
+        defaults.set(false, forKey: WorkoutSyncFeature.debugOverrideKey)
+        #expect(!WorkoutSyncFeature.isEnabled(defaults))
+    }
+
     @Test func anOlderServerGetsNoRecordsAndNothingCountsAsSynced() async throws {
         let container = try Self.makeContainer()
         let context = container.mainContext
