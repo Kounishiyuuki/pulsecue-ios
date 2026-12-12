@@ -157,7 +157,7 @@ iOS client: `feature/workout-sync-client`（Draft PR）
   - 「すべて同期済み」と出すのは、直近の同期が成功し、未同期・競合・未解決・トレーニング終了待ちがすべて 0 で、server が routine 同期に対応しているときだけ。
   - server が routine 同期に未対応（404）のときは「トレーニング記録は同期済み。ルーティンは未対応」と出す。
   - 進行中の workout のために保留している remote 変更は、「未解決」ではなく「トレーニング終了後に反映 N件」と出す。
-- **feature gate**: `WorkoutSyncFeature`（UserDefaults の `workoutSync.enabled`）。既定は off。off の間は設定にも表示せず、通信もしない。本番で有効にする UI はまだない。
+- **feature gate**: `WorkoutSyncFeature`。既定は off。起動引数 `-workoutSync.enabled` が最優先で、なければ DEBUG build だけ開発者ツールのスイッチ（`workoutSync.debugEnabled`）に従う。off の間は設定にも表示せず、通信もしない。本番（Release）で有効にする UI はまだない。
 
 ## 8. deploy 順序と rollback
 

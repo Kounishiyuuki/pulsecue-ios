@@ -18,7 +18,7 @@
 
 ## 同期 gate の方針
 
-- **現状**: gate は runtime 設定。`UserDefaults` の `workoutSync.enabled`（既定 false）で、build 設定や server の値ではない。切り替える UI はない。
+- **現状**: gate は runtime 設定（既定 false）で、build 設定や server の値ではない。起動引数 `-workoutSync.enabled YES|NO` が最優先（argument domain だけを読み、保存された `workoutSync.enabled` は無視する）。引数がなければ、DEBUG build は 設定 → 開発者ツール の「クラウド同期」スイッチ（`workoutSync.debugEnabled`、再起動後も保持）に従い、Release build は off。Release に切り替え UI はない。
 - **開発者・限定 account での検証**: 既存の仕組みを使う。起動引数で設定すると、UserDefaults の argument domain に入り、その起動のあいだだけ有効になる（保存されない）。
   - 例: `xcrun devicectl device process launch --device <DEVICE> com.kounishiyuuki.pulsecue -workoutSync.enabled YES`
   - 引数を付けずに起動すれば off に戻る。
@@ -133,7 +133,7 @@
 
 1. V20 の build（gate off）を TestFlight で配る。
 2. 内部の端末だけ gate を on にする。
-   - 現在 gate は UserDefaults の `workoutSync.enabled` で、本番に切り替え UI はない。
+   - 現在 gate は起動引数（DEBUG build では開発者ツールのスイッチも）で決まり、Release に切り替え UI はない。
    - 起動引数（`-workoutSync.enabled YES`）は Xcode や `devicectl` から起動した開発端末でしか使えず、TestFlight の端末では使えない。
    - **起動引数で絞れるのは端末で、account は絞れない**。account は server 側の `SYNC_ALLOWED_USER_IDS`（#312）で絞る。
      - 値は、許可する内部 user id（`users.id`）のカンマ区切り。
