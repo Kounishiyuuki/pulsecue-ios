@@ -17,10 +17,10 @@
 #   narrow — the selected NARROW_VARIANTS only, light appearance, narrow device.
 #   all    — canonical + selected dark + selected narrow (final full capture).
 #
-# Appearance architecture (audited Slice 5): the app has NO app-wide appearance
-# setting and follows the system; only RunnerView forces `.dark`. So dark
-# variants are meaningful for non-Runner screens, and a Runner dark variant is
-# redundant (already dark in the light run) — it is intentionally excluded.
+# Appearance: the app has a ダーク / ライト / システム setting (default dark).
+# Captures launch with `-appearance.preference system`, so each variant shows
+# the appearance this script sets on the simulator. The rest timer stays a
+# dark instrument in both appearances by design.
 #
 set -uo pipefail
 
@@ -182,7 +182,9 @@ capture_one() {
     fail "$path exists (use --force to overwrite)"
   fi
   xcrun simctl terminate "$dev" "$BUNDLE_ID" >/dev/null 2>&1 || true
-  xcrun simctl launch "$dev" "$BUNDLE_ID" "$ROUTE_ARG" "$route" >/dev/null 2>&1 \
+  # `system` makes the app follow the simulator appearance set per variant
+  # (the in-app setting defaults to dark and would otherwise win).
+  xcrun simctl launch "$dev" "$BUNDLE_ID" "$ROUTE_ARG" "$route" -appearance.preference system >/dev/null 2>&1 \
     || fail "launch failed for $route"
   local wait="$SETTLE"
   case "$route" in *form-guide*) wait=$((SETTLE + FORMGUIDE_DELAY));; esac

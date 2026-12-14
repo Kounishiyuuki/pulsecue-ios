@@ -60,7 +60,8 @@ struct Pulse_CueApp: App {
     private var rootView: some View {
         #if DEBUG
         if let route = PulseCueUITestSupport.requestedGlassUIRoute() {
-            GlassUIVisualQARoot(route: route)
+            // Hosted outside ContentView, so it applies the appearance itself.
+            GlassUIVisualQARoot(route: route).pulsePreferredColorScheme()
         } else if PulseCueUITestSupport.isProfileOnboardingFixture() {
             ProfileOnboardingFixtureRoot()
         } else if PulseCueUITestSupport.isGuestFirstLaunchFixture() {

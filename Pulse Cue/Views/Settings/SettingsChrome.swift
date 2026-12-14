@@ -78,7 +78,7 @@ enum SettingsChrome {
         LinearGradient(
             colors: colorScheme == .dark
                 ? [AppTheme.iceLight, AppTheme.reflectedBlue]
-                : [AppTheme.deepGlass, AppTheme.reflectedBlue],
+                : [AppTheme.accentFilled, AppTheme.edgeBlue],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
