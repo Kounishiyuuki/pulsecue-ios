@@ -72,7 +72,7 @@ struct TrainingView: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [AppTheme.deepSpace.opacity(0.95), Color.black],
+                colors: [AppTheme.deepSpace.opacity(0.95), AppTheme.screenBottom],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -117,7 +117,7 @@ struct TrainingView: View {
         }
         .task { recomputeProgressSummary() }
         .onChange(of: progressSignature) { _, _ in recomputeProgressSummary() }
-        .preferredColorScheme(.dark)
+        .pulsePreferredColorScheme()
     }
 
     // MARK: - Today

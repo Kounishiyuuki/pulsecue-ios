@@ -7,9 +7,8 @@
 //  compact 2×2 stat grid, exercise cards with a colored stripe + body
 //  parts line + cue + three metric blocks, and a sticky CTA stack.
 //
-//  Dark scheme is scoped to this view only via
-//  `.preferredColorScheme(.dark)`; popping back returns the rest of
-//  the My Gym flow to the user's system scheme.
+//  It follows the app's appearance setting (`AppearancePreference`) like
+//  every other screen.
 //
 //  Sets / reps / rest are editable per exercise before saving; the
 //  estimated time shown at the top is `GeneratedPlanViewModel.estimatedMinutes`

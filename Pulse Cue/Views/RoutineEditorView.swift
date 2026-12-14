@@ -435,7 +435,7 @@ private struct RoutineStepEditorCard: View {
                 if let superset {
                     Text("\(superset.letter)\(superset.number)")
                         .font(.caption.weight(.heavy).monospacedDigit())
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(AppTheme.onAccent)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Capsule().fill(AppTheme.accent))
@@ -542,7 +542,7 @@ private struct RoutineStepEditorCard: View {
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .frame(maxWidth: .infinity, minHeight: 44)
-                .foregroundStyle(selected ? Color.black : Color.secondary)
+                .foregroundStyle(selected ? AppTheme.onAccent : Color.secondary)
                 .background(
                     RoundedRectangle(cornerRadius: 11)
                         .fill(selected ? AppTheme.accent : Color.primary.opacity(0.06))

@@ -298,3 +298,161 @@ final class MeRouteUITests: XCTestCase {
         }
     }
 }
+
+/// Appearance (ダーク / ライト / システム). XCUITest cannot read a colour
+/// scheme, so these judge it the way a person would: by how bright the screen
+/// is. A dark screen averages well under 0.35, a light one well over 0.55.
+final class AppearanceUITests: XCTestCase {
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    /// Mean luminance (0…1) of the whole screen, by downscaling it to one pixel.
+    private func brightness() -> Double {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return -1 }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        )
+        context?.interpolationQuality = .medium
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return (0.2126 * Double(pixel[0]) + 0.7152 * Double(pixel[1]) + 0.0722 * Double(pixel[2])) / 255
+    }
+
+    private func expect(_ light: Bool, _ screen: String, file: StaticString = #filePath, line: UInt = #line) {
+        sleep(1)
+        let value = brightness()
+        let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot.name = "\(light ? "light" : "dark")-\(screen)"
+        shot.lifetime = .keepAlways
+        add(shot)
+        if light {
+            XCTAssertGreaterThan(value, 0.55, "\(screen) is not light (\(value))", file: file, line: line)
+        } else {
+            XCTAssertLessThan(value, 0.35, "\(screen) is not dark (\(value))", file: file, line: line)
+        }
+    }
+
+    private func openAppSettings(_ app: XCUIApplication) {
+        let tab = app.tabBars.buttons["マイページ"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 20))
+        tab.tap()
+        let row = app.buttons["アプリ設定"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        if !row.isHittable { app.swipeUp() }
+        row.tap()
+        XCTAssertTrue(app.navigationBars["アプリ設定"].waitForExistence(timeout: 15))
+    }
+
+    private func choose(_ app: XCUIApplication, _ title: String) {
+        let option = app.buttons[title].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 10), "\(title) not offered")
+        option.tap()
+    }
+
+    /// The choice applies at once, survives a relaunch, and is left at ダーク.
+    func testAChoiceAppliesAtOnceAndSurvivesARelaunch() {
+        let app = XCUIApplication()
+        app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
+        app.launch()
+        openAppSettings(app)
+        choose(app, "ダーク")
+        expect(false, "settings-dark")
+        choose(app, "ライト")
+        expect(true, "settings-light")
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(app.tabBars.buttons["ホーム"].waitForExistence(timeout: 20))
+        expect(true, "home-after-relaunch")
+
+        openAppSettings(app)
+        XCTAssertTrue(app.buttons["ライト"].firstMatch.isSelected, "ライト not kept")
+        choose(app, "ダーク")
+        expect(false, "settings-back-to-dark")
+    }
+
+    /// The main screens in both appearances. The launch argument only
+    /// overrides what is read; nothing is written.
+    func testTheMainScreensFollowBothAppearances() {
+        for light in [false, true] {
+            let app = XCUIApplication()
+            app.launchArguments += ["-pulsecue-ui-test-completion-flow",
+                                    "-appearance.preference", light ? "light" : "dark"]
+            app.launch()
+            XCTAssertTrue(app.tabBars.buttons["ホーム"].waitForExistence(timeout: 20))
+            expect(light, "home")
+
+            app.tabBars.buttons["トレーニング"].tap()
+            XCTAssertTrue(app.buttons["このまま開始"].firstMatch.waitForExistence(timeout: 15))
+            expect(light, "training")
+
+            let routine = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "完了フローテスト")).firstMatch
+            XCTAssertTrue(routine.waitForExistence(timeout: 10))
+            for _ in 0..<6 where !routine.isHittable { app.swipeUp() }
+            routine.tap()
+            XCTAssertTrue(app.navigationBars["ルーティン詳細"].waitForExistence(timeout: 10))
+            expect(light, "routine-editor")
+            app.navigationBars["ルーティン詳細"].buttons.firstMatch.tap()
+            let quickStart = app.buttons["このまま開始"].firstMatch
+            XCTAssertTrue(quickStart.waitForExistence(timeout: 10))
+            for _ in 0..<6 where !quickStart.isHittable { app.swipeUp() }
+            quickStart.tap()
+            XCTAssertTrue(app.staticTexts["現在の回数"].waitForExistence(timeout: 15))
+            expect(light, "runner")
+
+
+            let complete = app.buttons["このセットを完了して休憩へ"]
+            XCTAssertTrue(complete.waitForExistence(timeout: 10))
+            for _ in 0..<10 where !complete.isHittable { sleep(1) }
+            complete.tap()
+            XCTAssertTrue(app.staticTexts["ワークアウト完了"].waitForExistence(timeout: 15))
+            expect(light, "completion")
+            app.buttons["workout-completion-done"].tap()
+
+            let history = app.buttons["履歴"].firstMatch
+            XCTAssertTrue(history.waitForExistence(timeout: 15))
+            history.tap()
+            XCTAssertTrue(app.staticTexts["最近のトレーニング"].waitForExistence(timeout: 15))
+            expect(light, "history")
+            let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "完了フローテスト")).firstMatch
+            XCTAssertTrue(entry.waitForExistence(timeout: 10))
+            entry.tap()
+            sleep(1)
+            expect(light, "history-detail")
+            app.terminate()
+
+            // Free Workout with a logged set, its rest bar and the RIR / kind controls.
+            let free = XCUIApplication()
+            free.launchArguments += ["-pulsecue-ui-test-completion-flow",
+                                     "-appearance.preference", light ? "light" : "dark"]
+            free.launch()
+            free.tabBars.buttons["トレーニング"].tap()
+            let start = free.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "フリーワークアウトを開始")).firstMatch
+            XCTAssertTrue(start.waitForExistence(timeout: 15))
+            for _ in 0..<6 where !start.isHittable { free.swipeUp() }
+            start.tap()
+            free.buttons["種目を追加"].tap()
+            let field = free.textFields["種目を検索"]
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap(); field.typeText("ベンチ")
+            let row = free.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "ベンチプレス")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 10))
+            row.tap()
+            free.buttons["セット1を完了"].firstMatch.tap()
+            XCTAssertTrue(free.otherElements["freeWorkout.restBar"].waitForExistence(timeout: 10))
+            expect(light, "free-workout")
+            free.terminate()
+
+            let settings = XCUIApplication()
+            settings.launchArguments += ["-pulsecue-ui-test-quick-plan-flow",
+                                         "-appearance.preference", light ? "light" : "dark"]
+            settings.launch()
+            openAppSettings(settings)
+            expect(light, "settings")
+            settings.terminate()
+        }
+    }
+}

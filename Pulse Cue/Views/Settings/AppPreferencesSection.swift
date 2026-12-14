@@ -26,6 +26,7 @@ struct AppPreferencesSection: View {
     @State private var notificationDelivery = RestNotificationDelivery()
     @State private var showNotificationAlert = false
     @State private var showOnboardingReplay = false
+    @AppStorage(AppearancePreference.storageKey) private var appearance = AppearancePreference.defaultValue.rawValue
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -62,6 +63,21 @@ struct AppPreferencesSection: View {
         SettingsChrome.glassCard {
             VStack(alignment: .leading, spacing: 14) {
                 SettingsChrome.sectionHeader(icon: "gearshape.fill", title: "アプリ設定")
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("外観")
+                        .font(.subheadline.weight(.semibold))
+                    Picker("外観", selection: appearanceBinding) {
+                        ForEach(AppearancePreference.allCases) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityIdentifier("settings.appearance")
+                }
+
+                Divider().opacity(0.4)
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline) {
@@ -105,6 +121,14 @@ struct AppPreferencesSection: View {
                 }
             }
         }
+    }
+
+    /// An unknown stored value shows (and is treated) as ダーク.
+    private var appearanceBinding: Binding<AppearancePreference> {
+        Binding(
+            get: { AppearancePreference(stored: appearance) },
+            set: { appearance = $0.rawValue }
+        )
     }
 
     // MARK: - Rest-end preview

@@ -33,7 +33,7 @@ struct WorkoutView: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [AppTheme.deepSpace.opacity(0.95), Color.black],
+                colors: [AppTheme.deepSpace.opacity(0.95), AppTheme.screenBottom],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -47,7 +47,7 @@ struct WorkoutView: View {
         }
         .navigationTitle("ルーティンを選択")
         .navigationBarTitleDisplayMode(.inline)
-        .preferredColorScheme(.dark)
+        .pulsePreferredColorScheme()
     }
 }
 
@@ -217,7 +217,7 @@ struct RoutineLibrarySection: View {
             }
             .buttonStyle(.plain)
 
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(AppTheme.overlay(0.08))
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { cardActions(routine, hasSteps: !steps.isEmpty) }
                 VStack(spacing: 10) { cardActions(routine, hasSteps: !steps.isEmpty) }
@@ -229,7 +229,7 @@ struct RoutineLibrarySection: View {
                 .fill(AppTheme.surfaceCard.opacity(0.96))
                 .overlay {
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(routine.isPinned ? AppTheme.accent.opacity(0.28) : Color.white.opacity(0.06), lineWidth: 1)
+                        .stroke(routine.isPinned ? AppTheme.accent.opacity(0.28) : AppTheme.overlay(0.06), lineWidth: 1)
                 }
         )
     }
@@ -273,7 +273,7 @@ struct RoutineLibrarySection: View {
             Label("その他", systemImage: "ellipsis")
                 .font(.subheadline.weight(.semibold))
                 .frame(minWidth: 92, minHeight: 46)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.07)))
+                .background(RoundedRectangle(cornerRadius: 14).fill(AppTheme.overlay(0.07)))
         }
         .buttonStyle(.plain)
     }

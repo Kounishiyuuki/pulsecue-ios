@@ -80,7 +80,7 @@ struct ContentView: View {
         .tint(AppTheme.accent)
         .toolbarBackground(AppTheme.cardBackground.opacity(0.96), for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
-        .preferredColorScheme(.dark)
+        .pulsePreferredColorScheme()
         .task {
             // Shared with a Live Activity button that may have started this
             // process first (#281): wired once, whichever comes first.

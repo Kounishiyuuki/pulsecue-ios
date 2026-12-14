@@ -27,8 +27,8 @@ struct PulseAtmosphericBackground: View {
             ZStack {
                 LinearGradient(
                     colors: focused
-                        ? [AppTheme.deepSpace, Color(red: 0.018, green: 0.055, blue: 0.059), AppTheme.deepSpace]
-                        : [AppTheme.surface, Color(red: 0.025, green: 0.082, blue: 0.084), AppTheme.surface],
+                        ? [AppTheme.deepSpace, AppTheme.dynamicColor(light: (0.890, 0.925, 0.922, 1), dark: (0.018, 0.055, 0.059, 1)), AppTheme.deepSpace]
+                        : [AppTheme.surface, AppTheme.dynamicColor(light: (0.910, 0.945, 0.941, 1), dark: (0.025, 0.082, 0.084, 1)), AppTheme.surface],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -178,7 +178,7 @@ struct PulseGlassPlate: View {
                 shape.fill(
                     LinearGradient(
                         stops: [
-                            .init(color: Color.white.opacity(isHero ? 0.07 : 0.025), location: 0),
+                            .init(color: AppTheme.overlay(isHero ? 0.07 : 0.025), location: 0),
                             .init(color: Color.clear, location: 0.48),
                             .init(color: AppTheme.accent.opacity(isHero ? 0.035 : 0.015), location: 1)
                         ],

@@ -350,7 +350,7 @@ struct SessionDetailView: View {
                     // The same badge as the workout screens.
                     Text(superset.badge)
                         .font(.caption.weight(.heavy).monospacedDigit())
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(AppTheme.onAccent)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Capsule().fill(AppTheme.accent))
