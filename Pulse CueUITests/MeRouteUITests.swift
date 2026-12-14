@@ -308,6 +308,18 @@ final class AppearanceUITests: XCTestCase {
         continueAfterFailure = false
     }
 
+    /// App state persists across UI-test launches on a simulator, so a
+    /// failure after choosing ライト must not leave every later test light.
+    override func tearDownWithError() throws {
+        let app = XCUIApplication()
+        app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
+        app.launch()
+        openAppSettings(app)
+        let dark = app.buttons["ダーク"].firstMatch
+        if dark.waitForExistence(timeout: 10) { dark.tap() }
+        app.terminate()
+    }
+
     /// Mean luminance (0…1) of the whole screen, by downscaling it to one pixel.
     private func brightness() -> Double {
         guard let image = XCUIScreen.main.screenshot().image.cgImage else { return -1 }
@@ -328,6 +340,7 @@ final class AppearanceUITests: XCTestCase {
         shot.name = "\(light ? "light" : "dark")-\(screen)"
         shot.lifetime = .keepAlways
         add(shot)
+        print("appearance-brightness \(shot.name ?? "") \(value)")
         if light {
             XCTAssertGreaterThan(value, 0.55, "\(screen) is not light (\(value))", file: file, line: line)
         } else {
@@ -444,6 +457,16 @@ final class AppearanceUITests: XCTestCase {
             free.buttons["セット1を完了"].firstMatch.tap()
             XCTAssertTrue(free.otherElements["freeWorkout.restBar"].waitForExistence(timeout: 10))
             expect(light, "free-workout")
+            // Finish it: an open Free Workout is a draft on disk, and later
+            // suites expect 「フリーワークアウトを開始」, not 「再開」.
+            free.buttons["休憩を終了"].firstMatch.tap()
+            free.buttons["終了"].firstMatch.tap()
+            let save = free.buttons["終了して保存"]
+            XCTAssertTrue(save.waitForExistence(timeout: 10))
+            save.tap()
+            let finished = free.buttons["workout-completion-done"]
+            XCTAssertTrue(finished.waitForExistence(timeout: 15))
+            finished.tap()
             free.terminate()
 
             let settings = XCUIApplication()

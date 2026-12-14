@@ -1316,6 +1316,9 @@ struct FreeWorkoutRestBar: View {
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(AppTheme.restIce.opacity(0.35), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("freeWorkout.restBar")
+        // The bar is a dark instrument in both appearances: its secondary
+        // text and ice controls must resolve against the dark palette.
+        .environment(\.colorScheme, .dark)
     }
 
     /// The full dial, still above 「種目を追加」 and still not modal.
@@ -1376,6 +1379,9 @@ struct FreeWorkoutRestBar: View {
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(AppTheme.restIce.opacity(0.3), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("freeWorkout.restBar")
+        // The bar is a dark instrument in both appearances: its secondary
+        // text and ice controls must resolve against the dark palette.
+        .environment(\.colorScheme, .dark)
     }
 
     /// This rest's own time, kept apart from the exercise's setting: ±15
