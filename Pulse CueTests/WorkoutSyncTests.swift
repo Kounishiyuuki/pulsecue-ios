@@ -729,3 +729,143 @@ struct WorkoutSyncTests {
         #expect(plan.sessions.count == 1 && plan.stepResults.count == 1)
     }
 }
+
+/// What a pulled set's metadata reads as in History. A pulled record is
+/// restored exactly as the server sent it; values the app could not have
+/// recorded are read as absent, never guessed or clamped (#250, #256, #263,
+/// #300).
+@MainActor
+struct PulledSetMetadataReadTests {
+    private func restore(_ results: [WorkoutSyncStepResultRecord], session sid: UUID) throws -> (ModelContext, [StepResult]) {
+        let (context, rows, _) = try restoreKeepingJournal(results, session: sid)
+        return (context, rows)
+    }
+
+    private func restoreKeepingJournal(_ results: [WorkoutSyncStepResultRecord], session sid: UUID) throws
+        -> (ModelContext, [StepResult], WorkoutSyncJournal) {
+        let context = ModelContext(try WorkoutSyncTests.makeContainer())
+        var journal = WorkoutSyncJournal(accountID: WorkoutSyncTests.account)
+        _ = try WorkoutSyncTests.engine().applyPull(
+            WorkoutSyncTests.page(seq: 1, sessions: [WorkoutSyncTests.serverSession(sid)], results: results),
+            journal: &journal, in: context)
+        let rows = try context.fetch(FetchDescriptor<StepResult>())
+        #expect(rows.count == results.count)
+        return (context, rows, journal)
+    }
+
+    private func row(_ rows: [StepResult], _ record: WorkoutSyncStepResultRecord) throws -> StepResult {
+        try #require(rows.first { $0.id.uuidString == record.id })
+    }
+
+    // #256
+
+    @Test func everyRecordableRIRReadsBack() throws {
+        let sid = UUID()
+        let records = (0...4).map { value in WorkoutSyncTests.serverResult(session: sid.uuidString, index: value) { $0.repsInReserve = value } }
+            + [WorkoutSyncTests.serverResult(session: sid.uuidString, index: 5) { $0.repsInReserve = nil }]
+        let (_, rows) = try restore(records, session: sid)
+        #expect(try records.map { try SessionHistoryPresentation.setRIRText(row(rows, $0)) }
+                == ["RIR 0", "RIR 1", "RIR 2", "RIR 3", "RIR 4+", nil])
+    }
+
+    @Test func anRIRTheAppCannotRecordIsKeptAsSentButReadsAsNone() throws {
+        let sid = UUID()
+        let five = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 0) { $0.repsInReserve = 5 }
+        let negative = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 1) { $0.repsInReserve = -1 }
+        let (_, rows) = try restore([five, negative], session: sid)
+        // The rest of the set is restored; only the RIR is unreadable.
+        #expect(try row(rows, five).repsInReserve == 5 && row(rows, five).actualReps == 8)
+        #expect(try SessionHistoryPresentation.setRIRText(row(rows, five)) == nil)
+        #expect(try SessionHistoryPresentation.setRIRText(row(rows, negative)) == nil)
+        #expect(try !SessionHistoryPresentation.setAccessibilityLabel(row(rows, five)).contains("RIR"))
+    }
+
+    @Test func aTimedOrSkippedSetNeverShowsAnRIRItWasSent() throws {
+        let sid = UUID()
+        let timed = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 0) {
+            $0.exerciseIdAtExecution = "treadmill_warmup"; $0.exerciseName = "トレッドミルウォームアップ"; $0.reps = nil; $0.weightKg = nil
+            $0.durationSeconds = 45; $0.repsInReserve = 2
+        }
+        let skipped = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 1) { $0.done = false; $0.repsInReserve = 1 }
+        let (_, rows) = try restore([timed, skipped], session: sid)
+        #expect(try SessionHistoryPresentation.setRIRText(row(rows, timed)) == nil)
+        #expect(try SessionHistoryPresentation.setRIRText(row(rows, skipped)) == nil)
+    }
+
+    // #263
+
+    @Test func aTimedSetSentAsAWarmupReadsAsAPlainSet() throws {
+        let sid = UUID()
+        let timed = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 0) {
+            $0.exerciseIdAtExecution = "treadmill_warmup"; $0.exerciseName = "トレッドミルウォームアップ"; $0.reps = nil; $0.durationSeconds = 45
+            $0.setType = "warmup"
+        }
+        let (_, rows) = try restore([timed], session: sid)
+        let restored = try row(rows, timed)
+        #expect(restored.setTypeRaw == "warmup")
+        let groups = SessionHistoryPresentation.groupedResults(results: rows, steps: [])
+        let labels = SessionHistoryPresentation.setLabels(try #require(groups.first))
+        #expect(labels[restored.id] == .working(1))
+    }
+
+    @Test func aWarmupAndAnUnknownTypeRoundTripAsSentOnARepCountedSet() throws {
+        let sid = UUID()
+        let warmup = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 0) { $0.setType = "warmup" }
+        let unknown = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 1) { $0.setType = "cluster" }
+        let (context, rows, journal) = try restoreKeepingJournal([warmup, unknown], session: sid)
+        #expect(try row(rows, warmup).setType == .warmup)
+        #expect(try row(rows, unknown).setTypeRaw == "cluster" && row(rows, unknown).setType == .working)
+        // Restored as acknowledged: an unknown kind is not rewritten and sent back.
+        #expect(try WorkoutSyncTests.engine().pushPlan(journal: journal, in: context).stepResults.isEmpty)
+    }
+
+    // #250
+
+    @Test func aTimedSetsDurationReadsBackAndASkippedOneShowsNoTime() throws {
+        let sid = UUID()
+        let legacy = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 0) {
+            $0.exerciseIdAtExecution = "treadmill_warmup"; $0.exerciseName = "トレッドミルウォームアップ"; $0.reps = nil; $0.durationSeconds = nil
+        }
+        let timed = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 1) {
+            $0.exerciseIdAtExecution = "treadmill_warmup"; $0.exerciseName = "トレッドミルウォームアップ"; $0.reps = nil; $0.durationSeconds = 45
+        }
+        let skipped = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 2) {
+            $0.exerciseIdAtExecution = "treadmill_warmup"; $0.exerciseName = "トレッドミルウォームアップ"; $0.reps = nil
+            $0.durationSeconds = nil; $0.done = false
+        }
+        let (_, rows) = try restore([legacy, timed, skipped], session: sid)
+        #expect(try SessionHistoryPresentation.setValueText(row(rows, legacy)) == ProgressionPresentation.performedText)
+        #expect(try row(rows, timed).actualDurationSeconds == 45)
+        #expect(try SessionHistoryPresentation.setValueText(row(rows, timed)) == SetDuration.text(45))
+        let skippedText = try SessionHistoryPresentation.setValueText(row(rows, skipped))
+        #expect(skippedText != ProgressionPresentation.performedText && skippedText != SetDuration.text(45))
+    }
+
+    // #300
+
+    @Test func aPulledSupersetIsShownAndAnInconsistentOneIsShownPlain() throws {
+        let sid = UUID(), group = UUID(), other = UUID()
+        let a = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 0) {
+            $0.exerciseIdAtExecution = "bench_press"; $0.supersetGroupIdAtExecution = group.uuidString; $0.supersetPositionAtExecution = 0
+        }
+        let b = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 0) {
+            $0.exerciseIdAtExecution = "barbell_row"; $0.exerciseName = "ベントオーバーロウ"
+            $0.supersetGroupIdAtExecution = group.uuidString; $0.supersetPositionAtExecution = 1
+        }
+        // One exercise whose sets name two groups: nothing is guessed.
+        let c1 = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 0) {
+            $0.exerciseIdAtExecution = "squat"; $0.exerciseName = "スクワット"; $0.supersetGroupIdAtExecution = other.uuidString
+        }
+        var c2 = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 1) {
+            $0.exerciseIdAtExecution = "squat"; $0.exerciseName = "スクワット"; $0.supersetGroupIdAtExecution = UUID().uuidString
+        }
+        c2.stepId = c1.stepId
+        let (_, rows) = try restore([a, b, c1, c2], session: sid)
+        let laid = SessionHistoryPresentation.supersets(SessionHistoryPresentation.groupedResults(results: rows, steps: []))
+        let tagged = laid.order.filter { laid.tags[$0.id] != nil }
+        #expect(tagged.count == 2)
+        #expect(Set(tagged.compactMap { laid.tags[$0.id]?.badge }) == ["A1", "A2"])
+        let squat = try #require(laid.order.first { $0.results.contains { $0.exerciseIdAtExecution == "squat" } })
+        #expect(laid.tags[squat.id] == nil)
+    }
+}
