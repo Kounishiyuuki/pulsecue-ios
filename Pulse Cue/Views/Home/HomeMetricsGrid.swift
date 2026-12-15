@@ -33,62 +33,81 @@ struct HomeMetricsGrid: View {
     let onOpenField: (DayLogField) -> Void
 
     var body: some View {
-        let columns = [
-            GridItem(.flexible(), spacing: 12),
-            GridItem(.flexible(), spacing: 12)
-        ]
-        return LazyVGrid(columns: columns, spacing: 12) {
-            metricCard(
-                icon: "fork.knife",
-                title: "摂取",
-                value: HomeIntakeTile.displayedKcal(for: nutritionSummary)
-                    .map { NumberFormat.int($0) },
-                unit: "kcal",
-                accent: Color(red: 0.32, green: 0.66, blue: 0.97),
-                field: .nutrition,
-                targetSubtitle: kcalSubtitle(
-                    current: HomeIntakeTile.displayedKcal(for: nutritionSummary),
-                    target: nutritionSummary.targetKcal
-                ),
-                action: HomeIntakeTile.opensNutrition(for: nutritionSummary)
-                    ? onOpenNutrition
-                    : nil,
-                actionHint: HomeIntakeTile.accessibilityHint(for: nutritionSummary)
-            )
-            metricCard(
-                icon: "flame.fill",
-                title: "消費",
-                value: todayLog?.exerciseCalories.map { NumberFormat.int($0) },
-                unit: "kcal",
-                accent: Color(red: 0.41, green: 0.56, blue: 0.96),
-                field: .workout,
-                targetSubtitle: kcalSubtitle(
-                    current: todayLog?.exerciseCalories,
-                    target: targets.exerciseCalories
-                )
-            )
-            metricCard(
-                icon: "moon.fill",
-                title: "睡眠",
-                value: todayLog?.sleepMinutes.map { NumberFormat.sleepDuration(minutes: $0) },
-                unit: nil,
-                accent: Color(red: 0.49, green: 0.45, blue: 0.97),
-                field: .sleep,
-                targetSubtitle: sleepSubtitle(
-                    current: todayLog?.sleepMinutes,
-                    target: targets.sleepMinutes
-                )
-            )
-            metricCard(
-                icon: "scalemass.fill",
-                title: "体重",
-                value: todayLog?.weightKg.map { NumberFormat.weight($0) },
-                unit: "kg",
-                accent: Color(red: 0.67, green: 0.45, blue: 0.96),
-                field: .weight,
-                targetSubtitle: weightGoalSubtitle
-            )
+        // A plain Grid, not LazyVGrid: four fixed cards gain nothing from lazy
+        // realization, and on iOS 27 LazyVGrid left its first row (摂取 / 消費)
+        // out of the accessibility tree while still drawing it (#321).
+        Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+            GridRow {
+                intakeCard
+                burnCard
+            }
+            GridRow {
+                sleepCard
+                weightCard
+            }
         }
+    }
+
+    private var intakeCard: some View {
+        metricCard(
+            icon: "fork.knife",
+            title: "摂取",
+            value: HomeIntakeTile.displayedKcal(for: nutritionSummary)
+                .map { NumberFormat.int($0) },
+            unit: "kcal",
+            accent: Color(red: 0.32, green: 0.66, blue: 0.97),
+            field: .nutrition,
+            targetSubtitle: kcalSubtitle(
+                current: HomeIntakeTile.displayedKcal(for: nutritionSummary),
+                target: nutritionSummary.targetKcal
+            ),
+            action: HomeIntakeTile.opensNutrition(for: nutritionSummary)
+                ? onOpenNutrition
+                : nil,
+            actionHint: HomeIntakeTile.accessibilityHint(for: nutritionSummary)
+        )
+    }
+
+    private var burnCard: some View {
+        metricCard(
+            icon: "flame.fill",
+            title: "消費",
+            value: todayLog?.exerciseCalories.map { NumberFormat.int($0) },
+            unit: "kcal",
+            accent: Color(red: 0.41, green: 0.56, blue: 0.96),
+            field: .workout,
+            targetSubtitle: kcalSubtitle(
+                current: todayLog?.exerciseCalories,
+                target: targets.exerciseCalories
+            )
+        )
+    }
+
+    private var sleepCard: some View {
+        metricCard(
+            icon: "moon.fill",
+            title: "睡眠",
+            value: todayLog?.sleepMinutes.map { NumberFormat.sleepDuration(minutes: $0) },
+            unit: nil,
+            accent: Color(red: 0.49, green: 0.45, blue: 0.97),
+            field: .sleep,
+            targetSubtitle: sleepSubtitle(
+                current: todayLog?.sleepMinutes,
+                target: targets.sleepMinutes
+            )
+        )
+    }
+
+    private var weightCard: some View {
+        metricCard(
+            icon: "scalemass.fill",
+            title: "体重",
+            value: todayLog?.weightKg.map { NumberFormat.weight($0) },
+            unit: "kg",
+            accent: Color(red: 0.67, green: 0.45, blue: 0.96),
+            field: .weight,
+            targetSubtitle: weightGoalSubtitle
+        )
     }
 
     // MARK: - Subtitles
