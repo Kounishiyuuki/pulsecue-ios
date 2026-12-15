@@ -433,6 +433,8 @@ final class WorkoutSyncCoordinator: ObservableObject {
             case let .rejected(_, code): return fail(.rejected(code ?? "rejected"), journal: journal, engine: engine, context: context)
             }
         } catch {
+            // A pass that outlived its account says nothing about the next.
+            guard alive() else { return .scopeChanged }
             return fail(.saveFailed)
         }
     }
