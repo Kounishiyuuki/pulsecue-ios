@@ -712,15 +712,21 @@ struct StepResultValues {
         result.done = done
         result.actualReps = record.reps
         result.weightKg = record.weightKg
-        result.actualDurationSeconds = record.durationSeconds
         result.memo = record.memo
-        result.repsInReserve = record.repsInReserve
+        // Metadata the record does not speak for keeps the local value; a
+        // value that is valid but does not fit the set (an RIR on a timed
+        // set) is kept as sent and left out where it is read.
+        let unspecified = record.unspecifiedMetadata.keys
+        if !unspecified.contains(.durationSeconds) { result.actualDurationSeconds = record.durationSeconds }
+        if !unspecified.contains(.repsInReserve) { result.repsInReserve = record.repsInReserve }
         // Kept as sent: an unknown kind stays unknown (and reads as working).
-        result.setTypeRaw = record.setType
+        if !unspecified.contains(.setType) { result.setTypeRaw = record.setType }
         // As sent, never re-linked: the app reads an invalid parent as invalid.
-        result.dropParentResultId = dropParent
-        result.supersetGroupIdAtExecution = supersetGroup
-        result.supersetPositionAtExecution = record.supersetPositionAtExecution
+        if !unspecified.contains(.dropParentResultId) { result.dropParentResultId = dropParent }
+        if !unspecified.contains(.supersetGroupIdAtExecution) { result.supersetGroupIdAtExecution = supersetGroup }
+        if !unspecified.contains(.supersetPositionAtExecution) {
+            result.supersetPositionAtExecution = record.supersetPositionAtExecution
+        }
         result.plannedSetsAtExecution = record.plannedSetsAtExecution
         result.exerciseIdAtExecution = record.exerciseIdAtExecution
         result.exerciseTitleAtExecution = record.exerciseName

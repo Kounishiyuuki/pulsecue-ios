@@ -93,6 +93,23 @@ struct WorkoutSyncStepResultRecord: Codable, Equatable {
     var plannedSetsAtExecution: Int?
     var exerciseIdAtExecution: String?
     var deleted: Bool
+    /// Set metadata this record does not speak for: a key the payload left
+    /// out, or a value of the wrong type (an RIR of 1.5). Applying the record
+    /// keeps the local value of each, so a sender that lacks a field never
+    /// erases it and one unreadable value never fails the whole page. Read
+    /// from a pull only; never sent, and not part of the record's content.
+    var unspecifiedMetadata = UnspecifiedMetadata()
+
+    struct UnspecifiedMetadata: Equatable {
+        var keys: Set<CodingKeys> = []
+        static func == (_: Self, _: Self) -> Bool { true }
+    }
+
+    /// The optional set metadata (#250, #256, #263, #300).
+    static let metadataKeys: Set<CodingKeys> = [
+        .durationSeconds, .repsInReserve, .setType, .dropParentResultId,
+        .supersetGroupIdAtExecution, .supersetPositionAtExecution,
+    ]
 
     enum CodingKeys: String, CodingKey {
         case id, sessionId, exerciseName, orderIndex, reps, weightKg, durationSeconds, completedAt
@@ -160,13 +177,24 @@ struct WorkoutSyncStepResultRecord: Codable, Equatable {
         orderIndex = try c.decode(Int.self, forKey: .orderIndex)
         reps = try c.decodeIfPresent(Int.self, forKey: .reps)
         weightKg = try c.decodeIfPresent(Double.self, forKey: .weightKg)
-        durationSeconds = try c.decodeIfPresent(Int.self, forKey: .durationSeconds)
         completedAt = try c.decodeIfPresent(Int.self, forKey: .completedAt)
-        repsInReserve = try c.decodeIfPresent(Int.self, forKey: .repsInReserve)
-        setType = try c.decodeIfPresent(String.self, forKey: .setType)
-        dropParentResultId = try c.decodeIfPresent(String.self, forKey: .dropParentResultId)
-        supersetGroupIdAtExecution = try c.decodeIfPresent(String.self, forKey: .supersetGroupIdAtExecution)
-        supersetPositionAtExecution = try c.decodeIfPresent(Int.self, forKey: .supersetPositionAtExecution)
+        // Metadata: absent, explicit null and unreadable are three things.
+        // Null clears; absent and unreadable leave the local value alone.
+        var unspecified = Set<CodingKeys>()
+        func metadata<T: Decodable>(_ type: T.Type, _ key: CodingKeys) -> T? {
+            guard c.contains(key) else { unspecified.insert(key); return nil }
+            if (try? c.decodeNil(forKey: key)) == true { return nil }
+            if let value = try? c.decode(type, forKey: key) { return value }
+            unspecified.insert(key)
+            return nil
+        }
+        durationSeconds = metadata(Int.self, .durationSeconds)
+        repsInReserve = metadata(Int.self, .repsInReserve)
+        setType = metadata(String.self, .setType)
+        dropParentResultId = metadata(String.self, .dropParentResultId)
+        supersetGroupIdAtExecution = metadata(String.self, .supersetGroupIdAtExecution)
+        supersetPositionAtExecution = metadata(Int.self, .supersetPositionAtExecution)
+        unspecifiedMetadata = UnspecifiedMetadata(keys: unspecified)
         stepId = try c.decodeIfPresent(String.self, forKey: .stepId)
         setIndex = try c.decodeIfPresent(Int.self, forKey: .setIndex)
         done = try c.decodeIfPresent(Bool.self, forKey: .done)

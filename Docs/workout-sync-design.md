@@ -71,6 +71,14 @@ iOS client: `feature/workout-sync-client`（Draft PR）
 
 1. **scope と権限の確認**: scope が `.account(id)` で、grant と token が揃っていることを確認する。
 2. **capability の確認**: 空の upload を送り、`setMetadataVersion` と `revisionVersion` を確認する。旧 server には何も送らない。
+   - 旧 server との互換同期は行わない（#256 で決定）。旧 server の間は、次のように動く。
+     - ローカルでの記録は続けられる。
+     - 未同期のデータは失わない。
+     - メタデータの欠けた record は送らない。
+     - ack も cursor も進めない。
+     - 「すべて同期済み」とは表示しない（`serverNotSupported`）。
+   - 対応する server に戻ったら、次の同期で未同期分をまとめて送る。
+   - テスト: `anOlderServerStopsSafelyAndASupportingOneResumes`。
 3. **push**: 未同期 record を、session を先にして 500 件ずつ送る。
    - `accepted` の record は、送った内容を ack として journal に記録する。delete なら tombstone を確定する。
    - 送信中にローカルで変更された record は、内容が ack と違うので未同期のまま残る。
@@ -117,6 +125,18 @@ iOS client: `feature/workout-sync-client`（Draft PR）
   - server は、親が分かっている範囲で `DropParentLink.canBeParent` と同じ規則を検証する。
   - 親が未到着・削除済み・後から不正だと分かった場合、client は送られた値のまま保存し、別の親へは付け替えない。アプリはそのリンクを「無効」として読む。
 - **Superset**: 記録時点の値（AtExecution）をそのまま往復させる。
+- **Set のメタデータの受信**（duration・RIR・Set Type・Drop 親・Superset。#250 / #256 / #263）: 受信時は次の4つを区別する。
+  - **項目がない**: ローカルの値を残す（その項目を持たない送信元が消さないため）。
+  - **明示的な `null`**: その値を消す。Skip・RIR の解除・Working への戻しは、この `null` で別端末に届く。
+  - **有効だが、その set に当てはまらない値**（時間計測種目の RIR・Warm-up など）: 受け取ったとおりに保存する。History・前回実績・Progressive Overload は、その値を表示にも計算にも使わない。受信側の判断だけで消すと、再同期のときに他の端末のデータまで消えてしまうため。
+  - **範囲外・型が不正な値**（RIR 5、RIR 1.5 など）:
+    - 範囲外の整数は受け取ったとおりに保存し、読むときは「なし」として扱う（`RepsInReserve.isValid`。4+ に丸めない）。
+    - 型が不正な値は読めないため、その項目だけを「項目がない」と同じに扱う。ローカルの値は残し、ページ全体と set のほかの値は通常どおり適用する。
+    - どちらの場合も、それが理由で再送することはない。server は upload の時点で両方を拒否する。
+- **ユーザーによる記録・編集**: `StepResultWriter` の規則に従う。
+  - Skip した set には duration・RIR を残さない。完了から Skip へ変更した場合も同じ。
+  - 時間計測種目には RIR・Set Type を付けない。
+  - 過去に別の client が書いた不整合な行（Skip されているのに duration がある行など）は、受信時に自動で消さない。完了かどうかは `done` で判断する。
 
 ## 6. Routine / Step 同期（#306）
 
