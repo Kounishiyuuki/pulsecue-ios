@@ -193,8 +193,21 @@ final class WorkoutSyncCoordinator: ObservableObject {
         accountInScope = Self.accountID(of: authority.scope)
         authority.addObserver { [weak self] scope in
             Task { @MainActor in
-                self?.accountInScope = Self.accountID(of: scope)
-                self?.requestSync()
+                guard let self else { return }
+                let account = Self.accountID(of: scope)
+                if account != self.accountInScope {
+                    // What is on screen was the previous account's: cleared
+                    // before anything else can show it, then recounted for
+                    // the new one. A pass it was running stops at its next
+                    // check and writes no status.
+                    self.status = Status()
+                    if account != nil, self.isEnabled() {
+                        self.status.phase = .idle
+                        self.refreshPending()
+                    }
+                }
+                self.accountInScope = account
+                self.requestSync()
             }
         }
     }
@@ -668,7 +681,13 @@ extension WorkoutSyncCoordinator {
     @discardableResult
     func claimRoutine(_ id: UUID) -> Bool {
         guard let accountID = currentAccountID, !running else { return false }
-        guard (try? RoutineOwnershipClaim.claim(id, for: accountID, in: container.mainContext)) == true else { return false }
+        do {
+            guard try RoutineOwnershipClaim.claim(id, for: accountID, in: container.mainContext) else { return false }
+        } catch {
+            // Not "already changed": the save failed. Kept apart in the log.
+            print("[WorkoutSync] claiming routine failed to save: \(error)")
+            return false
+        }
         refreshPending()
         requestSync()
         return true

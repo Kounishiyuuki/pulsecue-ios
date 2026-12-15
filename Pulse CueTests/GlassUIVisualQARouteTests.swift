@@ -59,6 +59,8 @@ struct GlassUIVisualQARouteTests {
             "onboarding",
             "first-launch-waiting",
             "login",
+            "sync-settings",
+            "sync-conflict-detail",
         ])
         for route in GlassUIVisualQARoute.allCases {
             let args = ["Pulse Cue", argument, route.rawValue]

@@ -1130,6 +1130,32 @@ struct WorkoutSyncGeneralAvailabilityTests {
         #expect(api.uploads.flatMap { $0.sessions.map(\.record.id) } == sent)
     }
 
+    /// Review finding: right after a switch, before any pass of B's, the
+    /// screen still said A was 同期済み, with A's time.
+    @Test func switchingAccountsNeverShowsThePreviousAccountsStatus() async throws {
+        let a = UUID(), b = UUID()
+        defer { Self.cleanUp(a, b) }
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        T.session(context, owner: a)
+        T.result(context, T.session(context, owner: b), owner: b)
+        try context.save()
+        let authority = WorkoutScopeAuthority(scope: .account(a))
+        let c = try Self.gated(container, T.ScriptedAPI(), authority, journals: T.journalStore())
+        c.setTurnedOn(true)
+        #expect(await c.syncNow() == .completed)
+        #expect(c.status.isFullySynced && c.status.lastSyncedAt != nil)
+        WorkoutSyncFeature.setUserPreference(true, for: b)
+
+        authority.update(.account(b))
+        for _ in 0..<200 where c.accountInScope != b { await Task.yield() }
+        #expect(c.accountInScope == b)
+        #expect(!c.status.isFullySynced)
+        #expect(c.status.lastSyncedAt == nil)
+        #expect(c.status.pending.unsynced == 2)
+        #expect(!WorkoutSyncStatusView.summary(c.status).contains("同期済み"))
+    }
+
     @Test func turningOffKeepsEverythingAndTurningOnContinuesWithoutResending() async throws {
         let a = UUID()
         defer { Self.cleanUp(a) }

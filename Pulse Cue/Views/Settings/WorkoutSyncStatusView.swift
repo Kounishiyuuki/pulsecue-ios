@@ -258,6 +258,7 @@ struct SyncConflictDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var pending: WorkoutSyncEngine.Resolution?
     @State private var message: String?
+    @State private var openedFor: UUID?
 
     var body: some View {
         List {
@@ -294,6 +295,11 @@ struct SyncConflictDetailView: View {
         }
         .navigationTitle(item.title)
         .navigationBarTitleDisplayMode(.inline)
+        // Shown for the account it was opened under, and for no other.
+        .onAppear { openedFor = coordinator.accountInScope }
+        .onReceive(coordinator.$accountInScope) { account in
+            if let openedFor, account != openedFor { dismiss() }
+        }
         .confirmationDialog(confirmTitle, isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), titleVisibility: .visible) {
             if let resolution = pending {
                 Button(resolution == .useLocal ? "この端末の内容を残す" : (item.serverDeleted ? "削除する" : "クラウドの内容を使う"),
@@ -385,6 +391,7 @@ struct UndeterminedRoutinesView: View {
         .navigationTitle("所有者が未確定のルーティン")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { items = coordinator.undeterminedRoutines() }
+        .onReceive(coordinator.$status) { _ in items = coordinator.undeterminedRoutines() }
         .confirmationDialog("「\(claiming?.name ?? "")」をこのアカウントのルーティンにしますか？",
                             isPresented: Binding(get: { claiming != nil }, set: { if !$0 { claiming = nil } }),
                             titleVisibility: .visible) {
