@@ -58,4 +58,78 @@ struct AppThemeContrastTests {
         let ratio = contrastWithWhite(resolved(AppTheme.accent, .dark))
         #expect(ratio < 4.5)
     }
+
+    // MARK: - Two-colour contrast (Appearance)
+
+    private func contrast(_ a: Color, on b: Color, _ style: UIUserInterfaceStyle) -> Double {
+        let la = luminance(resolved(a, style)), lb = luminance(resolved(b, style))
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func textRolesClearAAOnBothSurfaces(_ style: UIUserInterfaceStyle) {
+        for bg in [AppTheme.surface, AppTheme.surfaceCard] {
+            #expect(contrast(AppTheme.textPrimary, on: bg, style) >= 7)
+            #expect(contrast(AppTheme.textSecondary, on: bg, style) >= 4.5)
+        }
+    }
+
+    @Test func lightAccentReadsAsTextOnACard() {
+        #expect(contrast(AppTheme.accent, on: AppTheme.surfaceCard, .light) >= 4.5)
+    }
+
+    @Test(arguments: [UIUserInterfaceStyle.light, .dark])
+    func onAccentClearsAAOnTheAccent(_ style: UIUserInterfaceStyle) {
+        #expect(contrast(AppTheme.onAccent, on: AppTheme.accent, style) >= 4.5)
+    }
+
+    /// Dark is what shipped: its resolved values must not drift.
+    @Test func darkPaletteIsUnchanged() {
+        func rgb(_ c: Color) -> [Int] {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            resolved(c, .dark).getRed(&r, green: &g, blue: &b, alpha: &a)
+            return [r, g, b, a].map { Int(($0 * 1000).rounded()) }
+        }
+        #expect(rgb(AppTheme.surface) == [27, 63, 67, 1000])
+        #expect(rgb(AppTheme.surfaceCard) == [55, 118, 122, 1000])
+        #expect(rgb(AppTheme.accent) == [322, 820, 820, 1000])
+        #expect(rgb(AppTheme.textPrimary) == [902, 941, 929, 1000])
+        #expect(rgb(AppTheme.textSecondary) == [596, 690, 675, 1000])
+        #expect(rgb(AppTheme.deepSpace) == [12, 35, 39, 1000])
+        #expect(rgb(AppTheme.overlay(0.08)) == [1000, 1000, 1000, 80])
+        #expect(rgb(AppTheme.screenBottom) == [0, 0, 0, 1000])
+        #expect(rgb(AppTheme.onAccent) == [0, 0, 0, 1000])
+    }
+
+    // MARK: - Appearance preference
+
+    @Test func nothingStoredOrAnUnknownValueIsDark() {
+        #expect(AppearancePreference(stored: nil) == .dark)
+        #expect(AppearancePreference(stored: "") == .dark)
+        #expect(AppearancePreference(stored: "sepia") == .dark)
+        #expect(AppearancePreference(stored: "Light") == .dark)
+        #expect(AppearancePreference.defaultValue == .dark)
+    }
+
+    @Test func eachChoiceRoundTripsAndMapsToItsScheme() {
+        for option in AppearancePreference.allCases {
+            #expect(AppearancePreference(stored: option.rawValue) == option)
+        }
+        #expect(AppearancePreference.dark.colorScheme == .dark)
+        #expect(AppearancePreference.light.colorScheme == .light)
+        #expect(AppearancePreference.system.colorScheme == nil)
+        #expect(AppearancePreference.allCases.map(\.title) == ["ダーク", "ライト", "システム"])
+    }
+
+    /// Stored in standard defaults under its own key, so signing in or out
+    /// (which clears account state, never this key) leaves it alone.
+    @Test func theChoiceIsKeptInDefaultsUnderItsOwnKey() throws {
+        let suite = "appearance-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(AppearancePreference.light.rawValue, forKey: AppearancePreference.storageKey)
+        let reread = try #require(UserDefaults(suiteName: suite))
+        #expect(AppearancePreference(stored: reread.string(forKey: AppearancePreference.storageKey)) == .light)
+        #expect(AppearancePreference.storageKey == "appearance.preference")
+    }
 }

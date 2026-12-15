@@ -276,7 +276,7 @@ struct ProfileOnboardingView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
+        .pulsePreferredColorScheme()
         .task {
             guard draft == nil else { return }
             let profile = UserProfileStore.profile(for: scope, modelContext: modelContext)

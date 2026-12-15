@@ -72,7 +72,7 @@ struct PlateCalculatorSheet: View {
                 Text("このセットは移動・記録・終了などで変わったため、重量は変更していません。")
             }
         }
-        .preferredColorScheme(.dark)
+        .pulsePreferredColorScheme()
     }
 
     // MARK: Sections
@@ -274,7 +274,7 @@ private struct BarbellDiagram: View {
                     .overlay {
                         Text(SetWeight.number(kg))
                             .font(.system(size: 9, weight: .bold).monospacedDigit())
-                            .foregroundStyle(.black)
+                            .foregroundStyle(AppTheme.onAccent)
                             .rotationEffect(.degrees(-90))
                             .fixedSize()
                     }

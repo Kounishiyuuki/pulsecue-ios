@@ -61,7 +61,7 @@ struct RunnerView: View {
         }
         .navigationTitle(runnerViewModel.currentStep?.title ?? "ワークアウト")
         .navigationBarTitleDisplayMode(.inline)
-        .preferredColorScheme(.dark)
+        .pulsePreferredColorScheme()
         .safeAreaInset(edge: .bottom) {
             if runnerViewModel.isRunning {
                 actionBar
@@ -196,7 +196,7 @@ struct RunnerView: View {
 
     private var backgroundLayer: some View {
         LinearGradient(
-            colors: [AppTheme.deepSpace.opacity(0.82), Color.black],
+            colors: [AppTheme.deepSpace.opacity(0.82), AppTheme.screenBottom],
             startPoint: .top,
             endPoint: .bottom
         )
@@ -489,7 +489,7 @@ struct RunnerView: View {
             }
             .padding(.vertical, 10)
             .padding(.horizontal, 12)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.04)))
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(AppTheme.overlay(0.04)))
         } else {
             Button {
                 beginWeightEntry()
@@ -514,7 +514,7 @@ struct RunnerView: View {
                 .padding(.horizontal, 12)
                 .frame(minWidth: 64, minHeight: 44)
                 .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : AppTheme.accent)
-                .background(Capsule().fill(Color.white.opacity(0.055)))
+                .background(Capsule().fill(AppTheme.overlay(0.055)))
                 .overlay(Capsule().strokeBorder(AppTheme.separator.opacity(0.45), lineWidth: 1))
         }
         .buttonStyle(.plain)
@@ -606,7 +606,7 @@ struct RunnerView: View {
                 .font(.system(size: 19, weight: .semibold))
                 .frame(width: 52, height: 52)
                 .foregroundStyle(disabled ? Color.secondary.opacity(0.35) : AppTheme.accent)
-                .background(Circle().fill(Color.white.opacity(0.055)))
+                .background(Circle().fill(AppTheme.overlay(0.055)))
                 .overlay(Circle().strokeBorder(AppTheme.separator.opacity(0.45), lineWidth: 1))
         }
         .buttonStyle(.plain)
@@ -624,7 +624,7 @@ struct RunnerView: View {
                 .padding(.horizontal, 12)
                 .frame(minWidth: 64, minHeight: 52)
                 .foregroundStyle(AppTheme.accent)
-                .background(Capsule().fill(Color.white.opacity(0.055)))
+                .background(Capsule().fill(AppTheme.overlay(0.055)))
                 .overlay(Capsule().strokeBorder(AppTheme.separator.opacity(0.45), lineWidth: 1))
         }
         .buttonStyle(.plain)
@@ -707,7 +707,7 @@ struct RunnerView: View {
                     }
                 }
                 if let suggestion = runnerViewModel.progression {
-                    Divider().overlay(Color.white.opacity(0.08))
+                    Divider().overlay(AppTheme.overlay(0.08))
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { suggestionLabel(suggestion); Spacer(minLength: 8); applySuggestionButton }
                         VStack(alignment: .leading, spacing: 8) { suggestionLabel(suggestion); applySuggestionButton }
@@ -998,7 +998,7 @@ struct RunnerView: View {
 
     private var focusCardBackground: some View {
         RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .fill(Color.black.opacity(0.34))
+            .fill(AppTheme.focusWell)
     }
 
     private var focusCardStroke: some View {

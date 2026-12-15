@@ -78,7 +78,7 @@ enum SettingsChrome {
         LinearGradient(
             colors: colorScheme == .dark
                 ? [AppTheme.iceLight, AppTheme.reflectedBlue]
-                : [AppTheme.deepGlass, AppTheme.reflectedBlue],
+                : [AppTheme.accentFilled, AppTheme.edgeBlue],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
@@ -140,10 +140,10 @@ enum SettingsChrome {
             .padding(12)
             .background(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.white.opacity(0.09))
+                    .fill(AppTheme.overlay(0.09))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(.white.opacity(0.30), lineWidth: 0.6)
+                            .strokeBorder(AppTheme.overlay(0.30), lineWidth: 0.6)
                     )
             )
         }
@@ -177,10 +177,10 @@ enum SettingsChrome {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.white.opacity(0.09))
+                .fill(AppTheme.overlay(0.09))
                 .overlay(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(.white.opacity(0.30), lineWidth: 0.6)
+                        .strokeBorder(AppTheme.overlay(0.30), lineWidth: 0.6)
                 )
         )
     }

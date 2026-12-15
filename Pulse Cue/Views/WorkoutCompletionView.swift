@@ -96,7 +96,7 @@ struct WorkoutCompletionView: View {
         .frame(maxWidth: .infinity)
         .background(
             RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
-                .fill(Color.black.opacity(0.34))
+                .fill(AppTheme.focusWell)
         )
         .overlay(
             RoundedRectangle(cornerRadius: AppTheme.cardRadius, style: .continuous)
@@ -145,7 +145,7 @@ struct WorkoutCompletionView: View {
     }
 
     private var divider: some View {
-        Divider().overlay(Color.white.opacity(0.08))
+        Divider().overlay(AppTheme.overlay(0.08))
     }
 
     @ViewBuilder
@@ -215,5 +215,5 @@ struct WorkoutCompletionView: View {
             onDone: {}
         )
     }
-    .preferredColorScheme(.dark)
+    .pulsePreferredColorScheme()
 }

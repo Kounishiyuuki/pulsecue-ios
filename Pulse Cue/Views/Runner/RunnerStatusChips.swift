@@ -209,6 +209,8 @@ struct RestTimerDial: View {
         }
         .frame(width: diameter, height: diameter)
         .animation(reduceMotion ? nil : .linear(duration: 1), value: clamped)
+        // A dark instrument in both appearances (see `AppTheme.restInstrument`).
+        .environment(\.colorScheme, .dark)
     }
 
     /// Sixty ticks, lit ice-blue for the part of the rest still to run, the

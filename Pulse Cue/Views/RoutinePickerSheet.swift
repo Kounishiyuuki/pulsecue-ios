@@ -32,7 +32,7 @@ struct RoutinePickerSheet: View {
         NavigationStack {
             ZStack {
                 LinearGradient(
-                    colors: [AppTheme.deepSpace.opacity(0.96), Color.black],
+                    colors: [AppTheme.deepSpace.opacity(0.96), AppTheme.screenBottom],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -84,7 +84,7 @@ struct RoutinePickerSheet: View {
                 Text("「\(routine.name)」と種目内容を削除します。この操作は取り消せません。")
             }
         }
-        .preferredColorScheme(.dark)
+        .pulsePreferredColorScheme()
     }
 
     private var intro: some View {
@@ -187,7 +187,7 @@ struct RoutinePickerSheet: View {
             }
             .buttonStyle(.plain)
 
-            Divider().overlay(Color.white.opacity(0.08))
+            Divider().overlay(AppTheme.overlay(0.08))
 
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { cardActions(routine) }
@@ -200,7 +200,7 @@ struct RoutinePickerSheet: View {
                 .fill(AppTheme.surfaceCard.opacity(0.96))
                 .overlay {
                     RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(routine.isPinned ? AppTheme.accent.opacity(0.28) : Color.white.opacity(0.06), lineWidth: 1)
+                        .stroke(routine.isPinned ? AppTheme.accent.opacity(0.28) : AppTheme.overlay(0.06), lineWidth: 1)
                 }
         )
     }
@@ -246,7 +246,7 @@ struct RoutinePickerSheet: View {
             Label("その他", systemImage: "ellipsis")
                 .font(.subheadline.weight(.semibold))
                 .frame(minWidth: 92, minHeight: 46)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Color.white.opacity(0.07)))
+                .background(RoundedRectangle(cornerRadius: 14).fill(AppTheme.overlay(0.07)))
         }
         .buttonStyle(.plain)
     }

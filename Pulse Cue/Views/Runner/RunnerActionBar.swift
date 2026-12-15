@@ -169,7 +169,7 @@ struct RunnerActionBar: View {
             Capsule()
                 .fill(reduceTransparency ? AnyShapeStyle(AppTheme.surfaceCard) : AnyShapeStyle(.ultraThinMaterial))
                 .overlay(
-                    Capsule().strokeBorder(.white.opacity(0.20), lineWidth: 0.7)
+                    Capsule().strokeBorder(AppTheme.overlay(0.20), lineWidth: 0.7)
                 )
         }
     }
@@ -180,7 +180,7 @@ struct RunnerActionBar: View {
             .overlay(
                 LinearGradient(
                     colors: [
-                        .white.opacity(reduceTransparency ? 0 : 0.05),
+                        AppTheme.overlay(reduceTransparency ? 0 : 0.05),
                         .clear,
                         AppTheme.deepGlass.opacity(reduceTransparency ? 0 : 0.10)
                     ],

@@ -248,14 +248,14 @@ private struct ScreenshotWorkoutCompletionHost: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [AppTheme.deepSpace.opacity(0.82), Color.black],
+                colors: [AppTheme.deepSpace.opacity(0.82), AppTheme.screenBottom],
                 startPoint: .top,
                 endPoint: .bottom
             )
             .ignoresSafeArea()
             WorkoutCompletionView(summary: summary, onDone: {})
         }
-        .preferredColorScheme(.dark)
+        .pulsePreferredColorScheme()
     }
 }
 

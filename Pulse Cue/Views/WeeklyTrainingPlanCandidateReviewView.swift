@@ -1067,8 +1067,7 @@ struct WeeklyTrainingPlanCandidateReviewView: View {
         let colors: [Color] = colorScheme == .dark
             ? [Color(red: 0.05, green: 0.07, blue: 0.12),
                Color(red: 0.07, green: 0.06, blue: 0.13)]
-            : [Color(red: 0.93, green: 0.96, blue: 1.00),
-               Color(red: 0.99, green: 0.96, blue: 1.00)]
+            : [AppTheme.surface, AppTheme.deepSpace]
         return LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 }

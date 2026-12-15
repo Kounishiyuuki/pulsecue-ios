@@ -341,17 +341,15 @@ struct HealthTargetSettingsView: View {
                     Color(red: 0.05, green: 0.07, blue: 0.12),
                     Color(red: 0.07, green: 0.06, blue: 0.13)
                 ]
-                : [
-                    Color(red: 0.93, green: 0.96, blue: 1.00),
-                    Color(red: 0.99, green: 0.96, blue: 1.00)
-                ],
+                : [AppTheme.surface, AppTheme.deepSpace],
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
     }
 
+    /// The violet this screen always had in dark; the app's teal in light.
     private var accentColor: Color {
-        Color(red: 0.49, green: 0.51, blue: 0.97)
+        colorScheme == .dark ? Color(red: 0.49, green: 0.51, blue: 0.97) : AppTheme.accent
     }
 
     private func sectionHeader(icon: String, title: String) -> some View {

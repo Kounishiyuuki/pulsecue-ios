@@ -99,11 +99,7 @@ struct AICoachView: View {
                 Color(red: 0.05, green: 0.07, blue: 0.10)
             ]
         } else {
-            return [
-                Color(red: 0.93, green: 0.96, blue: 1.00),
-                Color(red: 0.96, green: 0.97, blue: 1.00),
-                Color(red: 0.99, green: 0.96, blue: 1.00)
-            ]
+            return [AppTheme.surface, AppTheme.atmosphericBase, AppTheme.deepSpace]
         }
     }
 

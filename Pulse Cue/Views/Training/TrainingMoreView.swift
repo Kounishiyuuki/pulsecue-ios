@@ -23,7 +23,7 @@ struct TrainingMoreView: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: [AppTheme.deepSpace.opacity(0.95), Color.black],
+                colors: [AppTheme.deepSpace.opacity(0.95), AppTheme.screenBottom],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -38,7 +38,7 @@ struct TrainingMoreView: View {
         }
         .navigationTitle("その他の機能")
         .navigationBarTitleDisplayMode(.large)
-        .preferredColorScheme(.dark)
+        .pulsePreferredColorScheme()
     }
 }
 
@@ -223,7 +223,7 @@ struct FreeWorkoutView: View {
             .toolbar { toolbar }
             .navigationBarTitleDisplayMode(.inline)
         }
-        .preferredColorScheme(.dark)
+        .pulsePreferredColorScheme()
         .confirmationDialog("保存されていない時間の変更があります", isPresented: $showUnsavedDuration, titleVisibility: .visible) {
             Button("編集に戻る") {
                 if let key = model.unsavedDurationEdits.first, model.selected != key { model.select(key) }
@@ -415,7 +415,7 @@ struct FreeWorkoutView: View {
                     // Same badge as the routine editor; never "D1"-like.
                     Text("\(superset.letter)\(superset.number)")
                         .font(.caption.weight(.heavy).monospacedDigit())
-                        .foregroundStyle(Color.black)
+                        .foregroundStyle(AppTheme.onAccent)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
                         .background(Capsule().fill(AppTheme.accent))
@@ -577,10 +577,10 @@ struct FreeWorkoutView: View {
                     .accessibilityHidden(true)
             }
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(AppTheme.restIce)
+            .foregroundStyle(AppTheme.restAccent)
             .padding(.horizontal, 12)
             .frame(minHeight: 44)
-            .background(Capsule().fill(AppTheme.restIce.opacity(0.1)))
+            .background(Capsule().fill(AppTheme.restAccent.opacity(0.1)))
             .contentShape(Capsule())
         }
         .accessibilityLabel("\(card.title)の休憩時間")
@@ -624,7 +624,7 @@ struct FreeWorkoutView: View {
         .padding(.leading, row.setType == .drop ? 12 : 0)
         .overlay(alignment: .leading) {
             if row.setType == .drop {
-                Capsule().fill(AppTheme.restIce.opacity(0.7)).frame(width: 3).padding(.vertical, 4).padding(.leading, 4)
+                Capsule().fill(AppTheme.restAccent.opacity(0.7)).frame(width: 3).padding(.vertical, 4).padding(.leading, 4)
                     .accessibilityHidden(true)
             }
         }
@@ -869,7 +869,7 @@ struct FreeWorkoutView: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(AppTheme.overlay(0.04)))
     }
 
     private func stepper(
@@ -916,7 +916,7 @@ struct FreeWorkoutView: View {
                 .frame(maxWidth: stacks ? .infinity : nil, minHeight: 44)
                 .frame(minWidth: 64)
                 .foregroundStyle(AppTheme.accent)
-                .background(Capsule().fill(Color.white.opacity(0.055)))
+                .background(Capsule().fill(AppTheme.overlay(0.055)))
                 .overlay(Capsule().strokeBorder(AppTheme.separator.opacity(0.45), lineWidth: 1))
         }
         .accessibilityLabel(label)
@@ -996,7 +996,7 @@ struct SetRIRPicker: View {
                 .foregroundStyle(value == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 .padding(.horizontal, 10)
                 .frame(minWidth: 64, minHeight: 44)
-                .background(Capsule().fill(Color.white.opacity(0.055)))
+                .background(Capsule().fill(AppTheme.overlay(0.055)))
                 .overlay(Capsule().strokeBorder(AppTheme.separator.opacity(0.45), lineWidth: 1))
                 .contentShape(Capsule())
         }
@@ -1087,7 +1087,7 @@ struct SetDurationEditor: View {
                 .frame(maxWidth: stacks ? .infinity : nil, minHeight: 44)
                 .frame(minWidth: 64)
                 .foregroundStyle(AppTheme.accent)
-                .background(Capsule().fill(Color.white.opacity(0.055)))
+                .background(Capsule().fill(AppTheme.overlay(0.055)))
                 .overlay(Capsule().strokeBorder(AppTheme.separator.opacity(0.45), lineWidth: 1))
         }
         .buttonStyle(.plain)
@@ -1312,10 +1312,13 @@ struct FreeWorkoutRestBar: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black))
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(AppTheme.restInstrument))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(AppTheme.restIce.opacity(0.35), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("freeWorkout.restBar")
+        // The bar is a dark instrument in both appearances: its secondary
+        // text and ice controls must resolve against the dark palette.
+        .environment(\.colorScheme, .dark)
     }
 
     /// The full dial, still above 「種目を追加」 and still not modal.
@@ -1372,10 +1375,13 @@ struct FreeWorkoutRestBar: View {
         .padding(.top, 8)
         .padding(.bottom, 16)
         // Opaque: the rows scrolled behind must not show through the dial.
-        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(Color.black))
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(AppTheme.restInstrument))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(AppTheme.restIce.opacity(0.3), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("freeWorkout.restBar")
+        // The bar is a dark instrument in both appearances: its secondary
+        // text and ice controls must resolve against the dark palette.
+        .environment(\.colorScheme, .dark)
     }
 
     /// This rest's own time, kept apart from the exercise's setting: ±15
@@ -1398,7 +1404,7 @@ struct FreeWorkoutRestBar: View {
                 .padding(.horizontal, 10)
                 .frame(minWidth: 52, minHeight: 44)
                 .foregroundStyle(AppTheme.iceLight)
-                .background(Capsule().fill(Color.white.opacity(0.06)))
+                .background(Capsule().fill(AppTheme.overlay(0.06)))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
