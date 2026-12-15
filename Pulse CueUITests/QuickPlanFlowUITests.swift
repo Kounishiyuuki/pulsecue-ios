@@ -20,7 +20,7 @@ final class QuickPlanFlowUITests: XCTestCase {
     private func launchQuickPlanApp() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
-        app.launch()
+        app.launchFresh()
         return app
     }
 
@@ -88,7 +88,11 @@ final class QuickPlanFlowUITests: XCTestCase {
         durationMenu.tap()
         let longest = app.buttons["180分"].firstMatch
         XCTAssertTrue(longest.waitForExistence(timeout: 5), "180分 option missing")
+        // A Menu animates open and closed; a tap on a moving option, or on the
+        // screen while the menu is still dismissing, is swallowed.
+        XCTAssertTrue(waitUntilSettled(longest), "the duration menu never stopped moving")
         longest.tap()
+        XCTAssertTrue(waitForLabel(durationMenu, containing: "180分"), "180分 was not applied: \(durationMenu.label)")
 
         let countMenu = app.buttons["quickPlanExerciseCountPicker"].firstMatch
         XCTAssertTrue(countMenu.waitForExistence(timeout: 5), "exercise count menu missing")
@@ -96,7 +100,9 @@ final class QuickPlanFlowUITests: XCTestCase {
         countMenu.tap()
         let four = app.buttons["4種目"].firstMatch
         XCTAssertTrue(four.waitForExistence(timeout: 5), "4種目 option missing")
+        XCTAssertTrue(waitUntilSettled(four), "the count menu never stopped moving")
         four.tap()
+        XCTAssertTrue(waitForLabel(countMenu, containing: "4種目"), "4種目 was not applied: \(countMenu.label)")
 
         app.buttons["メニューを見る"].firstMatch.tap()
         let estimate = app.descendants(matching: .any)["quickPlanEstimatedMinutes"].firstMatch

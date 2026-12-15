@@ -21,7 +21,7 @@ final class FirstLaunchOnboardingUITests: XCTestCase {
     func testFirstLaunchOffersAppleGoogleAndGuest() throws {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-debug-glass-ui-route", "onboarding"]
-        app.launch()
+        app.launchFresh()
 
         XCTAssertTrue(app.buttons["onboarding.guest"].waitForExistence(timeout: 12), "guest start not shown")
         XCTAssertTrue(app.buttons["onboarding.apple"].exists, "Sign in with Apple not shown")
@@ -34,7 +34,7 @@ final class FirstLaunchOnboardingUITests: XCTestCase {
     func testWaitingForGuestAdoptionOffersNoWayOut() throws {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-debug-glass-ui-route", "first-launch-waiting"]
-        app.launch()
+        app.launchFresh()
 
         XCTAssertTrue(app.activityIndicators["first-launch.waiting"].waitForExistence(timeout: 12), "waiting state not shown")
         XCTAssertFalse(app.buttons["onboarding.guest"].exists, "guest start must not be reachable")
@@ -49,7 +49,7 @@ final class FirstLaunchOnboardingUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-guest-first-launch"]
         if reset { app.launchArguments += ["-pulsecue-ui-test-guest-first-launch-reset"] }
-        app.launch()
+        app.launchFresh()
         return app
     }
 

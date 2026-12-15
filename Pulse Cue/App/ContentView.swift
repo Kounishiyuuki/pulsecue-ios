@@ -86,7 +86,11 @@ struct ContentView: View {
             // process first (#281): wired once, whichever comes first.
             AppRuntime.shared.wire()
             PulseCueUITestFixtureSeeder.seedIfNeeded(modelContext: modelContext)
-            SampleDataSeeder.seedIfNeeded(modelContext: modelContext)
+            switch PulseCueUITestSupport.sampleSeedingDecision() {
+            case .some(true): SampleDataSeeder.seedIfNeeded(modelContext: modelContext, ignoringSeededFlag: true)
+            case .some(false): break
+            case .none: SampleDataSeeder.seedIfNeeded(modelContext: modelContext)
+            }
             // `configure` may recover a session persisted from a previous
             // launch. `onChange` only fires on *transitions*, so mirror the
             // recovered state once here to re-present the Runner if needed.
