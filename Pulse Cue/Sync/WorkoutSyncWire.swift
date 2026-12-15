@@ -116,6 +116,10 @@ struct WorkoutSyncStepResultRecord: Codable, Equatable {
         case repsInReserve, setType, dropParentResultId, supersetGroupIdAtExecution
         case supersetPositionAtExecution, stepId, setIndex, done, memo, plannedSetsAtExecution
         case exerciseIdAtExecution, deleted
+        /// Only in the journal's copy of a pulled record, and only when it has
+        /// unspecified metadata: what the server never sends and an upload of
+        /// a local record never carries.
+        case unspecifiedMetadata
     }
 
     init(id: String, sessionId: String, exerciseName: String, orderIndex: Int, reps: Int?,
@@ -167,6 +171,11 @@ struct WorkoutSyncStepResultRecord: Codable, Equatable {
         try c.encode(plannedSetsAtExecution, forKey: .plannedSetsAtExecution)
         try c.encode(exerciseIdAtExecution, forKey: .exerciseIdAtExecution)
         try c.encode(deleted, forKey: .deleted)
+        // A stored conflict or unresolved record must still say which metadata
+        // it does not speak for, or a later "use the server's" would clear it.
+        if !unspecifiedMetadata.keys.isEmpty {
+            try c.encode(unspecifiedMetadata.keys.map(\.rawValue).sorted(), forKey: .unspecifiedMetadata)
+        }
     }
 
     init(from decoder: Decoder) throws {
@@ -194,6 +203,9 @@ struct WorkoutSyncStepResultRecord: Codable, Equatable {
         dropParentResultId = metadata(String.self, .dropParentResultId)
         supersetGroupIdAtExecution = metadata(String.self, .supersetGroupIdAtExecution)
         supersetPositionAtExecution = metadata(Int.self, .supersetPositionAtExecution)
+        if let stored = try? c.decodeIfPresent([String].self, forKey: .unspecifiedMetadata) {
+            unspecified.formUnion(stored.compactMap(CodingKeys.init(rawValue:)).filter(Self.metadataKeys.contains))
+        }
         unspecifiedMetadata = UnspecifiedMetadata(keys: unspecified)
         stepId = try c.decodeIfPresent(String.self, forKey: .stepId)
         setIndex = try c.decodeIfPresent(Int.self, forKey: .setIndex)

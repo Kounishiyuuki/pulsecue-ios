@@ -911,6 +911,27 @@ struct PulledSetMetadataPresenceTests {
         _ = try WorkoutSyncTests.engine().applyPull(newer, journal: &journal, in: context)
         #expect(row.actualReps == 9)          // the rest of the set is applied
         #expect(row.repsInReserve == 2)       // the valid local RIR is not nulled
+        // The valid local value is what goes back, replacing the server's
+        // unreadable one; the unreadable value itself is never sent.
+        let plan = try WorkoutSyncTests.engine().pushPlan(journal: journal, in: context)
+        #expect(plan.stepResults.map(\.record.repsInReserve) == [2])
+    }
+
+    @Test func aStoredConflictStillSaysWhatItDoesNotSpeakFor() throws {
+        let server = WorkoutSyncTests.serverResult(session: Self.sid.uuidString)
+        let pulled = try page(server) { $0["repsInReserve"] = 1.5; $0["setType"] = nil }.stepResults[0].record
+        // The journal is stored as JSON; a reload must not turn "unspecified" into null.
+        let reloaded = try JSONDecoder().decode(WorkoutSyncStepResultRecord.self, from: JSONEncoder().encode(pulled))
+        #expect(reloaded.unspecifiedMetadata.keys == [.repsInReserve, .setType])
+        let local = try JSONSerialization.jsonObject(with: JSONEncoder().encode(server)) as! [String: Any]
+        #expect(local["unspecifiedMetadata"] == nil)   // a local record's upload never carries it
+        // "Use the server's" after the reload keeps the local RIR and kind.
+        let context = ModelContext(try WorkoutSyncTests.makeContainer())
+        let row = StepResult(sessionId: Self.sid, stepId: UUID(), setIndex: 0, done: true)
+        row.repsInReserve = 3; row.setTypeRaw = "warmup"
+        context.insert(row)
+        try #require(StepResultValues(reloaded)).apply(to: row)
+        #expect(row.repsInReserve == 3 && row.setTypeRaw == "warmup" && row.actualReps == 8)
     }
 
     @Test func aFractionalRIROnANewSetRestoresItWithoutRIRAndSendsNothingBack() throws {
@@ -944,14 +965,21 @@ struct PulledSetMetadataPresenceTests {
         #expect(row2.repsInReserve == nil && row2.setType == .working)
     }
 
-    @Test func theUnspecifiedKeysAreNeitherSentNorPartOfTheContent() throws {
+    @Test func theUnspecifiedKeysAreNotContentAndNeverGoUpInAnUpload() throws {
         let server = WorkoutSyncTests.serverResult(session: Self.sid.uuidString)
         let pulled = try page(server) { $0["repsInReserve"] = 1.5 }.stepResults[0].record
         var expected = server
         expected.repsInReserve = nil
         #expect(pulled == expected)
-        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(pulled)) as! [String: Any]
-        #expect(sent["unspecifiedMetadata"] == nil && sent["repsInReserve"] is NSNull)
+        // What an upload sends is built from the local row, which has none.
+        let (_, _, row) = try restored(server)
+        let upload = try #require(WorkoutSyncEngine.record(for: row, stepTitles: [:]))
+        #expect(upload.unspecifiedMetadata.keys.isEmpty)
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(upload)) as! [String: Any]
+        #expect(sent["unspecifiedMetadata"] == nil && sent["repsInReserve"] as? Int == 2)
+        // The journal's copy of the pulled one keeps the list.
+        let stored = try JSONSerialization.jsonObject(with: JSONEncoder().encode(pulled)) as! [String: Any]
+        #expect(stored["unspecifiedMetadata"] as? [String] == ["repsInReserve"])
     }
 
     @Test func theEditorNeverOffersAnOutOfRangeRIRAsAValue() {
@@ -972,8 +1000,11 @@ struct PulledSetMetadataPresenceTests {
         #expect(await c.syncNow() == .failed(.serverNotSupported))
         // Nothing sent, nothing pulled, no ack or cursor moved, not "synced".
         #expect(api.uploads.isEmpty && api.pulls.isEmpty)
-        if case let .loaded(journal) = journals.load(for: WorkoutSyncTests.account) {
+        switch journals.load(for: WorkoutSyncTests.account) {
+        case .missing: break   // nothing written at all
+        case let .loaded(journal):
             #expect(journal.cursor == 0 && journal.stepResults.isEmpty && journal.sessions.isEmpty)
+        case .unreadable: Issue.record("the journal is unreadable")
         }
         #expect(!c.status.isFullySynced)
         // Recording goes on locally and nothing is lost.
