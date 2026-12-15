@@ -1019,3 +1019,41 @@ struct PulledSetMetadataPresenceTests {
         #expect(c.status.isFullySynced)
     }
 }
+
+/// Acceptance checks for #256 (an RIR overwrite goes up as the new value)
+/// and #263 (a server's explicit "working" reads as a working set and is
+/// not rewritten by this device).
+@MainActor
+struct SyncedSetMetadataEditTests {
+    @Test func anRIRChangedFromTwoToOneIsSentAsOneOnItsRevision() throws {
+        let context = ModelContext(try WorkoutSyncTests.makeContainer())
+        let session = WorkoutSyncTests.session(context)
+        let bench = Step(routineId: session.routineId, order: 0, title: "ベンチプレス", sets: 3, repsTarget: 8,
+                         restSeconds: 90, exerciseId: "bench_press")
+        StepResultWriter.record(in: context, sessionId: session.id, ownerAccountID: WorkoutSyncTests.account, step: bench,
+                                setIndex: 0, done: true, actualReps: 8, weightKg: 60)
+        #expect(StepResultWriter.recordRepsInReserve(2, in: context, sessionId: session.id, step: bench, setIndex: 0) != nil)
+        let journal = try WorkoutSyncTests.syncedJournal(context, seq: 5)
+        #expect(try WorkoutSyncTests.engine().pushPlan(journal: journal, in: context).stepResults.isEmpty)
+
+        #expect(StepResultWriter.recordRepsInReserve(1, in: context, sessionId: session.id, step: bench, setIndex: 0) != nil)
+        let plan = try WorkoutSyncTests.engine().pushPlan(journal: journal, in: context)
+        #expect(plan.stepResults.map(\.record.repsInReserve) == [1])
+        #expect(plan.stepResults.map(\.baseChangeSeq) == [5])
+    }
+
+    @Test func aServersExplicitWorkingReadsAsWorkingAndIsNotRewritten() throws {
+        let sid = UUID()
+        let server = WorkoutSyncTests.serverResult(session: sid.uuidString) { $0.setType = "working" }
+        let context = ModelContext(try WorkoutSyncTests.makeContainer())
+        var journal = WorkoutSyncJournal(accountID: WorkoutSyncTests.account)
+        _ = try WorkoutSyncTests.engine().applyPull(
+            WorkoutSyncTests.page(seq: 1, sessions: [WorkoutSyncTests.serverSession(sid)], results: [server]),
+            journal: &journal, in: context)
+        let row = try #require(try context.fetch(FetchDescriptor<StepResult>()).first)
+        #expect(row.setTypeRaw == "working" && row.setType == .working)
+        let group = try #require(SessionHistoryPresentation.groupedResults(results: [row], steps: []).first)
+        #expect(SessionHistoryPresentation.setLabels(group)[row.id] == .working(1))
+        #expect(try WorkoutSyncTests.engine().pushPlan(journal: journal, in: context).stepResults.isEmpty)
+    }
+}
