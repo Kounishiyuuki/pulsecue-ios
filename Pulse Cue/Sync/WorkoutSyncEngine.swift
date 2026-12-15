@@ -205,6 +205,8 @@ struct WorkoutSyncEngine {
                 }
                 guard var record = entry.acked else { plan.localOnlyDeletes.append(item); continue }
                 record.deleted = true
+                // The journal's bookkeeping, not content: never part of an upload.
+                record.unspecifiedMetadata = .init()
                 deletedResults.insert(key)
                 if entry.acked?.deleted == true { continue }
                 plan.stepResults.append(.init(record: record, baseChangeSeq: entry.changeSeq))

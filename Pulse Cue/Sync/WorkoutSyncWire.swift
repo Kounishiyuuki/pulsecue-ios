@@ -117,8 +117,8 @@ struct WorkoutSyncStepResultRecord: Codable, Equatable {
         case supersetPositionAtExecution, stepId, setIndex, done, memo, plannedSetsAtExecution
         case exerciseIdAtExecution, deleted
         /// Only in the journal's copy of a pulled record, and only when it has
-        /// unspecified metadata: what the server never sends and an upload of
-        /// a local record never carries.
+        /// unspecified metadata. The server never sends it; an upload never
+        /// carries it (a tombstone built from an ack clears it first).
         case unspecifiedMetadata
     }
 
