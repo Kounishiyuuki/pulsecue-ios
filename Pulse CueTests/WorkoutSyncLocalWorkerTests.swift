@@ -8,7 +8,7 @@
 //
 //  Runs only when the local Worker's address and tokens are passed in
 //  (TEST_RUNNER_WORKOUT_SYNC_LOCAL_URL / _TOKEN_A / _TOKEN_B / _TOKEN_OTHER,
-//  and _ROUTINE_TOKEN_A / _B / _OTHER); otherwise every test here is skipped.
+//  _ROUTINE_TOKEN_A / _B / _OTHER and _METADATA_TOKEN_A / _B); otherwise every test here is skipped.
 //  It is never pointed anywhere else. Each scenario has accounts of its own,
 //  so the per-user upload rate limit one uses never throttles the next:
 //  `server/scripts/local-sync-it-accounts.sh` makes them in a fresh local D1.
@@ -28,10 +28,13 @@ private enum LocalWorker {
     static let routineTokenA = env["WORKOUT_SYNC_ROUTINE_TOKEN_A"]
     static let routineTokenB = env["WORKOUT_SYNC_ROUTINE_TOKEN_B"]
     static let routineTokenOther = env["WORKOUT_SYNC_ROUTINE_TOKEN_OTHER"]
+    static let metadataTokenA = env["WORKOUT_SYNC_METADATA_TOKEN_A"]
+    static let metadataTokenB = env["WORKOUT_SYNC_METADATA_TOKEN_B"]
     /// Loopback only, so this suite cannot reach a deployed server.
     static var isAvailable: Bool {
         guard let host = url?.host, ["127.0.0.1", "localhost"].contains(host) else { return false }
-        return [tokenA, tokenB, tokenOther, routineTokenA, routineTokenB, routineTokenOther].allSatisfy { $0 != nil }
+        return [tokenA, tokenB, tokenOther, routineTokenA, routineTokenB, routineTokenOther, metadataTokenA, metadataTokenB]
+            .allSatisfy { $0 != nil }
     }
 }
 
@@ -74,6 +77,9 @@ struct WorkoutSyncLocalWorkerTests {
             $0.stepId = working.stepId; $0.setTypeRaw = "drop"; $0.dropParentResultId = working.id
             $0.supersetGroupIdAtExecution = group; $0.supersetPositionAtExecution = 0
         }
+        // Not something the app writes (a skipped set keeps no duration, see
+        // `appEditsReachTheOtherDeviceIncludingClears`): an older client's
+        // inconsistent row, which sync carries as sent and never deletes.
         WorkoutSyncTests.result(a.context, session, index: 2, reps: nil, owner: account) {
             $0.done = false; $0.exerciseIdAtExecution = "plank"; $0.actualDurationSeconds = 45
         }
@@ -277,5 +283,67 @@ struct WorkoutSyncLocalWorkerTests {
         let other = try Self.device(account: UUID(), token: LocalWorker.routineTokenOther!)
         #expect(await other.coordinator.syncNow() == .completed)
         #expect(try other.context.fetch(FetchDescriptor<Routine>()).contains { $0.id == rid } == false)
+    }
+
+    /// Edits made through the app's own writers — skip, clear an RIR, back to
+    /// Working — reach the other device as explicit nulls (#250, #256, #263),
+    /// and a second pass changes and duplicates nothing.
+    @Test func appEditsReachTheOtherDeviceIncludingClears() async throws {
+        let account = UUID()
+        let a = try Self.device(account: account, token: try #require(LocalWorker.metadataTokenA))
+        let b = try Self.device(account: account, token: try #require(LocalWorker.metadataTokenB))
+        let session = Session(routineId: UUID(), dayDate: Date(timeIntervalSince1970: 1_799_971_200),
+                              startedAt: Date(timeIntervalSince1970: 1_800_000_000), endedAt: Date(timeIntervalSince1970: 1_800_001_800),
+                              status: .completed, totalSeconds: 1800, ownerAccountID: account)
+        a.context.insert(session)
+        let bench = Step(routineId: session.routineId, order: 0, title: "ベンチプレス", sets: 2, repsTarget: 8, restSeconds: 90,
+                         exerciseId: "bench_press")
+        let tread = Step(routineId: session.routineId, order: 1, title: "トレッドミルウォームアップ", sets: 1, repsTarget: 1,
+                         restSeconds: 0, exerciseId: "treadmill_warmup")
+        func record(_ step: Step, _ index: Int, done: Bool, reps: Int?, kg: Double?, seconds: Int? = nil,
+                    type: WorkoutSetType? = nil) -> StepResult {
+            StepResultWriter.record(in: a.context, sessionId: session.id, ownerAccountID: account, step: step, setIndex: index,
+                                    done: done, actualReps: reps, weightKg: kg, actualDurationSeconds: seconds, setType: type)
+        }
+        let warmup = record(bench, 0, done: true, reps: 12, kg: 40, type: .warmup)
+        let working = record(bench, 1, done: true, reps: 8, kg: 80)
+        #expect(StepResultWriter.recordRepsInReserve(2, in: a.context, sessionId: session.id, step: bench, setIndex: 1) != nil)
+        let timed = record(tread, 0, done: true, reps: nil, kg: nil, seconds: 600)
+        try a.context.save()
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(await b.coordinator.syncNow() == .completed)
+        func onB(_ id: UUID) throws -> StepResult {
+            try #require(try b.context.fetch(FetchDescriptor<StepResult>()).first { $0.id == id })
+        }
+        #expect(try onB(warmup.id).setType == .warmup)
+        #expect(try onB(working.id).repsInReserve == 2)
+        #expect(try onB(timed.id).actualDurationSeconds == 600)
+
+        // A edits through the app: skips the timed set, clears the RIR, and
+        // makes the warm-up a working set again.
+        _ = record(tread, 0, done: false, reps: nil, kg: nil, seconds: 600)
+        #expect(timed.done == false && timed.actualDurationSeconds == nil)
+        #expect(StepResultWriter.recordRepsInReserve(nil, in: a.context, sessionId: session.id, step: bench, setIndex: 1) != nil)
+        #expect(StepResultWriter.recordSetType(.working, in: a.context, resultId: warmup.id, sessionId: session.id, step: bench) != nil)
+        try a.context.save()
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(a.coordinator.status.isFullySynced)
+        #expect(await b.coordinator.syncNow() == .completed)
+        let skipped = try onB(timed.id)
+        #expect(skipped.done == false && skipped.actualDurationSeconds == nil)
+        #expect(try onB(working.id).repsInReserve == nil)
+        #expect(try onB(warmup.id).setTypeRaw == nil && onB(warmup.id).setType == .working)
+        // A skipped set is not shown as performed.
+        #expect(!SessionHistoryPresentation.isTimedPerformance(skipped))
+        #expect(SessionHistoryPresentation.setValueText(skipped) != ProgressionPresentation.performedText)
+
+        // Another pass on both: nothing sent back, nothing duplicated or cleared.
+        #expect(await b.coordinator.syncNow() == .completed)
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(await b.coordinator.syncNow() == .completed)
+        #expect(a.coordinator.status.isFullySynced && b.coordinator.status.isFullySynced)
+        let sid = session.id
+        #expect(try b.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 3)
+        #expect(try onB(working.id).actualReps == 8 && onB(warmup.id).actualReps == 12)
     }
 }

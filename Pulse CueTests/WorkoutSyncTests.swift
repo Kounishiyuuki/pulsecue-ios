@@ -869,3 +869,153 @@ struct PulledSetMetadataReadTests {
         #expect(laid.tags[squat.id] == nil)
     }
 }
+
+/// Absent, explicit null, valid-but-not-applicable and unreadable set
+/// metadata on a pull (#250, #256, #263). Null clears; absent and unreadable
+/// keep the local value; a value that does not fit the set is kept as sent
+/// and left out where it is read.
+@MainActor
+struct PulledSetMetadataPresenceTests {
+    private static let sid = UUID()
+
+    /// A pull page as the server's JSON, with one result's metadata edited.
+    private func page(_ result: WorkoutSyncStepResultRecord, seq: Int = 1,
+                      edit: (inout [String: Any]) -> Void) throws -> WorkoutSyncPullResponse {
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as! [String: Any]
+        edit(&json)
+        json["changeSeq"] = seq
+        let pulled = try JSONDecoder().decode(WorkoutSyncPulled<WorkoutSyncStepResultRecord>.self,
+                                              from: JSONSerialization.data(withJSONObject: json))
+        var page = WorkoutSyncTests.page(seq: seq, sessions: [WorkoutSyncTests.serverSession(Self.sid)])
+        page.stepResults = [pulled]
+        return page
+    }
+
+    /// A clean local copy of `server`, as after an earlier pull.
+    private func restored(_ server: WorkoutSyncStepResultRecord) throws -> (ModelContext, WorkoutSyncJournal, StepResult) {
+        let context = ModelContext(try WorkoutSyncTests.makeContainer())
+        var journal = WorkoutSyncJournal(accountID: WorkoutSyncTests.account)
+        _ = try WorkoutSyncTests.engine().applyPull(
+            WorkoutSyncTests.page(seq: 1, sessions: [WorkoutSyncTests.serverSession(Self.sid)], results: [server]),
+            journal: &journal, in: context)
+        let row = try #require(try context.fetch(FetchDescriptor<StepResult>()).first)
+        return (context, journal, row)
+    }
+
+    @Test func aFractionalRIRNeitherFailsThePageNorTouchesTheRestOfTheSet() throws {
+        let server = WorkoutSyncTests.serverResult(session: Self.sid.uuidString) { $0.repsInReserve = 2 }
+        let (context, before, row) = try restored(server)
+        var journal = before
+        let newer = try page(server, seq: 2) { $0["repsInReserve"] = 1.5; $0["reps"] = 9 }
+        #expect(newer.stepResults[0].record.unspecifiedMetadata.keys == [.repsInReserve])
+        _ = try WorkoutSyncTests.engine().applyPull(newer, journal: &journal, in: context)
+        #expect(row.actualReps == 9)          // the rest of the set is applied
+        #expect(row.repsInReserve == 2)       // the valid local RIR is not nulled
+        // The valid local value is what goes back, replacing the server's
+        // unreadable one; the unreadable value itself is never sent.
+        let plan = try WorkoutSyncTests.engine().pushPlan(journal: journal, in: context)
+        #expect(plan.stepResults.map(\.record.repsInReserve) == [2])
+    }
+
+    @Test func aStoredConflictStillSaysWhatItDoesNotSpeakFor() throws {
+        let server = WorkoutSyncTests.serverResult(session: Self.sid.uuidString)
+        let pulled = try page(server) { $0["repsInReserve"] = 1.5; $0["setType"] = nil }.stepResults[0].record
+        // The journal is stored as JSON; a reload must not turn "unspecified" into null.
+        let reloaded = try JSONDecoder().decode(WorkoutSyncStepResultRecord.self, from: JSONEncoder().encode(pulled))
+        #expect(reloaded.unspecifiedMetadata.keys == [.repsInReserve, .setType])
+        let local = try JSONSerialization.jsonObject(with: JSONEncoder().encode(server)) as! [String: Any]
+        #expect(local["unspecifiedMetadata"] == nil)   // a local record's upload never carries it
+        // "Use the server's" after the reload keeps the local RIR and kind.
+        let context = ModelContext(try WorkoutSyncTests.makeContainer())
+        let row = StepResult(sessionId: Self.sid, stepId: UUID(), setIndex: 0, done: true)
+        row.repsInReserve = 3; row.setTypeRaw = "warmup"
+        context.insert(row)
+        try #require(StepResultValues(reloaded)).apply(to: row)
+        #expect(row.repsInReserve == 3 && row.setTypeRaw == "warmup" && row.actualReps == 8)
+    }
+
+    @Test func aFractionalRIROnANewSetRestoresItWithoutRIRAndSendsNothingBack() throws {
+        let server = WorkoutSyncTests.serverResult(session: Self.sid.uuidString)
+        let context = ModelContext(try WorkoutSyncTests.makeContainer())
+        var journal = WorkoutSyncJournal(accountID: WorkoutSyncTests.account)
+        _ = try WorkoutSyncTests.engine().applyPull(try page(server) { $0["repsInReserve"] = 1.5 }, journal: &journal, in: context)
+        let row = try #require(try context.fetch(FetchDescriptor<StepResult>()).first)
+        #expect(row.repsInReserve == nil && row.actualReps == 8)
+        // Nothing is re-sent, so the server's row is not rewritten by this read.
+        #expect(try WorkoutSyncTests.engine().pushPlan(journal: journal, in: context).stepResults.isEmpty)
+    }
+
+    @Test func absentMetadataKeepsTheLocalValueAndExplicitNullClearsIt() throws {
+        let server = WorkoutSyncTests.serverResult(session: Self.sid.uuidString) {
+            $0.repsInReserve = 2; $0.setType = "warmup"; $0.durationSeconds = nil
+        }
+        let (context, before, row) = try restored(server)
+        var journal = before
+        let absent = try page(server, seq: 2) { $0["repsInReserve"] = nil; $0["setType"] = nil; $0["reps"] = 9 }
+        #expect(absent.stepResults[0].record.unspecifiedMetadata.keys == [.repsInReserve, .setType])
+        _ = try WorkoutSyncTests.engine().applyPull(absent, journal: &journal, in: context)
+        #expect(row.actualReps == 9 && row.repsInReserve == 2 && row.setTypeRaw == "warmup")
+
+        // Explicit null, on a clean copy: the field is cleared.
+        let (context2, before2, row2) = try restored(server)
+        var journal2 = before2
+        let nulls = try page(server, seq: 2) { $0["repsInReserve"] = NSNull(); $0["setType"] = NSNull() }
+        #expect(nulls.stepResults[0].record.unspecifiedMetadata.keys.isEmpty)
+        _ = try WorkoutSyncTests.engine().applyPull(nulls, journal: &journal2, in: context2)
+        #expect(row2.repsInReserve == nil && row2.setType == .working)
+    }
+
+    @Test func theUnspecifiedKeysAreNotContentAndNeverGoUpInAnUpload() throws {
+        let server = WorkoutSyncTests.serverResult(session: Self.sid.uuidString)
+        let pulled = try page(server) { $0["repsInReserve"] = 1.5 }.stepResults[0].record
+        var expected = server
+        expected.repsInReserve = nil
+        #expect(pulled == expected)
+        // What an upload sends is built from the local row, which has none.
+        let (_, _, row) = try restored(server)
+        let upload = try #require(WorkoutSyncEngine.record(for: row, stepTitles: [:]))
+        #expect(upload.unspecifiedMetadata.keys.isEmpty)
+        let sent = try JSONSerialization.jsonObject(with: JSONEncoder().encode(upload)) as! [String: Any]
+        #expect(sent["unspecifiedMetadata"] == nil && sent["repsInReserve"] as? Int == 2)
+        // The journal's copy of the pulled one keeps the list.
+        let stored = try JSONSerialization.jsonObject(with: JSONEncoder().encode(pulled)) as! [String: Any]
+        #expect(stored["unspecifiedMetadata"] as? [String] == ["repsInReserve"])
+    }
+
+    @Test func theEditorNeverOffersAnOutOfRangeRIRAsAValue() {
+        #expect(SetRIRPicker.text(5) == "RIR –" && SetRIRPicker.text(-1) == "RIR –")
+        #expect(SetRIRPicker.spokenText(5) == "RIR 未入力")
+        #expect(SetRIRPicker.text(4) == "RIR 4+" && SetRIRPicker.text(2) == "RIR 2")
+    }
+
+    @Test func anOlderServerStopsSafelyAndASupportingOneResumes() async throws {
+        let container = try WorkoutSyncTests.makeContainer()
+        let context = container.mainContext
+        WorkoutSyncTests.result(context, WorkoutSyncTests.session(context))
+        try context.save()
+        let api = WorkoutSyncTests.ScriptedAPI()
+        api.probeVersions = (1, nil)
+        let journals = WorkoutSyncTests.journalStore()
+        let c = WorkoutSyncTests.coordinator(container, api, WorkoutScopeAuthority(scope: .account(WorkoutSyncTests.account)), journals: journals)
+        #expect(await c.syncNow() == .failed(.serverNotSupported))
+        // Nothing sent, nothing pulled, no ack or cursor moved, not "synced".
+        #expect(api.uploads.isEmpty && api.pulls.isEmpty)
+        switch journals.load(for: WorkoutSyncTests.account) {
+        case .missing: break   // nothing written at all
+        case let .loaded(journal):
+            #expect(journal.cursor == 0 && journal.stepResults.isEmpty && journal.sessions.isEmpty)
+        case .unreadable: Issue.record("the journal is unreadable")
+        }
+        #expect(!c.status.isFullySynced)
+        // Recording goes on locally and nothing is lost.
+        WorkoutSyncTests.result(context, WorkoutSyncTests.session(context))
+        try context.save()
+        #expect(await c.syncNow() == .failed(.serverNotSupported))
+        #expect(c.status.pending.unsynced == 4)
+        // A server that supports it: everything goes up in one pass.
+        api.probeVersions = (1, 1)
+        #expect(await c.syncNow() == .completed)
+        #expect(api.uploads.count == 1 && api.uploads[0].stepResults.count == 2 && api.uploads[0].sessions.count == 2)
+        #expect(c.status.isFullySynced)
+    }
+}

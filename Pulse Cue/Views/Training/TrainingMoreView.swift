@@ -964,13 +964,15 @@ struct SetRIRPicker: View {
     /// 未入力, then 0...4.
     static let options: [Int?] = [nil] + RepsInReserve.range.map { Optional($0) }
 
+    // A value outside the range (restored from sync as sent) is shown as
+    // unset, never as a value the picker offers.
     static func text(_ value: Int?) -> String {
-        guard let value else { return "RIR –" }
+        guard let value, RepsInReserve.isValid(value) else { return "RIR –" }
         return value == RepsInReserve.range.upperBound ? "RIR \(value)+" : "RIR \(value)"
     }
 
     static func spokenText(_ value: Int?) -> String {
-        guard let value else { return "RIR 未入力" }
+        guard let value, RepsInReserve.isValid(value) else { return "RIR 未入力" }
         return value == RepsInReserve.range.upperBound ? "RIR \(value)以上" : "RIR \(value)"
     }
 
