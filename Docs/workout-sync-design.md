@@ -106,7 +106,9 @@ iOS client: `feature/workout-sync-client`（Draft PR）
 
 ### 競合の解決（初期リリース）
 
-- field 単位の merge や CRDT は行わない。解決は利用者が明示的に選ぶ（設定の「競合を解決…」）。
+- field 単位の merge や CRDT は行わない。解決は利用者が record ごとに明示的に選ぶ（設定 → アカウント →「競合している記録」→ 各 record の詳細）。
+  - 一覧と詳細は journal と store を読むだけで、開いても何も解決しない。詳細には この端末 / クラウド の内容（回数・重量・状態など。id・revision・cursor は出さない）と検出日時、選んだ後にどちらが残るかを出し、確認ダイアログの後で `resolveConflict` が**その 1 件だけ**を解決する（内部では `resolveAllConflicts(shown: [id])`）。
+  - 同期中は解決しない（pass が journal を持っているため。「同期中です」と出す）。解決後に conflict が残っていれば「解決できませんでした」と出す。
   - **この端末の記録を残す**: server の `changeSeq` を base にして、ローカルの内容を送る。server 側が tombstone のときは選べない（削除は終端）。
   - **サーバーの記録を使う**: ローカルを server の内容で置き換える（tombstone ならローカルを削除）。
 - 解決されるまで、その record は再送しない。同期済みとも表示しない。
@@ -174,11 +176,17 @@ iOS client: `feature/workout-sync-client`（Draft PR）
   - 通信失敗時は、30 秒から始めて最大 30 分までの指数 backoff で再試行する。
   - HTTP 429 は `rateLimited` として扱い、`Retry-After`（上限 1 時間）と backoff の長い方を待って再試行する。1 回の同期の中では再試行しない。cursor と ack は保存が成功したときだけ進むため、429 で未同期の変更は失われない。
   - 認証エラー、server 非対応、拒否のときは自動で再試行しない。
-- **設定画面の表示**: 同期中 / 最終同期日時 / 未同期 N 件 / 競合 N 件 / 未解決 N 件 / 失敗の理由 / 今すぐ同期 / 競合を解決。
+- **設定画面の表示**（設定 → アカウント、サインイン中だけ）: クラウド同期のスイッチ / 同期中 / 最終同期日時 / 未同期の変更 N 件 / 競合 N 件 / 未解決 N 件 / 失敗の理由（通信・一時停止中・サーバー未対応など）/ 今すぐ同期。対応が要るときだけ「競合している記録」「所有者が未確定のルーティン」の詳細画面への行を出す。
+  - server が `503 sync_paused`（`SYNC_PAUSED` または allowlist 外）を返したときは `serverPaused` として「一時停止中。記録はこの端末に保存され、再開後に同期」と出し、`Retry-After` と backoff の長い方を待って再試行する。他の 503 は通信失敗。
   - 「すべて同期済み」と出すのは、直近の同期が成功し、未同期・競合・未解決・トレーニング終了待ちがすべて 0 で、server が routine 同期に対応しているときだけ。
   - server が routine 同期に未対応（404）のときは「トレーニング記録は同期済み。ルーティンは未対応」と出す。
   - 進行中の workout のために保留している remote 変更は、「未解決」ではなく「トレーニング終了後に反映 N件」と出す。
-- **feature gate**: `WorkoutSyncFeature`。既定は off。起動引数 `-workoutSync.enabled` が最優先で、なければ DEBUG build だけ開発者ツールのスイッチ（`workoutSync.debugEnabled`）に従う。off の間は設定にも表示せず、通信もしない。本番（Release）で有効にする UI はまだない。
+- **feature gate**: `WorkoutSyncFeature`。既定は off。
+  - **利用者の選択（全 build）**: 設定 → アカウント の「クラウド同期」スイッチ。account ごとの key（`workoutSync.userEnabled.<account id>`）に保存し、再起動後も残る。別の account がサインインしても、その account の選択だけを読む。サインアウト中は表示しない。オンにするときだけ確認する。
+  - **オフにしても何も消さない**: ローカルの記録・journal（ack・cursor・conflict）は残る。実行中の pass は次の確認で止まり、それ以上何も適用しない。再びオンにすると続きから同期し、送信済みの record は再送しない。
+  - 起動引数 `-workoutSync.enabled YES|NO` が最優先。DEBUG build だけ、開発者ツールのスイッチ（`workoutSync.debugEnabled`）でも強制的に on にできる（Release では読まない。開発者ツール自体が Release にない）。
+  - account 削除の cleanup は、その account の選択 key も消す。
+  - 本番の保護（`SYNC_PAUSED`、allowlist、capability、revision）は client の選択と独立に効く。
 
 ## 8. deploy 順序と rollback
 
@@ -192,8 +200,7 @@ iOS client: `feature/workout-sync-client`（Draft PR）
 ## 9. 残っているリスク
 
 - 旧形式（base なし）の送信をする client が現れた場合、`SYNC_REQUIRE_REVISION` を設定するまでは、その client が無条件に上書きする（互換性のため）。現在の iOS は使っていない。
-- conflict の解決は record 単位で、まとめて一括で選ぶ方式だけ。record ごとに選ぶ UI はまだない。
 - server に旧形式で保存された record は、server の値のまま ack する（app が保持しない `title` / `completedAt` だけは空にして比べる）。そのため、この端末が補った値は、未同期として一度送られる。
-- `undetermined` の Routine を確定させる UI はない（初期リリースでは作らない）。account の痕跡がある端末では、guest が作った未使用の Routine も `undetermined` になり、同期されない。
+- `undetermined` の Routine は、利用者が 設定 →「所有者が未確定のルーティン」で 1 件ずつ確認して「このアカウントのルーティンにする」を選んだときだけ、サインイン中の account のものになる（`RoutineOwnershipClaim`）。自動では決めない。変わるのは Routine と Step の owner だけで、Routine / Step の id、Step の `updatedAt`、その Routine を使った session（他 account・guest のものを含む）は変えない。他 account の session は引き続き送らない。選ばない限り、従来どおり同期しない。
 - account を削除して痕跡がすべて消えた端末では、その account が使っていなかった Routine は guest と判定されうる。V20 以前から Routine は端末内で共有されていたため、新たに見えるようになる情報はない。
 - 進行中の Routine の判定は `endedAt == nil` の session に絞ってから status を見る。進行中なのに `endedAt` が入っている session（server の異常データ）は、使用中とみなされない。

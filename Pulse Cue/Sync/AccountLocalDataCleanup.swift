@@ -344,6 +344,9 @@ struct AccountLocalDataCleanup {
             defaults.removeObject(forKey: key)
         }
         RunnerPersistence.clear(scope: scope)
+        // The person's sync switch for this account: a new account that
+        // later gets the same device starts with sync off.
+        WorkoutSyncFeature.setUserPreference(false, for: accountID, defaults)
         // A failure leaves the file, and `isClean` then keeps the cleanup
         // pending so it is retried.
         try? WorkoutSyncJournalStore.default().remove(for: accountID)

@@ -379,8 +379,15 @@ struct UITestFreshStateTests {
     private let fresh = PulseCueUITestSupport.freshStateArgument
     private let quickPlan = PulseCueUITestSupport.quickPlanFlowArgument
 
+    /// A directory of this test's own, never the real Application Support:
+    /// the reset removes whole folders there, and `RunnerState` is where the
+    /// Runner tests running alongside keep their saved state.
+    private let base = FileManager.default.temporaryDirectory
+        .appendingPathComponent("UITestFreshStateTests-\(UUID().uuidString)", isDirectory: true)
+
     private func appSupport() throws -> URL {
-        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        return base
     }
 
     /// Writes one file of each kind of left-over state and the defaults keys.
@@ -413,12 +420,29 @@ struct UITestFreshStateTests {
         let (defaults, name) = try suite()
         defer { defaults.removePersistentDomain(forName: name) }
         let urls = try leaveState(in: defaults)
-        PulseCueUITestSupport.resetTransientStateIfRequested([fresh, quickPlan], defaults: defaults)
+        PulseCueUITestSupport.resetTransientStateIfRequested([fresh, quickPlan], defaults: defaults, baseDirectory: try appSupport())
         for url in urls { #expect(!FileManager.default.fileExists(atPath: url.path), "\(url.lastPathComponent) survived") }
         #expect(defaults.object(forKey: RunnerPersistence.guestKey) == nil)
         #expect(defaults.object(forKey: RunnerPersistence.guestKey + ".00000000-0000-0000-0000-000000000001") == nil)
         #expect(defaults.object(forKey: UserDefaultsRestActivityBindings.key) == nil)
         #expect(defaults.bool(forKey: "unrelated.setting"), "an unrelated setting was cleared")
+    }
+
+    /// The flake in `WorkoutDataScopeLaunchRestoreTests`: this suite used to
+    /// reset the real Application Support, deleting the `RunnerState` folder
+    /// that Runner tests running alongside had just written their resume
+    /// point to. Given its own directory, it leaves theirs alone.
+    @Test func aResetInItsOwnDirectoryLeavesTheRealRunnerStateAlone() throws {
+        let (defaults, name) = try suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let scope = WorkoutDataScope.account(UUID())
+        defer { RunnerPersistence.clear(scope: scope) }
+        let state = RunnerPersistentState(sessionId: UUID(), routineId: UUID(), phase: .exercise,
+                                          stepIndex: 0, setIndex: 0, restDeadline: nil, lastUpdatedAt: Date())
+        #expect(RunnerPersistence.save(state, scope: scope))
+        _ = try leaveState(in: defaults)
+        PulseCueUITestSupport.resetTransientStateIfRequested([fresh, quickPlan], defaults: defaults, baseDirectory: try appSupport())
+        #expect(RunnerPersistence.load(scope: scope)?.sessionId == state.sessionId)
     }
 
     /// A relaunch inside a test (no argument) must find everything as left.
@@ -427,7 +451,7 @@ struct UITestFreshStateTests {
         defer { defaults.removePersistentDomain(forName: name) }
         let urls = try leaveState(in: defaults)
         defer { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
-        PulseCueUITestSupport.resetTransientStateIfRequested([quickPlan], defaults: defaults)
+        PulseCueUITestSupport.resetTransientStateIfRequested([quickPlan], defaults: defaults, baseDirectory: try appSupport())
         for url in urls { #expect(FileManager.default.fileExists(atPath: url.path)) }
         #expect(defaults.object(forKey: RunnerPersistence.guestKey) != nil)
         #expect(defaults.object(forKey: UserDefaultsRestActivityBindings.key) != nil)

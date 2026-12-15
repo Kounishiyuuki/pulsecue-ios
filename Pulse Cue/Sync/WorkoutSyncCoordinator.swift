@@ -11,7 +11,8 @@
 //  outlived its scope stops and discards what it was holding. Because the
 //  grant is a generation, A → B → A cannot revive A's old pass.
 //
-//  Off by default (`WorkoutSyncFeature`). Nothing here runs per set: passes
+//  Off until the person turns it on for their account (`WorkoutSyncFeature`).
+//  Nothing here runs per set: passes
 //  are requested on sign-in, launch, foreground, after a workout ends, and by
 //  hand, debounced, with exponential backoff after a failure.
 //
@@ -28,14 +29,40 @@ enum WorkoutSyncFeature {
     /// launch arguments). A separate key, never read by a Release build.
     static let debugOverrideKey = "workoutSync.debugEnabled"
 
-    /// False unless explicitly turned on. Production has no switch for it yet.
+    /// The person's own choice, one key per account, so one account's choice
+    /// never applies to another signed in on the same device. Absent means
+    /// off: sync starts only after the person turns it on in 設定.
+    static let userPreferencePrefix = "workoutSync.userEnabled."
+
+    static func userPreferenceKey(for accountID: UUID) -> String {
+        userPreferencePrefix + accountID.uuidString.lowercased()
+    }
+
+    static func userPreference(for accountID: UUID?, _ defaults: UserDefaults = .standard) -> Bool {
+        guard let accountID else { return false }
+        return defaults.bool(forKey: userPreferenceKey(for: accountID))
+    }
+
+    static func setUserPreference(_ on: Bool, for accountID: UUID, _ defaults: UserDefaults = .standard) {
+        // Off is stored as absent, so a removed account leaves nothing behind
+        // and "never chosen" and "turned off" read the same.
+        if on {
+            defaults.set(true, forKey: userPreferenceKey(for: accountID))
+        } else {
+            defaults.removeObject(forKey: userPreferenceKey(for: accountID))
+        }
+    }
+
+    /// Whether sync runs for `accountID`.
     ///
     /// A launch argument (`-workoutSync.enabled YES|NO`) wins, either way.
-    /// Without one, a DEBUG build follows its developer switch; a Release
-    /// build is off. Only the argument domain is read for the launch value,
-    /// so nothing written to UserDefaults can turn a Release build on.
-    static func isEnabled(_ defaults: UserDefaults = .standard) -> Bool {
-        resolve(launchValue: launchValue(defaults), debugOverride: debugOverride(defaults))
+    /// Without one: the person's choice for that account, in every build;
+    /// a DEBUG build may also force it on with its developer switch. Only the
+    /// argument domain is read for the launch value, so the old gate key
+    /// written to UserDefaults turns nothing on.
+    static func isEnabled(_ defaults: UserDefaults = .standard, accountID: UUID? = nil) -> Bool {
+        resolve(launchValue: launchValue(defaults), debugOverride: debugOverride(defaults),
+                userPreference: userPreference(for: accountID, defaults))
     }
 
     static func launchValue(_ defaults: UserDefaults = .standard) -> Bool? {
@@ -55,12 +82,12 @@ enum WorkoutSyncFeature {
         #endif
     }
 
-    static func resolve(launchValue: Bool?, debugOverride: Bool) -> Bool {
+    static func resolve(launchValue: Bool?, debugOverride: Bool, userPreference: Bool = false) -> Bool {
         if let launchValue { return launchValue }
         #if DEBUG
-        return debugOverride
+        return debugOverride || userPreference
         #else
-        return false
+        return userPreference
         #endif
     }
 }
@@ -89,6 +116,9 @@ final class WorkoutSyncCoordinator: ObservableObject {
         case unauthorized
         /// The server does not yet keep every field or honour revisions.
         case serverNotSupported
+        /// The server is turned off for sync for now (or not yet open to this
+        /// account). Nothing was sent; retried later.
+        case serverPaused(retryAfterSeconds: Int?)
         case rejected(String)
         case journalUnreadable
         case saveFailed
@@ -120,17 +150,19 @@ final class WorkoutSyncCoordinator: ObservableObject {
     }
 
     @Published private(set) var status = Status()
+    /// Who is signed in, for views: whether there is anything to switch on.
+    @Published private(set) var accountInScope: UUID?
 
-    private let container: ModelContainer
+    let container: ModelContainer
     private let api: any WorkoutSyncAPI
     private let token: () -> String?
-    private let authority: WorkoutScopeAuthority
-    private let journals: WorkoutSyncJournalStore
+    let authority: WorkoutScopeAuthority
+    let journals: WorkoutSyncJournalStore
     private let isEnabled: () -> Bool
     private let debounce: Duration
     private let now: () -> Date
 
-    private var running = false
+    private(set) var running = false
     private var rerun = false
     private var scheduled: Task<Void, Never>?
     private var failures = 0
@@ -141,7 +173,7 @@ final class WorkoutSyncCoordinator: ObservableObject {
         token: @escaping () -> String?,
         authority: WorkoutScopeAuthority,
         journals: WorkoutSyncJournalStore = .default(),
-        isEnabled: @escaping () -> Bool = { WorkoutSyncFeature.isEnabled() },
+        isEnabled: (() -> Bool)? = nil,
         debounce: Duration = .seconds(3),
         now: @escaping () -> Date = Date.init
     ) {
@@ -150,17 +182,26 @@ final class WorkoutSyncCoordinator: ObservableObject {
         self.token = token
         self.authority = authority
         self.journals = journals
-        self.isEnabled = isEnabled
+        // By default, the choice of whoever is in scope when asked: account
+        // A's choice is never read while B is signed in.
+        self.isEnabled = isEnabled ?? { [authority] in
+            guard case let .account(id) = authority.scope else { return WorkoutSyncFeature.isEnabled() }
+            return WorkoutSyncFeature.isEnabled(accountID: id)
+        }
         self.debounce = debounce
         self.now = now
-        authority.addObserver { [weak self] _ in
-            Task { @MainActor in self?.requestSync() }
+        accountInScope = Self.accountID(of: authority.scope)
+        authority.addObserver { [weak self] scope in
+            Task { @MainActor in
+                self?.accountInScope = Self.accountID(of: scope)
+                self?.requestSync()
+            }
         }
     }
 
     /// Debounced. Coalesces bursts (sign-in + foreground + workout end).
     func requestSync(after delay: Duration? = nil) {
-        guard isEnabled() else { status.phase = .disabled; return }
+        guard isEnabled() else { showDisabled(); return }
         scheduled?.cancel()
         let wait = delay ?? debounce
         scheduled = Task { @MainActor [weak self] in
@@ -173,7 +214,7 @@ final class WorkoutSyncCoordinator: ObservableObject {
     /// One pass now, or a note to run again if one is already running.
     @discardableResult
     func syncNow() async -> Outcome {
-        guard isEnabled() else { status.phase = .disabled; return .skipped }
+        guard isEnabled() else { showDisabled(); return .skipped }
         guard !running else { rerun = true; return .skipped }
         running = true
         defer { running = false }
@@ -183,8 +224,47 @@ final class WorkoutSyncCoordinator: ObservableObject {
             outcome = await pass()
         }
         rerun = false
+        // Turned off while the pass ran: it stopped at its next check.
+        guard isEnabled() else { showDisabled(); return outcome }
         scheduleRetryIfNeeded(outcome)
         return outcome
+    }
+
+    /// Off, or off for whoever is now in scope. What was shown belonged to
+    /// the account that had it on, so none of it stays on screen.
+    private func showDisabled() {
+        scheduled?.cancel()
+        scheduled = nil
+        failures = 0
+        status = Status()
+    }
+
+    // MARK: - The person's choice
+
+    /// The account sync would run for, or nil when nobody is signed in.
+    var currentAccountID: UUID? { Self.accountID(of: authority.scope) }
+
+    private static func accountID(of scope: WorkoutDataScope) -> UUID? {
+        guard case let .account(id) = scope else { return nil }
+        return id
+    }
+
+    /// Whether the person turned sync on for the account in scope.
+    var isTurnedOnForCurrentAccount: Bool {
+        WorkoutSyncFeature.userPreference(for: currentAccountID)
+    }
+
+    /// Turns sync on or off for the account in scope, and only for it.
+    /// Turning it off keeps every record on this device and what this device
+    /// knows about the server; turning it back on continues from there.
+    func setTurnedOn(_ on: Bool, defaults: UserDefaults = .standard) {
+        guard let accountID = currentAccountID else { return }
+        WorkoutSyncFeature.setUserPreference(on, for: accountID, defaults)
+        if isEnabled() {
+            requestSync(after: .zero)
+        } else {
+            showDisabled()
+        }
     }
 
     private func scheduleRetryIfNeeded(_ outcome: Outcome) {
@@ -192,7 +272,7 @@ final class WorkoutSyncCoordinator: ObservableObject {
         case .failed(.offline):
             failures += 1
             requestSync(after: .seconds(Self.backoffSeconds(failures: failures)))
-        case let .failed(.rateLimited(retryAfter)):
+        case let .failed(.rateLimited(retryAfter)), let .failed(.serverPaused(retryAfter)):
             // Never sooner than the backoff, so a server sending 0 cannot make
             // this a tight loop; a long Retry-After is capped at an hour.
             failures += 1
@@ -217,10 +297,13 @@ final class WorkoutSyncCoordinator: ObservableObject {
               let grant = authority.grant(forOwner: accountID),
               let token = token()
         else {
+            status = Status()
             status.phase = .signedOut
             return .skipped
         }
-        let alive = { [authority] in authority.isValid(grant, forOwner: accountID) }
+        // Signed out, another account, or sync turned off: the pass stops at
+        // its next check and applies nothing it was still holding.
+        let alive = { [authority, isEnabled] in authority.isValid(grant, forOwner: accountID) && isEnabled() }
         let engine = WorkoutSyncEngine(accountID: accountID)
         var journal: WorkoutSyncJournal
         do { journal = try journals.journalForSync(accountID: accountID) } catch {
@@ -233,6 +316,8 @@ final class WorkoutSyncCoordinator: ObservableObject {
         let context = container.mainContext
         status.phase = .syncing
         status.lastSyncedAt = journal.lastSyncedAt
+        // This account's own counts from the start, never the previous one's.
+        status.pending = (try? engine.pending(journal: journal, in: context)) ?? WorkoutSyncEngine.Pending()
 
         do {
             // 1. Capabilities, before anything is sent: an older server would
@@ -329,6 +414,7 @@ final class WorkoutSyncCoordinator: ObservableObject {
             switch error {
             case .unavailable, .malformedResponse: return fail(.offline, journal: journal, engine: engine, context: context)
             case let .rateLimited(retryAfter): return fail(.rateLimited(retryAfterSeconds: retryAfter), journal: journal, engine: engine, context: context)
+            case let .paused(retryAfter): return fail(.serverPaused(retryAfterSeconds: retryAfter), journal: journal, engine: engine, context: context)
             case .unauthorized: return fail(.unauthorized, journal: journal, engine: engine, context: context)
             case .notConfigured: return fail(.rejected("not_configured"))
             case let .rejected(_, code): return fail(.rejected(code ?? "rejected"), journal: journal, engine: engine, context: context)
@@ -408,5 +494,301 @@ final class WorkoutSyncCoordinator: ObservableObject {
         status.pending = (try? engine.pending(journal: journal, in: context)) ?? status.pending
         requestSync()
         return refused
+    }
+
+    /// Recounts what is left for the account in scope, after a change made
+    /// outside a pass (a routine given an owner).
+    func refreshPending() {
+        guard case let .account(accountID) = authority.scope else { return }
+        let journal: WorkoutSyncJournal
+        switch journals.load(for: accountID) {
+        case let .loaded(loaded): journal = loaded
+        case .missing: journal = WorkoutSyncJournal(accountID: accountID)
+        case .unreadable: return
+        }
+        guard let pending = try? WorkoutSyncEngine(accountID: accountID).pending(journal: journal, in: container.mainContext) else { return }
+        status.pending = pending
+    }
+}
+
+// MARK: - Review: one record at a time
+//
+// What the person decides about sync, one record at a time: an open conflict
+// (keep this device's copy or the cloud's), and a routine whose owner was
+// never determined (make it this account's).
+//
+// Reading never decides anything. Both lists are built from the journal and
+// the store as they are; only `resolveConflict` and `claimRoutine` change
+// them, and each re-checks its preconditions at the moment it runs. The rules
+// stay where they were: the engine refuses to keep a local copy over a server
+// deletion, and a routine is claimed only while it is still undetermined and
+// someone is signed in.
+
+/// One row of a record as the person is shown it: a label, a value, and
+/// whether the other side differs.
+struct SyncReviewField: Equatable, Identifiable {
+    var label: String
+    var value: String
+    var id: String { label }
+}
+
+struct SyncConflictItem: Equatable, Identifiable {
+    enum Kind: Equatable { case workout, set, routine }
+
+    /// "s:" session, "r:" set, "t:" routine, then the record's id: the key
+    /// `resolveAllConflicts(shown:)` takes.
+    var id: String
+    var kind: Kind
+    var title: String
+    var subtitle: String?
+    /// nil: not on this device (deleted here, or never pulled).
+    var local: [SyncReviewField]?
+    /// nil: the cloud holds nothing for this record.
+    var server: [SyncReviewField]?
+    var serverDeleted: Bool
+    var detectedAt: Date
+
+    /// A server deletion cannot be undone from here, and a copy that is not
+    /// on this device cannot be kept.
+    var canKeepLocal: Bool { local != nil && !serverDeleted }
+    /// With nothing in the cloud, "use the cloud's" would mean "send this
+    /// one" — the same as keeping it — so only one choice is offered.
+    var canUseServer: Bool { server != nil || serverDeleted }
+}
+
+struct UndeterminedRoutineItem: Equatable, Identifiable {
+    var id: UUID
+    var name: String
+    var stepCount: Int
+    var lastUsed: Date?
+}
+
+enum SyncConflictResolveOutcome: Equatable {
+    case resolved
+    /// A pass is running; it holds the journal and would overwrite this.
+    case busy
+    /// The engine refused (a server deletion cannot keep the local copy) or
+    /// the conflict is no longer there.
+    case refused
+}
+
+extension WorkoutSyncCoordinator {
+
+    // MARK: - Conflicts
+
+    /// The open conflicts of the account in scope, newest first.
+    func conflictItems() -> [SyncConflictItem] {
+        guard let accountID = currentAccountID,
+              case let .loaded(journal) = journals.load(for: accountID)
+        else { return [] }
+        let context = container.mainContext
+        var items: [SyncConflictItem] = []
+
+        for (key, entry) in journal.sessions {
+            guard let conflict = entry.conflict, let id = UUID(uuidString: key) else { continue }
+            let local = Self.fetchOwned(Session.self, id: id, accountID: accountID, in: context).map(WorkoutSyncEngine.record(for:))
+            let shown = local ?? conflict.server
+            items.append(SyncConflictItem(
+                id: "s:" + key, kind: .workout,
+                title: SyncReviewFormat.workoutTitle(shown),
+                subtitle: shown.map { SyncReviewFormat.date($0.startedAt) },
+                local: local.map(SyncReviewFormat.fields),
+                server: conflict.server.flatMap { $0.deleted ? nil : SyncReviewFormat.fields($0) },
+                serverDeleted: conflict.server?.deleted == true,
+                detectedAt: conflict.detectedAt))
+        }
+        for (key, entry) in journal.stepResults {
+            guard let conflict = entry.conflict, let id = UUID(uuidString: key) else { continue }
+            let local = Self.fetchOwned(StepResult.self, id: id, accountID: accountID, in: context).flatMap { result in
+                WorkoutSyncEngine.record(for: result, stepTitles: Self.stepTitle(result.stepId, in: context))
+            }
+            let shown = local ?? conflict.server
+            items.append(SyncConflictItem(
+                id: "r:" + key, kind: .set,
+                title: shown.map { $0.exerciseName.isEmpty ? "セット" : $0.exerciseName } ?? "セット",
+                subtitle: shown.flatMap { $0.setIndex.map { "\($0 + 1)セット目" } },
+                local: local.map(SyncReviewFormat.fields),
+                server: conflict.server.flatMap { $0.deleted ? nil : SyncReviewFormat.fields($0) },
+                serverDeleted: conflict.server?.deleted == true,
+                detectedAt: conflict.detectedAt))
+        }
+        for (key, entry) in journal.routines {
+            guard let conflict = entry.conflict, let id = UUID(uuidString: key) else { continue }
+            let local = Self.ownedRoutineRecord(id, accountID: accountID, in: context)
+            let shown = local ?? conflict.server
+            items.append(SyncConflictItem(
+                id: "t:" + key, kind: .routine,
+                title: shown?.name.flatMap { $0.isEmpty ? nil : $0 } ?? "ルーティン",
+                subtitle: nil,
+                local: local.map(SyncReviewFormat.fields),
+                server: conflict.server.flatMap { $0.deleted ? nil : SyncReviewFormat.fields($0) },
+                serverDeleted: conflict.server?.deleted == true,
+                detectedAt: conflict.detectedAt))
+        }
+        return items.sorted { ($0.detectedAt, $0.id) > ($1.detectedAt, $1.id) }
+    }
+
+    /// Resolves this one conflict and no other.
+    func resolveConflict(_ id: String, _ resolution: WorkoutSyncEngine.Resolution) -> SyncConflictResolveOutcome {
+        guard openConflicts().contains(id) else { return .refused }
+        let refused = resolveAllConflicts(resolution, shown: [id])
+        if refused < 0 { return .busy }
+        return refused == 0 && !openConflicts().contains(id) ? .resolved : .refused
+    }
+
+    // MARK: - Routines with no determined owner
+
+    /// Routines used by more than one owner before V20, or left from a time
+    /// an account may have used them. Shown to whoever is signed in; never
+    /// counted, synced or assigned without the person's say.
+    func undeterminedRoutines() -> [UndeterminedRoutineItem] {
+        guard currentAccountID != nil else { return [] }
+        let context = container.mainContext
+        guard context.hasRoutineOwnership,
+              let routines = try? context.fetch(FetchDescriptor<Routine>())
+        else { return [] }
+        let undetermined = routines.filter { $0.ownership == .undetermined }
+        guard !undetermined.isEmpty else { return [] }
+        let ids = Set(undetermined.map(\.id))
+        let steps = (try? context.fetch(FetchDescriptor<Step>())) ?? []
+        let stepCounts = Dictionary(grouping: steps.filter { ids.contains($0.routineId) }, by: \.routineId).mapValues(\.count)
+        let sessions = (try? context.fetch(FetchDescriptor<Session>())) ?? []
+        var lastUsed: [UUID: Date] = [:]
+        for session in sessions where ids.contains(session.routineId) {
+            lastUsed[session.routineId] = max(lastUsed[session.routineId] ?? .distantPast, session.startedAt)
+        }
+        return undetermined
+            .map { UndeterminedRoutineItem(id: $0.id, name: $0.name, stepCount: stepCounts[$0.id] ?? 0, lastUsed: lastUsed[$0.id]) }
+            .sorted { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
+    }
+
+    /// Makes one undetermined routine the signed-in account's. Its id, its
+    /// steps' ids and every session that used it stay as they are; only the
+    /// routine's and its steps' owner change. It is sent on the next pass.
+    @discardableResult
+    func claimRoutine(_ id: UUID) -> Bool {
+        guard let accountID = currentAccountID, !running else { return false }
+        guard (try? RoutineOwnershipClaim.claim(id, for: accountID, in: container.mainContext)) == true else { return false }
+        refreshPending()
+        requestSync()
+        return true
+    }
+
+    // MARK: - Fetching
+
+    private static func fetchOwned(_: Session.Type, id: UUID, accountID: UUID, in context: ModelContext) -> Session? {
+        let found = try? context.fetch(FetchDescriptor<Session>(predicate: #Predicate { $0.id == id })).first
+        return found?.ownerAccountID == accountID ? found : nil
+    }
+
+    private static func fetchOwned(_: StepResult.Type, id: UUID, accountID: UUID, in context: ModelContext) -> StepResult? {
+        let found = try? context.fetch(FetchDescriptor<StepResult>(predicate: #Predicate { $0.id == id })).first
+        return found?.ownerAccountID == accountID ? found : nil
+    }
+
+    private static func stepTitle(_ stepID: UUID, in context: ModelContext) -> [UUID: String] {
+        guard let step = try? context.fetch(FetchDescriptor<Step>(predicate: #Predicate { $0.id == stepID })).first else { return [:] }
+        return [stepID: step.title]
+    }
+
+    private static func ownedRoutineRecord(_ id: UUID, accountID: UUID, in context: ModelContext) -> RoutineSyncRecord? {
+        guard let routine = try? context.fetch(FetchDescriptor<Routine>(predicate: #Predicate { $0.id == id })).first,
+              routine.ownership == .account, routine.ownerAccountID == accountID
+        else { return nil }
+        let steps = (try? context.fetch(FetchDescriptor<Step>(predicate: #Predicate { $0.routineId == id }))) ?? []
+        return WorkoutSyncEngine.record(for: routine, steps: steps)
+    }
+}
+
+@MainActor
+enum RoutineOwnershipClaim {
+
+    /// True when the routine was undetermined and is now `accountID`'s.
+    /// Anything else — already owned, a guest's, gone — is left untouched.
+    /// Saved without stamping: a step's `updatedAt` is its last edit, and an
+    /// owner change is not one.
+    static func claim(_ routineID: UUID, for accountID: UUID, in context: ModelContext) throws -> Bool {
+        guard context.hasRoutineOwnership,
+              let routine = try context.fetch(FetchDescriptor<Routine>(predicate: #Predicate { $0.id == routineID })).first,
+              routine.ownership == .undetermined
+        else { return false }
+        let steps = try context.fetch(FetchDescriptor<Step>(predicate: #Predicate { $0.routineId == routineID }))
+        routine.ownership = .account
+        routine.ownerAccountID = accountID
+        for step in steps { step.ownerAccountID = accountID }
+        do {
+            try RoutineStamping.withoutStamping { try context.save() }
+        } catch {
+            // Per row, never rollback(): other unsaved work in the shared
+            // context is not this action's to discard.
+            routine.ownership = .undetermined
+            routine.ownerAccountID = nil
+            for step in steps { step.ownerAccountID = nil }
+            throw error
+        }
+        return true
+    }
+}
+
+/// Plain words for what a record holds. No ids, revisions or field names.
+enum SyncReviewFormat {
+
+    static func date(_ seconds: Int) -> String {
+        Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(date: .abbreviated, time: .shortened)
+    }
+
+    static func workoutTitle(_ record: WorkoutSyncSessionRecord?) -> String {
+        guard let title = record?.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return "トレーニング" }
+        return title
+    }
+
+    static func status(_ raw: String?) -> String {
+        switch raw.flatMap(SessionStatus.init(rawValue:)) {
+        case .completed: "完了"
+        case .abandoned: "途中で終了"
+        case .inProgress: "記録中"
+        case nil: "–"
+        }
+    }
+
+    static func duration(_ seconds: Int?) -> String {
+        guard let seconds, seconds >= 0 else { return "–" }
+        return Duration.seconds(seconds).formatted(.time(pattern: seconds >= 3600 ? .hourMinuteSecond : .minuteSecond))
+    }
+
+    static func fields(_ r: WorkoutSyncSessionRecord) -> [SyncReviewField] {
+        [
+            .init(label: "名前", value: workoutTitle(r)),
+            .init(label: "開始", value: date(r.startedAt)),
+            .init(label: "状態", value: status(r.status)),
+            .init(label: "時間", value: duration(r.totalSeconds)),
+        ]
+    }
+
+    static func fields(_ r: WorkoutSyncStepResultRecord) -> [SyncReviewField] {
+        var rows: [SyncReviewField] = [
+            .init(label: "記録", value: r.done == false ? "スキップ" : (r.done == true ? "完了" : "–")),
+            .init(label: "回数", value: r.reps.map { "\($0)回" } ?? "–"),
+            .init(label: "重量", value: r.weightKg.map { "\($0.formatted(.number.precision(.fractionLength(0...2))))kg" } ?? "–"),
+        ]
+        if let seconds = r.durationSeconds { rows.append(.init(label: "時間", value: duration(seconds))) }
+        // An RIR the app cannot record is not shown as one (#323).
+        rows.append(.init(label: "RIR", value: r.repsInReserve.flatMap { RepsInReserve.isValid($0) ? "\($0)" : nil } ?? "–"))
+        if let memo = r.memo?.trimmingCharacters(in: .whitespacesAndNewlines), !memo.isEmpty {
+            rows.append(.init(label: "メモ", value: memo))
+        }
+        return rows
+    }
+
+    static func fields(_ r: RoutineSyncRecord) -> [SyncReviewField] {
+        let steps = r.steps ?? []
+        var rows: [SyncReviewField] = [
+            .init(label: "名前", value: r.name.flatMap { $0.isEmpty ? nil : $0 } ?? "–"),
+            .init(label: "種目数", value: "\(steps.count)"),
+        ]
+        let titles = steps.sorted { $0.order < $1.order }.map(\.title).filter { !$0.isEmpty }
+        if !titles.isEmpty { rows.append(.init(label: "種目", value: titles.joined(separator: "、"))) }
+        if let updated = r.updatedAt { rows.append(.init(label: "更新", value: date(updated))) }
+        return rows
     }
 }

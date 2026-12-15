@@ -18,7 +18,8 @@
 
 ## 同期 gate の方針
 
-- **現状**: gate は runtime 設定（既定 false）で、build 設定や server の値ではない。起動引数 `-workoutSync.enabled YES|NO` が最優先（argument domain だけを読み、保存された `workoutSync.enabled` は無視する）。引数がなければ、DEBUG build は 設定 → 開発者ツール の「クラウド同期」スイッチ（`workoutSync.debugEnabled`、再起動後も保持）に従い、Release build は off。Release に切り替え UI はない。
+- **現状**: gate は runtime 設定（既定 false）で、build 設定や server の値ではない。起動引数 `-workoutSync.enabled YES|NO` が最優先（argument domain だけを読み、保存された `workoutSync.enabled` は無視する）。引数がなければ、サインイン中の account について利用者が 設定 → アカウント の「クラウド同期」をオンにしたときだけ on（Release を含む全 build、account ごとに保存）。DEBUG build は開発者ツールのスイッチ（`workoutSync.debugEnabled`）でも on にできる。
+- **注意**: この UI を含む build を配布すると、利用者は自分でオンにできる。本番を止めている間（`SYNC_PAUSED=true`、または allowlist 外）は、オンにしても `503 sync_paused` で何も保存されず、設定に「一時停止中」と出る。記録は端末に残り、再開後に同期する。
 - **開発者・限定 account での検証**: 既存の仕組みを使う。起動引数で設定すると、UserDefaults の argument domain に入り、その起動のあいだだけ有効になる（保存されない）。
   - 例: `xcrun devicectl device process launch --device <DEVICE> com.kounishiyuuki.pulsecue -workoutSync.enabled YES`
   - 引数を付けずに起動すれば off に戻る。
@@ -133,11 +134,11 @@
 
 1. V20 の build（gate off）を TestFlight で配る。
 2. 内部の端末だけ gate を on にする。
-   - 現在 gate は起動引数（DEBUG build では開発者ツールのスイッチも）で決まり、Release に切り替え UI はない。
+   - gate は 設定 → アカウント の「クラウド同期」スイッチ（account ごと）、または起動引数で決まる。配布 build の利用者もスイッチを操作できるため、絞り込みは server 側（`SYNC_PAUSED` と allowlist）で行う。
    - 起動引数（`-workoutSync.enabled YES`）は Xcode や `devicectl` から起動した開発端末でしか使えず、TestFlight の端末では使えない。
    - **起動引数で絞れるのは端末で、account は絞れない**。account は server 側の `SYNC_ALLOWED_USER_IDS`（#312）で絞る。
      - 値は、許可する内部 user id（`users.id`）のカンマ区切り。
-     - 一覧にない user の `/v1/sync/*` は `503 sync_paused` になる。client は通信失敗として扱い、pending を残す。
+     - 一覧にない user の `/v1/sync/*` は `503 sync_paused` になる。client は「一時停止中」（`serverPaused`）として扱い、pending を残して `Retry-After` 後に再試行する。
      - **全員を許可するのは、変数が未設定のときだけ**。設定されている場合は、user UUID のカンマ区切りでなければならない。空文字・空白だけ・区切り文字だけ・空の要素・UUID でない要素が 1 つでもあると、一覧の user も含めて全員を拒否する（打ち間違いで全員に開かないため）。
      - 比較に使うのは `requireSession` で認証した user id だけ。client が送る値は使わない。
      - `SYNC_PAUSED = "true"` は allowlist より優先し、一覧の user も止める。

@@ -30,10 +30,13 @@ private enum LocalWorker {
     static let routineTokenOther = env["WORKOUT_SYNC_ROUTINE_TOKEN_OTHER"]
     static let metadataTokenA = env["WORKOUT_SYNC_METADATA_TOKEN_A"]
     static let metadataTokenB = env["WORKOUT_SYNC_METADATA_TOKEN_B"]
+    static let reviewTokenA = env["WORKOUT_SYNC_REVIEW_TOKEN_A"]
+    static let reviewTokenB = env["WORKOUT_SYNC_REVIEW_TOKEN_B"]
     /// Loopback only, so this suite cannot reach a deployed server.
     static var isAvailable: Bool {
         guard let host = url?.host, ["127.0.0.1", "localhost"].contains(host) else { return false }
-        return [tokenA, tokenB, tokenOther, routineTokenA, routineTokenB, routineTokenOther, metadataTokenA, metadataTokenB]
+        return [tokenA, tokenB, tokenOther, routineTokenA, routineTokenB, routineTokenOther, metadataTokenA, metadataTokenB,
+                reviewTokenA, reviewTokenB]
             .allSatisfy { $0 != nil }
     }
 }
@@ -345,5 +348,78 @@ struct WorkoutSyncLocalWorkerTests {
         let sid = session.id
         #expect(try b.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 3)
         #expect(try onB(working.id).actualReps == 8 && onB(warmup.id).actualReps == 12)
+    }
+
+    /// v1.0 review screens against a real server: each conflict decided on
+    /// its own, a server deletion that cannot be overruled and does not come
+    /// back, and an undetermined routine sent only once claimed.
+    @Test func conflictsAreDecidedOneByOneAndAClaimedRoutineReachesTheOtherDevice() async throws {
+        let account = UUID()
+        let a = try Self.device(account: account, token: try #require(LocalWorker.reviewTokenA))
+        let b = try Self.device(account: account, token: try #require(LocalWorker.reviewTokenB))
+        let session = WorkoutSyncTests.session(a.context, owner: account)
+        let kept = WorkoutSyncTests.result(a.context, session, index: 0, owner: account)
+        let taken = WorkoutSyncTests.result(a.context, session, index: 1, owner: account)
+        let removed = WorkoutSyncTests.result(a.context, session, index: 2, owner: account)
+        let shared = RoutineSyncTests.routine(a.context, owner: nil, ownership: .undetermined)
+        try RoutineStamping.withoutStamping { try a.context.save() }
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(await b.coordinator.syncNow() == .completed)
+        // Not claimed: never sent.
+        #expect(try b.context.fetch(FetchDescriptor<Routine>()).isEmpty)
+
+        func onB(_ id: UUID) throws -> StepResult? {
+            try b.context.fetch(FetchDescriptor<StepResult>(predicate: #Predicate { $0.id == id })).first
+        }
+        // Both devices edit while apart; B is first to the server.
+        try #require(try onB(kept.id)).actualReps = 20
+        try #require(try onB(taken.id)).actualReps = 21
+        let gone = try #require(try onB(removed.id))
+        try AccountScopedSyncStore().recordStepResultMutation(.delete, gone, for: account, in: b.context)
+        b.context.delete(gone)
+        try b.context.save()
+        #expect(await b.coordinator.syncNow() == .completed)
+        kept.actualReps = 5
+        taken.actualReps = 6
+        removed.actualReps = 7
+        try a.context.save()
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(a.coordinator.status.pending.conflicts == 3 && !a.coordinator.status.isFullySynced)
+
+        // Looking decides nothing.
+        let items = a.coordinator.conflictItems()
+        #expect(items.count == 3)
+        #expect(kept.actualReps == 5 && taken.actualReps == 6 && removed.actualReps == 7)
+        let deletion = try #require(items.first { $0.id == "r:" + removed.id.uuidString })
+        #expect(deletion.serverDeleted && !deletion.canKeepLocal)
+
+        #expect(a.coordinator.resolveConflict("r:" + kept.id.uuidString, .useLocal) == .resolved)
+        #expect(a.coordinator.resolveConflict("r:" + taken.id.uuidString, .useServer) == .resolved)
+        #expect(a.coordinator.resolveConflict(deletion.id, .useLocal) == .refused)
+        #expect(a.coordinator.resolveConflict(deletion.id, .useServer) == .resolved)
+        #expect(taken.actualReps == 21)
+
+        #expect(a.coordinator.claimRoutine(shared.id))
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(a.coordinator.status.isFullySynced)
+        #expect(await b.coordinator.syncNow() == .completed)
+        #expect(b.coordinator.status.isFullySynced)
+
+        let onBNow = try b.context.fetch(FetchDescriptor<StepResult>())
+        #expect(onBNow.count == 2)
+        #expect(try onB(kept.id)?.actualReps == 5)
+        #expect(try onB(taken.id)?.actualReps == 21)
+        #expect(try onB(removed.id) == nil)
+        #expect(try a.context.fetch(FetchDescriptor<StepResult>()).count == 2)
+        let routineOnB = try #require(try b.context.fetch(FetchDescriptor<Routine>()).first)
+        #expect(routineOnB.id == shared.id && routineOnB.ownerAccountID == account)
+        #expect(Set(try b.context.fetch(FetchDescriptor<Step>()).map(\.id))
+                == Set(try a.context.fetch(FetchDescriptor<Step>()).map(\.id)))
+
+        // Once more on each: nothing sent, nothing comes back.
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(await b.coordinator.syncNow() == .completed)
+        #expect(try a.context.fetch(FetchDescriptor<StepResult>()).count == 2)
+        #expect(try b.context.fetch(FetchDescriptor<StepResult>()).count == 2)
     }
 }

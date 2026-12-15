@@ -327,22 +327,34 @@ enum PulseCueUITestSupport {
     }
 
     /// Removes what a previous UI test may have left, when asked to.
+    ///
+    /// `baseDirectory` is Application Support unless a test gives its own:
+    /// the real one holds the Runner's saved state, which other tests in the
+    /// same host process write while this runs.
     static func resetTransientStateIfRequested(
         _ args: [String] = ProcessInfo.processInfo.arguments,
         defaults: UserDefaults = .standard,
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        baseDirectory: URL? = nil
     ) {
         #if DEBUG
         guard isFreshStateLaunch(args),
-              let base = try? fileManager.url(
+              let base = baseDirectory ?? (try? fileManager.url(
                 for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-              )
+              ))
         else { return }
         var names = ["RunnerState", "FreeWorkoutRest", "FreeWorkoutDraft"]
         names += ["", "-wal", "-shm"].map { quickPlanStoreName + $0 }
         for name in names {
             let url = base.appendingPathComponent(name)
-            if fileManager.fileExists(atPath: url.path) { try? fileManager.removeItem(at: url) }
+            guard fileManager.fileExists(atPath: url.path) else { continue }
+            do {
+                try fileManager.removeItem(at: url)
+            } catch {
+                // Not fatal (the launch goes on), but a UI test that then
+                // finds an earlier test's state should be traceable to this.
+                print("[UITestFreshState] could not remove \(name): \(error)")
+            }
         }
         for key in defaults.dictionaryRepresentation().keys
         where key.hasPrefix(RunnerPersistence.guestKey) || key == UserDefaultsRestActivityBindings.key {
