@@ -737,6 +737,12 @@ struct WorkoutSyncTests {
 @MainActor
 struct PulledSetMetadataReadTests {
     private func restore(_ results: [WorkoutSyncStepResultRecord], session sid: UUID) throws -> (ModelContext, [StepResult]) {
+        let (context, rows, _) = try restoreKeepingJournal(results, session: sid)
+        return (context, rows)
+    }
+
+    private func restoreKeepingJournal(_ results: [WorkoutSyncStepResultRecord], session sid: UUID) throws
+        -> (ModelContext, [StepResult], WorkoutSyncJournal) {
         let context = ModelContext(try WorkoutSyncTests.makeContainer())
         var journal = WorkoutSyncJournal(accountID: WorkoutSyncTests.account)
         _ = try WorkoutSyncTests.engine().applyPull(
@@ -744,7 +750,7 @@ struct PulledSetMetadataReadTests {
             journal: &journal, in: context)
         let rows = try context.fetch(FetchDescriptor<StepResult>())
         #expect(rows.count == results.count)
-        return (context, rows)
+        return (context, rows, journal)
     }
 
     private func row(_ rows: [StepResult], _ record: WorkoutSyncStepResultRecord) throws -> StepResult {
@@ -806,20 +812,16 @@ struct PulledSetMetadataReadTests {
         let sid = UUID()
         let warmup = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 0) { $0.setType = "warmup" }
         let unknown = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 1) { $0.setType = "cluster" }
-        let (context, rows) = try restore([warmup, unknown], session: sid)
+        let (context, rows, journal) = try restoreKeepingJournal([warmup, unknown], session: sid)
         #expect(try row(rows, warmup).setType == .warmup)
         #expect(try row(rows, unknown).setTypeRaw == "cluster" && row(rows, unknown).setType == .working)
         // Restored as acknowledged: an unknown kind is not rewritten and sent back.
-        var journal = WorkoutSyncJournal(accountID: WorkoutSyncTests.account)
-        _ = try WorkoutSyncTests.engine().applyPull(
-            WorkoutSyncTests.page(seq: 1, sessions: [WorkoutSyncTests.serverSession(sid)], results: [warmup, unknown]),
-            journal: &journal, in: context)
         #expect(try WorkoutSyncTests.engine().pushPlan(journal: journal, in: context).stepResults.isEmpty)
     }
 
     // #250
 
-    @Test func aTimedSetWithoutADurationReadsAsDoneAndASkippedOneShowsNoTime() throws {
+    @Test func aTimedSetsDurationReadsBackAndASkippedOneShowsNoTime() throws {
         let sid = UUID()
         let legacy = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 0) {
             $0.exerciseIdAtExecution = "treadmill_warmup"; $0.exerciseName = "トレッドミルウォームアップ"; $0.reps = nil; $0.durationSeconds = nil
@@ -827,10 +829,16 @@ struct PulledSetMetadataReadTests {
         let timed = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 1) {
             $0.exerciseIdAtExecution = "treadmill_warmup"; $0.exerciseName = "トレッドミルウォームアップ"; $0.reps = nil; $0.durationSeconds = 45
         }
-        let (_, rows) = try restore([legacy, timed], session: sid)
+        let skipped = WorkoutSyncTests.serverResult(session: sid.uuidString, index: 2) {
+            $0.exerciseIdAtExecution = "treadmill_warmup"; $0.exerciseName = "トレッドミルウォームアップ"; $0.reps = nil
+            $0.durationSeconds = nil; $0.done = false
+        }
+        let (_, rows) = try restore([legacy, timed, skipped], session: sid)
         #expect(try SessionHistoryPresentation.setValueText(row(rows, legacy)) == ProgressionPresentation.performedText)
         #expect(try row(rows, timed).actualDurationSeconds == 45)
         #expect(try SessionHistoryPresentation.setValueText(row(rows, timed)) == SetDuration.text(45))
+        let skippedText = try SessionHistoryPresentation.setValueText(row(rows, skipped))
+        #expect(skippedText != ProgressionPresentation.performedText && skippedText != SetDuration.text(45))
     }
 
     // #300

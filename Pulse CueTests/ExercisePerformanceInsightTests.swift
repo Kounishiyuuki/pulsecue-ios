@@ -1250,6 +1250,16 @@ struct PreviousPerformanceRIRTests {
                                         steps: [step], sessions: sessions, results: results)
     }
 
+    @Test func anRIRTheAppCannotRecordReadsAsNoneNotClamped() throws {
+        // A synced record keeps what the server sent (#256); 5 is not "4+".
+        let bench = step("bench_press"), last = session(daysAgo: 2)
+        let previous = try #require(latest(bench, [last], [
+            result(last, bench, set: 0, rir: 5), result(last, bench, set: 1, rir: -1), result(last, bench, set: 2, rir: 2),
+        ]))
+        #expect(previous.sets.map(\.repsInReserve) == [nil, nil, 2])
+        #expect(ProgressionPresentation.previousRIRText(previous) == "RIR – / – / 2")
+    }
+
     @Test func eachSetCarriesItsOwnRIR() throws {
         let bench = step("bench_press"), last = session(daysAgo: 2)
         let previous = try #require(latest(bench, [last], [

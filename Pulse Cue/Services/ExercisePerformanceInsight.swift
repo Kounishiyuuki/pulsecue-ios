@@ -259,7 +259,9 @@ enum PreviousPerformanceQuery {
             let results = (byRecord[record] ?? []).sorted { $0.setIndex < $1.setIndex }
             let sets: [PreviousSetPerformance] = results.compactMap { result in
                 guard let reps = result.actualReps else { return nil }
-                return PreviousSetPerformance(reps: reps, weightKg: result.weightKg, repsInReserve: result.repsInReserve)
+                // A synced value the app cannot record reads as none (#256).
+                let rir = result.repsInReserve.flatMap { RepsInReserve.isValid($0) ? $0 : nil }
+                return PreviousSetPerformance(reps: reps, weightKg: result.weightKg, repsInReserve: rir)
             }
             guard !sets.isEmpty else { return nil }
             // One value per record by the V13 write rule, checked across every
