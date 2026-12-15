@@ -18,7 +18,7 @@ final class HomeProgressUITests: XCTestCase {
     private func launch(route: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-debug-glass-ui-route", route]
-        app.launch()
+        app.launchFresh()
         return app
     }
 
@@ -121,7 +121,7 @@ final class RestNotificationPrimerUITests: XCTestCase {
     func testLaterDismissesTheCardForGood() throws {
         let app = XCUIApplication()
         app.launchArguments += [RestNotificationPrimerUITestArgument]
-        app.launch()
+        app.launchFresh()
         let home = app.tabBars.buttons["ホーム"]
         XCTAssertTrue(home.waitForExistence(timeout: 20))
         home.tap()
@@ -139,7 +139,7 @@ final class RestNotificationPrimerUITests: XCTestCase {
         // A plain relaunch (no reset) does not ask again.
         app.terminate()
         let plain = XCUIApplication()
-        plain.launch()
+        plain.launchFresh()
         XCTAssertTrue(plain.tabBars.buttons["ホーム"].waitForExistence(timeout: 20))
         plain.tabBars.buttons["ホーム"].tap()
         for _ in 0..<6 { plain.swipeUp() }

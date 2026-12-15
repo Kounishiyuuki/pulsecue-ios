@@ -140,6 +140,8 @@ final class AppRuntime {
     }
 
     private convenience init() {
+        // Before anything reads it: a UI test's first launch starts clean.
+        PulseCueUITestSupport.resetTransientStateIfRequested()
         // Built first: the account store needs it to record a confirmed
         // deletion before it can delete the session.
         let container = Self.makeSharedModelContainer()
@@ -200,21 +202,14 @@ final class AppRuntime {
         // arguments: Release never honours them, so a production build always
         // opens the real persistent store regardless of any argument.
         var inMemory = false
+        var fixtureStoreURL: URL?
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains(PulseCueUITestSupport.customMachineFlowArgument)
-            || ProcessInfo.processInfo.arguments.contains(PulseCueUITestSupport.completionFlowArgument)
-            || PulseCueUITestSupport.requestedTrainingRoutineCount() != nil
-            || PulseCueUITestSupport.isFormGuideDebugRoute()
-            || PulseCueUITestSupport.requestedGlassUIRoute() != nil
-            || PulseCueUITestSupport.isProfileOnboardingFixture()
-            || PulseCueUITestSupport.isGuestFirstLaunchFixture() {
-            inMemory = true
-        }
+        inMemory = PulseCueUITestSupport.usesInMemoryStore()
+        if !inMemory { fixtureStoreURL = PulseCueUITestSupport.quickPlanStoreURL() }
         #endif
-        let modelConfiguration = ModelConfiguration(
-            schema: Schema(versionedSchema: PulseCueSchemaV20.self),
-            isStoredInMemoryOnly: inMemory
-        )
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
+        let modelConfiguration = fixtureStoreURL.map { ModelConfiguration(schema: schema, url: $0) }
+            ?? ModelConfiguration(schema: schema, isStoredInMemoryOnly: inMemory)
 
         do {
             let container = try ModelContainer(
@@ -298,6 +293,93 @@ final class AppRuntime {
 }
 
 enum PulseCueUITestSupport {
+    /// Starts a UI test from a known state. Passed only on a test's *first*
+    /// launch (a relaunch inside the same test must see what was left, or a
+    /// "nothing came back" assertion would pass for the wrong reason).
+    ///
+    /// What one test can leave for the next lives outside the in-memory
+    /// fixture stores: the Runner's and Free Workout's recovery files, the
+    /// rest binding, and the Quick Plan fixture's on-disk store. All of it is
+    /// removed before anything loads. DEBUG-only; Release ignores it.
+    static let freshStateArgument = "-pulsecue-ui-test-fresh-state"
+    /// The Quick Plan fixture's own on-disk store, so it never shares the
+    /// developer's `default.store` and a fresh start can delete it.
+    static let quickPlanStoreName = "UITestQuickPlan.store"
+
+    static func isFreshStateLaunch(_ args: [String] = ProcessInfo.processInfo.arguments) -> Bool {
+        #if DEBUG
+        return args.contains(freshStateArgument)
+        #else
+        return false
+        #endif
+    }
+
+    /// The Quick Plan fixture's store file, or nil when not running it.
+    static func quickPlanStoreURL(_ args: [String] = ProcessInfo.processInfo.arguments) -> URL? {
+        #if DEBUG
+        guard args.contains(quickPlanFlowArgument) else { return nil }
+        return try? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent(quickPlanStoreName)
+        #else
+        return nil
+        #endif
+    }
+
+    /// Removes what a previous UI test may have left, when asked to.
+    static func resetTransientStateIfRequested(
+        _ args: [String] = ProcessInfo.processInfo.arguments,
+        defaults: UserDefaults = .standard,
+        fileManager: FileManager = .default
+    ) {
+        #if DEBUG
+        guard isFreshStateLaunch(args),
+              let base = try? fileManager.url(
+                for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+              )
+        else { return }
+        var names = ["RunnerState", "FreeWorkoutRest", "FreeWorkoutDraft"]
+        names += ["", "-wal", "-shm"].map { quickPlanStoreName + $0 }
+        for name in names {
+            let url = base.appendingPathComponent(name)
+            if fileManager.fileExists(atPath: url.path) { try? fileManager.removeItem(at: url) }
+        }
+        for key in defaults.dictionaryRepresentation().keys
+        where key.hasPrefix(RunnerPersistence.guestKey) || key == UserDefaultsRestActivityBindings.key {
+            defaults.removeObject(forKey: key)
+        }
+        #endif
+    }
+
+    /// Sample routines are a development convenience whose presence used to
+    /// depend on which launch happened to come first. A fresh UI-test launch
+    /// decides it: the Quick Plan fixture always gets them (it is the one that
+    /// stands for an ordinary store), an in-memory fixture never does (it
+    /// holds exactly what it seeds). `nil` keeps the ordinary behaviour.
+    static func sampleSeedingDecision(_ args: [String] = ProcessInfo.processInfo.arguments) -> Bool? {
+        #if DEBUG
+        guard isFreshStateLaunch(args) else { return nil }
+        return quickPlanStoreURL(args) != nil && !usesInMemoryStore(args)
+        #else
+        return nil
+        #endif
+    }
+
+    /// The fixtures that run on an in-memory store.
+    static func usesInMemoryStore(_ args: [String] = ProcessInfo.processInfo.arguments) -> Bool {
+        #if DEBUG
+        return args.contains(customMachineFlowArgument)
+            || args.contains(completionFlowArgument)
+            || requestedTrainingRoutineCount(args) != nil
+            || isFormGuideDebugRoute(args)
+            || requestedGlassUIRoute(args) != nil
+            || isProfileOnboardingFixture(args)
+            || isGuestFirstLaunchFixture(args)
+        #else
+        return false
+        #endif
+    }
+
     static let customMachineFlowArgument = "-pulsecue-ui-test-custom-machine-flow"
     /// Seeds an active gym with a few available machines so the Today card
     /// shows the Quick Plan entry, and (like the custom-machine fixture)

@@ -31,7 +31,7 @@ final class CustomMachineFlowUITests: XCTestCase {
     func testCaptureCustomMachineFlow() throws {
         let app = XCUIApplication()
         app.launchArguments.append(PulseCueUITestArguments.customMachineFlow)
-        app.launch()
+        app.launchFresh()
         capture(app, "01-today-home")
 
         // 1. The fixture gives the app an active gym. Enter My Gym from the

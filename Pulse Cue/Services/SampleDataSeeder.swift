@@ -12,7 +12,9 @@ struct SampleDataSeeder {
     static let isEnabled = true
     private static let seededKey = "sample.seeded"
 
-    static func seedIfNeeded(modelContext: ModelContext) {
+    /// `ignoringSeededFlag`: a UI test's fresh Quick Plan store, which the
+    /// flag (shared with every other store) cannot speak for.
+    static func seedIfNeeded(modelContext: ModelContext, ignoringSeededFlag: Bool = false) {
         // Sample routines are development / screenshot convenience only. A real
         // App Store user must start with a clean store (the Routine list has a
         // proper "最初のルーティンを作成" empty state), so this never runs in
@@ -20,7 +22,7 @@ struct SampleDataSeeder {
         #if DEBUG
         guard isEnabled else { return }
         let defaults = UserDefaults.standard
-        guard !defaults.bool(forKey: seededKey) else { return }
+        guard ignoringSeededFlag || !defaults.bool(forKey: seededKey) else { return }
 
         let fetch = FetchDescriptor<Routine>()
         if let count = try? modelContext.fetchCount(fetch), count > 0 {

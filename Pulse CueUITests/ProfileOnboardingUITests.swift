@@ -21,7 +21,7 @@ final class ProfileOnboardingUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-profile-onboarding"]
         if reset { app.launchArguments += ["-pulsecue-ui-test-profile-onboarding-reset"] }
-        app.launch()
+        app.launchFresh()
         return app
     }
 

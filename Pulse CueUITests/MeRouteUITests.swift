@@ -143,7 +143,7 @@ final class MeRouteUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-quick-plan-flow",
                                 "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
-        app.launch()
+        app.launchFresh()
         let tab = app.tabBars.buttons["マイページ"]
         XCTAssertTrue(tab.waitForExistence(timeout: 20), "Me tab not found")
         tab.tap()
@@ -313,7 +313,7 @@ final class AppearanceUITests: XCTestCase {
     override func tearDownWithError() throws {
         let app = XCUIApplication()
         app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
-        app.launch()
+        app.launchFresh(pinDarkAppearance: false)
         openAppSettings(app)
         let dark = app.buttons["ダーク"].firstMatch
         if dark.waitForExistence(timeout: 10) { dark.tap() }
@@ -369,7 +369,7 @@ final class AppearanceUITests: XCTestCase {
     func testAChoiceAppliesAtOnceAndSurvivesARelaunch() {
         let app = XCUIApplication()
         app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
-        app.launch()
+        app.launchFresh(pinDarkAppearance: false)
         openAppSettings(app)
         choose(app, "ダーク")
         expect(false, "settings-dark")
@@ -394,7 +394,7 @@ final class AppearanceUITests: XCTestCase {
             let app = XCUIApplication()
             app.launchArguments += ["-pulsecue-ui-test-completion-flow",
                                     "-appearance.preference", light ? "light" : "dark"]
-            app.launch()
+            app.launchFresh()
             XCTAssertTrue(app.tabBars.buttons["ホーム"].waitForExistence(timeout: 20))
             expect(light, "home")
 
@@ -441,7 +441,7 @@ final class AppearanceUITests: XCTestCase {
             let free = XCUIApplication()
             free.launchArguments += ["-pulsecue-ui-test-completion-flow",
                                      "-appearance.preference", light ? "light" : "dark"]
-            free.launch()
+            free.launchFresh()
             free.tabBars.buttons["トレーニング"].tap()
             let start = free.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "フリーワークアウトを開始")).firstMatch
             XCTAssertTrue(start.waitForExistence(timeout: 15))
@@ -472,7 +472,7 @@ final class AppearanceUITests: XCTestCase {
             let settings = XCUIApplication()
             settings.launchArguments += ["-pulsecue-ui-test-quick-plan-flow",
                                          "-appearance.preference", light ? "light" : "dark"]
-            settings.launch()
+            settings.launchFresh()
             openAppSettings(settings)
             expect(light, "settings")
             settings.terminate()

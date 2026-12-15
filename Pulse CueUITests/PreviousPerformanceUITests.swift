@@ -19,7 +19,7 @@ final class PreviousPerformanceUITests: XCTestCase {
     private func launchRunnerWithHistory() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-debug-glass-ui-route", "runner-active-previous-performance"]
-        app.launch()
+        app.launchFresh()
         return app
     }
 

@@ -23,7 +23,7 @@ final class WorkoutCompletionUITests: XCTestCase {
     private func launchCompletionFixture() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-completion-flow"]
-        app.launch()
+        app.launchFresh()
         return app
     }
 
@@ -180,7 +180,7 @@ final class FreeWorkoutSetTypeUITests: XCTestCase {
     private func openWorkout(adding exercise: String, search: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-completion-flow"]
-        app.launch()
+        app.launchFresh()
         let trainingTab = app.tabBars.buttons["トレーニング"]
         XCTAssertTrue(trainingTab.waitForExistence(timeout: 20), "training tab not found")
         trainingTab.tap()
@@ -348,7 +348,7 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
     private func openBenchWorkout() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-completion-flow"]
-        app.launch()
+        app.launchFresh()
         let trainingTab = app.tabBars.buttons["トレーニング"]
         XCTAssertTrue(trainingTab.waitForExistence(timeout: 20))
         trainingTab.tap()
@@ -593,7 +593,7 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
     func testARestSurvivesARelaunchAndReopensItsWorkout() throws {
         let app = XCUIApplication()
         app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
-        app.launch()
+        app.launchFresh()
         // The quick-plan fixture keeps its store, so a workout left by a
         // failure below would leak into later tests: it is discarded the way
         // a user discards it, whatever happens.
@@ -708,7 +708,7 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-training-routines", "1"]
         if largeText { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"] }
-        app.launch()
+        app.launchFresh()
         // Whatever happens below, the Runner session does not outlive the
         // test: it is ended the way a user ends it.
         addTeardownBlock { [weak self] in self?.endRunnerSession(app, asserting: false) }
@@ -788,7 +788,7 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-completion-flow",
                                 "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
-        app.launch()
+        app.launchFresh()
         let trainingTab = app.tabBars.buttons["トレーニング"]
         XCTAssertTrue(trainingTab.waitForExistence(timeout: 20))
         trainingTab.tap()

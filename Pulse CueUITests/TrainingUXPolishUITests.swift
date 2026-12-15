@@ -38,7 +38,7 @@ final class TrainingUXPolishUITests: XCTestCase {
     ) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-training-routines", "\(routines)"]
-        app.launch()
+        app.launchFresh()
         return openTab("トレーニング", in: app, file: file, line: line)
     }
 
@@ -166,6 +166,10 @@ final class TrainingUXPolishUITests: XCTestCase {
 
         let search = app.textFields["ルーティン名を検索"]
         XCTAssertTrue(search.waitForExistence(timeout: 15), "the search field is missing")
+        // The 20-card lazy list is still laying out after launch; a tap aimed
+        // at the field's old frame has opened the Today card's routine picker
+        // instead (two search fields, "multiple matching elements").
+        XCTAssertTrue(waitUntilSettled(search), "the routine library never stopped moving")
         search.tap()
         // "01" names exactly one routine — the fixture zero-pads for this —
         // and it is ASCII, which types reliably where a Japanese string goes
@@ -300,7 +304,7 @@ final class TrainingUXPolishUITests: XCTestCase {
             "-UIPreferredContentSizeCategoryName",
             "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge"
         ]
-        app.launch()
+        app.launchFresh()
         openTab("トレーニング", in: app)
 
         let more = app.buttons["その他の機能"].firstMatch

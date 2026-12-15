@@ -21,18 +21,67 @@
 
 import XCTest
 
+extension XCUIApplication {
+    /// The first launch of a test: from a known state, in Dark.
+    ///
+    /// `-pulsecue-ui-test-fresh-state` makes the app delete what an earlier
+    /// test can leave outside its fixture store (Runner / Free Workout
+    /// recovery, the rest binding, the Quick Plan fixture's on-disk store).
+    /// It is removed again after this launch, so a later `launch()` in the
+    /// same test is a real relaunch that must find what was left.
+    ///
+    /// Dark is the app's default; it is pinned by launch argument so neither
+    /// a stored choice nor the simulator decides it. Tests about the
+    /// appearance setting itself pass `pinDarkAppearance: false`.
+    func launchFresh(pinDarkAppearance: Bool = true) {
+        let fresh = "-pulsecue-ui-test-fresh-state"
+        launchArguments.append(fresh)
+        if pinDarkAppearance && !launchArguments.contains("-appearance.preference") {
+            launchArguments += ["-appearance.preference", "dark"]
+        }
+        launch()
+        launchArguments.removeAll { $0 == fresh }
+    }
+}
+
 extension XCTestCase {
 
-    /// A launched app, past onboarding, with a deterministic store.
+    /// A launched app, past onboarding, from a fresh state.
     ///
-    /// The quick-plan fixture is an existing DEBUG-only argument that skips
-    /// onboarding and uses an in-memory store. What it seeds is irrelevant to
-    /// most callers; its determinism is the point.
+    /// The quick-plan fixture is a DEBUG-only argument that skips onboarding
+    /// and seeds a gym. It keeps an on-disk store of its own (so relaunch
+    /// tests can use it), which `launchFresh()` deletes first.
     func launchedApp() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
-        app.launch()
+        app.launchFresh()
         return app
+    }
+
+    /// Waits until `element` stops moving: a lazy list still laying out, or a
+    /// scroll still decelerating, moves it between the moment XCUITest reads
+    /// its frame and the moment it taps. Polls the frame; never a fixed delay.
+    @discardableResult
+    func waitUntilSettled(_ element: XCUIElement, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = element.exists ? element.frame : .null
+        var stableReads = 0
+        while Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.15))
+            let now = element.exists ? element.frame : .null
+            stableReads = (now == last && !now.isNull) ? stableReads + 1 : 0
+            if stableReads >= 2 { return true }
+            last = now
+        }
+        return false
+    }
+
+    /// Waits for a control to show a chosen value, e.g. a Menu after one of
+    /// its options was tapped.
+    @discardableResult
+    func waitForLabel(_ element: XCUIElement, containing text: String, timeout: TimeInterval = 5) -> Bool {
+        let predicate = NSPredicate(format: "label CONTAINS %@", text)
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
     }
 
     /// Opens a bottom tab and waits for its screen.
@@ -79,6 +128,9 @@ extension XCTestCase {
         line: UInt = #line
     ) {
         for _ in 0..<maxSwipes {
+            // Judged only once the scroll has come to rest: mid-deceleration
+            // an element passing under the tab bar reads as not hittable.
+            if element.exists { waitUntilSettled(element) }
             if element.exists && element.isHittable { return }
             app.swipeUp()
         }

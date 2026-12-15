@@ -371,3 +371,81 @@ struct GlassUIVisualQARouteTests {
     }
 }
 #endif
+
+/// `-pulsecue-ui-test-fresh-state` (#247 / #276): what a UI test's first
+/// launch removes, and that nothing happens without the argument.
+@MainActor
+struct UITestFreshStateTests {
+    private let fresh = PulseCueUITestSupport.freshStateArgument
+    private let quickPlan = PulseCueUITestSupport.quickPlanFlowArgument
+
+    private func appSupport() throws -> URL {
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+    }
+
+    /// Writes one file of each kind of left-over state and the defaults keys.
+    private func leaveState(in defaults: UserDefaults) throws -> [URL] {
+        let base = try appSupport()
+        var urls: [URL] = []
+        for dir in ["RunnerState", "FreeWorkoutRest", "FreeWorkoutDraft"] {
+            let folder = base.appendingPathComponent(dir, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("uitest-probe.json")
+            try Data("{}".utf8).write(to: file)
+            urls.append(file)
+        }
+        let store = base.appendingPathComponent(PulseCueUITestSupport.quickPlanStoreName)
+        try Data().write(to: store)
+        urls.append(store)
+        defaults.set("x", forKey: RunnerPersistence.guestKey)
+        defaults.set("x", forKey: RunnerPersistence.guestKey + ".00000000-0000-0000-0000-000000000001")
+        defaults.set("x", forKey: UserDefaultsRestActivityBindings.key)
+        defaults.set(true, forKey: "unrelated.setting")
+        return urls
+    }
+
+    private func suite() throws -> (UserDefaults, String) {
+        let name = "uitest-fresh-\(UUID().uuidString)"
+        return (try #require(UserDefaults(suiteName: name)), name)
+    }
+
+    @Test func aFreshLaunchRemovesWhatAnEarlierTestLeft() throws {
+        let (defaults, name) = try suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let urls = try leaveState(in: defaults)
+        PulseCueUITestSupport.resetTransientStateIfRequested([fresh, quickPlan], defaults: defaults)
+        for url in urls { #expect(!FileManager.default.fileExists(atPath: url.path), "\(url.lastPathComponent) survived") }
+        #expect(defaults.object(forKey: RunnerPersistence.guestKey) == nil)
+        #expect(defaults.object(forKey: RunnerPersistence.guestKey + ".00000000-0000-0000-0000-000000000001") == nil)
+        #expect(defaults.object(forKey: UserDefaultsRestActivityBindings.key) == nil)
+        #expect(defaults.bool(forKey: "unrelated.setting"), "an unrelated setting was cleared")
+    }
+
+    /// A relaunch inside a test (no argument) must find everything as left.
+    @Test func withoutTheArgumentNothingIsTouched() throws {
+        let (defaults, name) = try suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let urls = try leaveState(in: defaults)
+        defer { urls.forEach { try? FileManager.default.removeItem(at: $0) } }
+        PulseCueUITestSupport.resetTransientStateIfRequested([quickPlan], defaults: defaults)
+        for url in urls { #expect(FileManager.default.fileExists(atPath: url.path)) }
+        #expect(defaults.object(forKey: RunnerPersistence.guestKey) != nil)
+        #expect(defaults.object(forKey: UserDefaultsRestActivityBindings.key) != nil)
+    }
+
+    @Test func samplesGoOnlyIntoAFreshQuickPlanStore() {
+        #expect(PulseCueUITestSupport.sampleSeedingDecision([quickPlan]) == nil)
+        #expect(PulseCueUITestSupport.sampleSeedingDecision([fresh, quickPlan]) == true)
+        #expect(PulseCueUITestSupport.sampleSeedingDecision([fresh, "-pulsecue-ui-test-training-routines", "0"]) == false)
+        #expect(PulseCueUITestSupport.sampleSeedingDecision([fresh, PulseCueUITestSupport.completionFlowArgument]) == false)
+        #expect(PulseCueUITestSupport.sampleSeedingDecision([fresh, quickPlan, PulseCueUITestSupport.completionFlowArgument]) == false)
+    }
+
+    @Test func theQuickPlanFixtureKeepsItsOwnStoreAndTheOthersStayInMemory() {
+        #expect(PulseCueUITestSupport.quickPlanStoreURL([quickPlan])?.lastPathComponent == PulseCueUITestSupport.quickPlanStoreName)
+        #expect(PulseCueUITestSupport.quickPlanStoreURL([]) == nil)
+        #expect(!PulseCueUITestSupport.usesInMemoryStore([quickPlan]))
+        #expect(PulseCueUITestSupport.usesInMemoryStore([PulseCueUITestSupport.completionFlowArgument]))
+        #expect(!PulseCueUITestSupport.usesInMemoryStore([]))
+    }
+}

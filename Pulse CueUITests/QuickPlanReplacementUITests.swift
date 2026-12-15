@@ -19,7 +19,7 @@ final class QuickPlanReplacementUITests: XCTestCase {
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
-        app.launch()
+        app.launchFresh()
         return app
     }
 

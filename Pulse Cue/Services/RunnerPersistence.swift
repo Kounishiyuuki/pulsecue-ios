@@ -109,7 +109,7 @@ struct RunnerPersistence {
     /// The pre-account key, which is now the guest slot. Never reused for an
     /// account: the account slots are suffixed with the account's own UUID —
     /// the server's, never a provider subject or an address.
-    private static let guestKey = "runner.persistent.state"
+    static let guestKey = "runner.persistent.state"
     private static let log = Logger(subsystem: "PulseCue", category: "RunnerPersistence")
 
     /// Per-slot storage replacing the file, for fault-injection tests only.

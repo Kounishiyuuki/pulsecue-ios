@@ -22,7 +22,7 @@ final class FormGuide3DUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-form-guide-3d",
                                 "-pulsecue-ui-test-exercise-id", "machine_chest_press"]
-        app.launch()
+        app.launchFresh()
 
         // Guide opened.
         XCTAssertTrue(app.navigationBars["フォームガイド"].waitForExistence(timeout: 8),

@@ -21,7 +21,7 @@ final class MyGymQuickPlanUITests: XCTestCase {
     private func launchAndOpenMyGym() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments.append("-pulsecue-ui-test-quick-plan-flow")
-        app.launch()
+        app.launchFresh()
 
         // Home → メニューを作る → "ジムを変更" is the entry into My Gym.
         openHomePlanOptions(app)
