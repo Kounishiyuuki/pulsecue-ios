@@ -27,11 +27,6 @@ struct AccountSettingsSection: View {
     @EnvironmentObject private var serverAccount: ServerAccountStore
     @Environment(\.modelContext) private var modelContext
     @Environment(\.workoutSync) private var workoutSync
-    #if DEBUG
-    /// Observed only so the sync status appears or hides as soon as the
-    /// developer switch is flipped; the gate itself is `WorkoutSyncFeature`.
-    @AppStorage(WorkoutSyncFeature.debugOverrideKey) private var debugSyncSwitch = false
-    #endif
 
     @State private var showLoginSheet = false
 
@@ -48,9 +43,10 @@ struct AccountSettingsSection: View {
                     localDataCleanup: AccountLocalDataCleanup(container: modelContext.container, mainContext: modelContext)
                 )
 
-                if let workoutSync, WorkoutSyncFeature.isEnabled() {
-                    Divider().opacity(0.4)
-                    WorkoutSyncStatusView(coordinator: workoutSync)
+                // The person's switch, for the signed-in account only. Signed
+                // out, there is nothing to sync to and nothing is shown.
+                if let workoutSync {
+                    WorkoutSyncAccountRow(coordinator: workoutSync)
                 }
 
                 // The local provider link, as its own fact and only when there

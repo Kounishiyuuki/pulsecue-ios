@@ -46,6 +46,10 @@ enum GlassUIVisualQARoute: String, CaseIterable {
     /// The first-launch cover while the guest-adoption question is open.
     case firstLaunchWaiting = "first-launch-waiting"
     case login
+    /// Settings > Account's sync section with sync on, the server paused,
+    /// a conflict and an undetermined routine. No network: a stub server.
+    case syncSettings = "sync-settings"
+    case syncConflictDetail = "sync-conflict-detail"
 }
 
 /// An isolated root that seeds only its in-memory container. It never reaches
@@ -233,6 +237,10 @@ struct GlassUIVisualQARoot: View {
                 FirstLaunchWaitingView()
             case .login:
                 LoginView(authSession: AuthSessionStore())
+            case .syncSettings:
+                ScreenshotSyncHost(showsDetail: false)
+            case .syncConflictDetail:
+                ScreenshotSyncHost(showsDetail: true)
             }
         }
     }
@@ -832,6 +840,112 @@ enum GlassUIVisualQAFixture {
         return UUID(
             uuidString: String(format: "B134D9F0-25D8-4AA7-A5B9-%012X", suffix)
         )!
+    }
+}
+/// DEBUG-only host for the sync screens. Its own in-memory store, a fixed
+/// QA account that is never a real one, and a server stub that answers
+/// "paused", so nothing leaves the simulator. Writes that QA account's sync
+/// switch to UserDefaults so the switch renders on.
+struct ScreenshotSyncHost: View {
+    let showsDetail: Bool
+    @State private var coordinator: WorkoutSyncCoordinator?
+    @State private var item: SyncConflictItem?
+
+    static let account = UUID(uuidString: "5C5C5C5C-0000-4000-8000-00000000A11C")!
+
+    private struct PausedServer: WorkoutSyncAPI {
+        func upload(_ request: WorkoutSyncUploadRequest, sessionToken: String) async throws -> WorkoutSyncUploadResponse {
+            throw WorkoutSyncAPIError.paused(retryAfterSeconds: 300)
+        }
+        func pull(since: Int, sessionToken: String) async throws -> WorkoutSyncPullResponse {
+            throw WorkoutSyncAPIError.paused(retryAfterSeconds: 300)
+        }
+        func uploadRoutines(_ request: RoutineSyncUploadRequest, sessionToken: String) async throws -> RoutineSyncUploadResponse {
+            throw WorkoutSyncAPIError.paused(retryAfterSeconds: 300)
+        }
+        func pullRoutines(since: Int, sessionToken: String) async throws -> RoutineSyncPullResponse {
+            throw WorkoutSyncAPIError.paused(retryAfterSeconds: 300)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let coordinator {
+                if showsDetail, let item {
+                    SyncConflictDetailView(coordinator: coordinator, item: item)
+                } else {
+                    ScrollView {
+                        SettingsChrome.glassCard {
+                            VStack(alignment: .leading, spacing: 14) {
+                                SettingsChrome.sectionHeader(icon: "person.crop.circle", title: "アカウント")
+                                WorkoutSyncAccountRow(coordinator: coordinator)
+                            }
+                        }
+                        .padding(16)
+                    }
+                    .navigationTitle("アカウント")
+                }
+            } else {
+                ProgressView()
+            }
+        }
+        .task {
+            guard coordinator == nil, let built = try? await Self.build() else { return }
+            item = built.conflictItems().first
+            coordinator = built
+        }
+    }
+
+    @MainActor
+    private static func build() async throws -> WorkoutSyncCoordinator {
+        let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, isStoredInMemoryOnly: true))
+        let context = container.mainContext
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let session = Session(routineId: UUID(), dayDate: start, startedAt: start, endedAt: start.addingTimeInterval(2700),
+                              status: .completed, totalSeconds: 2700, ownerAccountID: account)
+        context.insert(session)
+        let set = StepResult(sessionId: session.id, stepId: UUID(), setIndex: 0, done: true, actualReps: 8,
+                             ownerAccountID: account, weightKg: 60, plannedSetsAtExecution: 3,
+                             exerciseIdAtExecution: "bench_press", exerciseTitleAtExecution: "ベンチプレス")
+        context.insert(set)
+        let shared = Routine(name: "全身（共有）")
+        shared.ownership = .undetermined
+        context.insert(shared)
+        context.insert(Step(routineId: shared.id, order: 0, title: "スクワット", sets: 3, repsTarget: 8, restSeconds: 90))
+        try RoutineStamping.withoutStamping { try context.save() }
+
+        // Acknowledged once, then edited here while the cloud changed it too.
+        let engine = WorkoutSyncEngine(accountID: account)
+        var journal = WorkoutSyncJournal(accountID: account)
+        let plan = try engine.pushPlan(journal: journal, in: context)
+        let request = WorkoutSyncUploadRequest(sessions: plan.sessions, stepResults: plan.stepResults)
+        let accepted = WorkoutSyncUploadResponse(
+            changeSeq: 2, setMetadataVersion: 1, revisionVersion: 1,
+            accepted: .init(sessions: plan.sessions.map { .init(id: $0.record.id, changeSeq: 2) },
+                            stepResults: plan.stepResults.map { .init(id: $0.record.id, changeSeq: 2) }),
+            conflicts: .init(sessions: [], stepResults: []))
+        _ = try engine.applyUpload(accepted, sent: request, journal: &journal, in: context)
+        set.actualReps = 6
+        try context.save()
+        var server = try journal.stepResults[set.id.uuidString]?.acked ?? { throw CocoaError(.featureUnsupported) }()
+        server.reps = 10
+        server.weightKg = 62.5
+        let page = WorkoutSyncPullResponse(changeSeq: 3, hasMore: false, setMetadataVersion: 1, revisionVersion: 1,
+                                           sessions: [], stepResults: [.init(record: server, changeSeq: 3)])
+        _ = try engine.applyPull(page, journal: &journal, in: context)
+        journal.lastSyncedAt = start.addingTimeInterval(3600)
+        let journals = WorkoutSyncJournalStore(directory: FileManager.default.temporaryDirectory
+            .appendingPathComponent("ScreenshotSync-\(UUID().uuidString)", isDirectory: true))
+        try journals.save(journal)
+
+        WorkoutSyncFeature.setUserPreference(true, for: account)
+        let coordinator = WorkoutSyncCoordinator(
+            container: container, api: PausedServer(), token: { "qa" },
+            authority: WorkoutScopeAuthority(scope: .account(account)),
+            journals: journals, isEnabled: { true }, debounce: .seconds(3600))
+        _ = await coordinator.syncNow()
+        return coordinator
     }
 }
 #endif

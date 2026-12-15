@@ -649,19 +649,19 @@ struct WorkoutSyncTests {
         let c = Self.coordinator(container, api, WorkoutScopeAuthority(scope: .account(Self.account)), journals: Self.journalStore())
         #expect(await c.syncNow() == .failed(.offline))
         #expect(c.status.pending.unsynced == 2)
-        #expect(WorkoutSyncStatusView.summary(c.status).contains("未同期 2件"))
+        #expect(WorkoutSyncStatusView.summary(c.status).contains("未同期の変更 2件"))
     }
 
-    /// The server's `SYNC_PAUSED` switch answers 503. It must read as "offline"
-    /// (keep everything, back off), never as a rejection or a sign-out.
-    @Test func aPausedServerReadsAsUnavailableForPullAndUpload() async throws {
+    /// The server's `SYNC_PAUSED` switch answers 503. It reads as paused —
+    /// keep everything, back off, say so — never as a rejection or a sign-out.
+    @Test func aPausedServerReadsAsPausedForPullAndUpload() async throws {
         let body = Data(#"{"error":{"code":"sync_paused","message":"Sync is temporarily paused."}}"#.utf8)
         let client = WorkoutSyncAPIClient(unvalidatedBaseURL: URL(string: "https://api.test/")!,
                                           transport: StubTransport(status: 503, body: body))
-        await #expect(throws: WorkoutSyncAPIError.unavailable) {
+        await #expect(throws: WorkoutSyncAPIError.paused(retryAfterSeconds: nil)) {
             _ = try await client.pull(since: 0, sessionToken: "t")
         }
-        await #expect(throws: WorkoutSyncAPIError.unavailable) {
+        await #expect(throws: WorkoutSyncAPIError.paused(retryAfterSeconds: nil)) {
             _ = try await client.upload(WorkoutSyncUploadRequest(sessions: [], stepResults: []), sessionToken: "t")
         }
     }
@@ -1055,5 +1055,339 @@ struct SyncedSetMetadataEditTests {
         let group = try #require(SessionHistoryPresentation.groupedResults(results: [row], steps: []).first)
         #expect(SessionHistoryPresentation.setLabels(group)[row.id] == .working(1))
         #expect(try WorkoutSyncTests.engine().pushPlan(journal: journal, in: context).stepResults.isEmpty)
+    }
+}
+
+/// The person's sync switch, what the status says, and deciding conflicts
+/// and routine owners one at a time (v1.0 general availability).
+@MainActor
+struct WorkoutSyncGeneralAvailabilityTests {
+    typealias T = WorkoutSyncTests
+
+    /// A coordinator on the real gate (no `isEnabled` override), so the
+    /// per-account switch in UserDefaults.standard decides. Accounts are
+    /// fresh per test and their keys removed afterwards.
+    static func gated(_ container: ModelContainer, _ api: T.ScriptedAPI, _ authority: WorkoutScopeAuthority,
+                      journals: WorkoutSyncJournalStore) throws -> WorkoutSyncCoordinator {
+        // The developer switch or a launch argument would turn every account
+        // on and hide what these tests are about.
+        try #require(!WorkoutSyncFeature.debugOverride() && WorkoutSyncFeature.launchValue() == nil,
+                     "the test host has the DEBUG sync switch or a launch argument set")
+        return WorkoutSyncCoordinator(container: container, api: api, token: { "t" }, authority: authority,
+                               journals: journals, debounce: .seconds(3600))
+    }
+
+    static func cleanUp(_ ids: UUID...) {
+        for id in ids { UserDefaults.standard.removeObject(forKey: WorkoutSyncFeature.userPreferenceKey(for: id)) }
+    }
+
+    // MARK: Gate
+
+    @Test func theSwitchIsPerAccountAndSurvivesARelaunch() throws {
+        let suite = "WorkoutSyncGA-\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let a = UUID(), b = UUID()
+        #expect(!WorkoutSyncFeature.isEnabled(defaults, accountID: a))
+        WorkoutSyncFeature.setUserPreference(true, for: a, defaults)
+        #expect(WorkoutSyncFeature.isEnabled(try #require(UserDefaults(suiteName: suite)), accountID: a))
+        #expect(!WorkoutSyncFeature.isEnabled(defaults, accountID: b))
+        #expect(!WorkoutSyncFeature.isEnabled(defaults, accountID: nil))
+        WorkoutSyncFeature.setUserPreference(false, for: a, defaults)
+        #expect(defaults.object(forKey: WorkoutSyncFeature.userPreferenceKey(for: a)) == nil)
+        #expect(!WorkoutSyncFeature.isEnabled(defaults, accountID: a))
+    }
+
+    @Test func aLaunchArgumentStillWinsOverThePersonsChoice() {
+        #expect(WorkoutSyncFeature.resolve(launchValue: nil, debugOverride: false, userPreference: true))
+        #expect(!WorkoutSyncFeature.resolve(launchValue: false, debugOverride: false, userPreference: true))
+        #expect(!WorkoutSyncFeature.resolve(launchValue: nil, debugOverride: false, userPreference: false))
+    }
+
+    @Test func anotherAccountSignedInSeesNothingOfTheFirstAndSendsNothing() async throws {
+        let a = UUID(), b = UUID()
+        defer { Self.cleanUp(a, b) }
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        T.result(context, T.session(context, owner: a), owner: a)
+        T.session(context, owner: b)
+        try context.save()
+        let api = T.ScriptedAPI()
+        let authority = WorkoutScopeAuthority(scope: .account(a))
+        let c = try Self.gated(container, api, authority, journals: T.journalStore())
+        #expect(await c.syncNow() == .skipped)
+        #expect(api.uploads.isEmpty && api.pulls.isEmpty)
+
+        c.setTurnedOn(true)
+        #expect(await c.syncNow() == .completed)
+        #expect(c.status.isFullySynced && c.status.lastSyncedAt != nil)
+        let sent = api.uploads.flatMap { $0.sessions.map(\.record.id) }
+
+        authority.update(.account(b))
+        #expect(!c.isTurnedOnForCurrentAccount)
+        #expect(await c.syncNow() == .skipped)
+        #expect(c.status == WorkoutSyncCoordinator.Status())
+        #expect(api.uploads.flatMap { $0.sessions.map(\.record.id) } == sent)
+    }
+
+    /// Review finding: right after a switch, before any pass of B's, the
+    /// screen still said A was 同期済み, with A's time.
+    @Test func switchingAccountsNeverShowsThePreviousAccountsStatus() async throws {
+        let a = UUID(), b = UUID()
+        defer { Self.cleanUp(a, b) }
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        T.session(context, owner: a)
+        T.result(context, T.session(context, owner: b), owner: b)
+        try context.save()
+        let authority = WorkoutScopeAuthority(scope: .account(a))
+        let c = try Self.gated(container, T.ScriptedAPI(), authority, journals: T.journalStore())
+        c.setTurnedOn(true)
+        #expect(await c.syncNow() == .completed)
+        #expect(c.status.isFullySynced && c.status.lastSyncedAt != nil)
+        WorkoutSyncFeature.setUserPreference(true, for: b)
+
+        authority.update(.account(b))
+        for _ in 0..<200 where c.accountInScope != b { await Task.yield() }
+        #expect(c.accountInScope == b)
+        #expect(!c.status.isFullySynced)
+        #expect(c.status.lastSyncedAt == nil)
+        #expect(c.status.pending.unsynced == 2)
+        #expect(!WorkoutSyncStatusView.summary(c.status).contains("同期済み"))
+    }
+
+    @Test func turningOffKeepsEverythingAndTurningOnContinuesWithoutResending() async throws {
+        let a = UUID()
+        defer { Self.cleanUp(a) }
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        let s = T.session(context, owner: a)
+        T.result(context, s, owner: a)
+        try context.save()
+        let api = T.ScriptedAPI()
+        let journals = T.journalStore()
+        let c = try Self.gated(container, api, WorkoutScopeAuthority(scope: .account(a)), journals: journals)
+        c.setTurnedOn(true)
+        #expect(await c.syncNow() == .completed)
+        let uploads = api.uploads.count
+
+        c.setTurnedOn(false)
+        #expect(c.status.phase == .disabled)
+        #expect(await c.syncNow() == .skipped)
+        #expect(try context.fetchCount(FetchDescriptor<Session>()) == 1)
+        #expect(try context.fetchCount(FetchDescriptor<StepResult>()) == 1)
+        guard case let .loaded(journal) = journals.load(for: a) else { Issue.record("journal removed"); return }
+        #expect(journal.sessions[s.id.uuidString]?.acked != nil)
+
+        c.setTurnedOn(true)
+        #expect(await c.syncNow() == .completed)
+        #expect(api.uploads.count == uploads)
+    }
+
+    @Test func turningOffDuringAPassStopsItBeforeAnythingIsSentOrMoved() async throws {
+        let a = UUID()
+        defer { Self.cleanUp(a) }
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        T.result(context, T.session(context, owner: a), owner: a)
+        try context.save()
+        let api = T.ScriptedAPI()
+        let journals = T.journalStore()
+        let c = try Self.gated(container, api, WorkoutScopeAuthority(scope: .account(a)), journals: journals)
+        c.setTurnedOn(true)
+        api.onUpload = { c.setTurnedOn(false) }
+        #expect(await c.syncNow() == .scopeChanged)
+        #expect(api.uploads.isEmpty && api.pulls.isEmpty)
+        #expect(c.status == WorkoutSyncCoordinator.Status())
+        if case let .loaded(journal) = journals.load(for: a) { #expect(journal.cursor == 0 && journal.sessions.isEmpty) }
+    }
+
+    // MARK: Server paused
+
+    struct Stub503: AccountHTTPTransport {
+        let code: String
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            let response = HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: ["Retry-After": "300"])!
+            return (Data(#"{"error":{"code":"\#(code)"}}"#.utf8), response)
+        }
+    }
+
+    @Test func aPausedServerIsToldApartFromAnOutage() async {
+        let paused = WorkoutSyncAPIClient(unvalidatedBaseURL: URL(string: "http://127.0.0.1:1")!, transport: Stub503(code: "sync_paused"))
+        await #expect(throws: WorkoutSyncAPIError.paused(retryAfterSeconds: 300)) {
+            _ = try await paused.pull(since: 0, sessionToken: "t")
+        }
+        let down = WorkoutSyncAPIClient(unvalidatedBaseURL: URL(string: "http://127.0.0.1:1")!, transport: Stub503(code: "internal"))
+        await #expect(throws: WorkoutSyncAPIError.unavailable) {
+            _ = try await down.pull(since: 0, sessionToken: "t")
+        }
+    }
+
+    @Test func whilePausedNothingMovesNothingIsLostAndNothingSaysSynced() async throws {
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        T.result(context, T.session(context))
+        try context.save()
+        let api = T.ScriptedAPI()
+        api.failWith = .paused(retryAfterSeconds: 300)
+        let journals = T.journalStore()
+        let c = T.coordinator(container, api, WorkoutScopeAuthority(scope: .account(T.account)), journals: journals)
+        #expect(await c.syncNow() == .failed(.serverPaused(retryAfterSeconds: 300)))
+        #expect(!c.status.isFullySynced)
+        #expect(c.status.pending.unsynced == 2)
+        let text = WorkoutSyncStatusView.summary(c.status)
+        #expect(text.contains("一時停止中") && text.contains("未同期の変更 2件") && !text.contains("同期済み"))
+        #expect(try context.fetchCount(FetchDescriptor<StepResult>()) == 1)
+        if case let .loaded(journal) = journals.load(for: T.account) { #expect(journal.cursor == 0 && journal.lastSyncedAt == nil) }
+
+        // Recording goes on; once the server is back, both go up together.
+        T.result(context, try #require(try context.fetch(FetchDescriptor<Session>()).first), index: 1)
+        try context.save()
+        api.failWith = nil
+        #expect(await c.syncNow() == .completed)
+        #expect(api.uploads.flatMap(\.stepResults).count == 2)
+        #expect(c.status.isFullySynced)
+    }
+
+    // MARK: Conflicts, one at a time
+
+    /// Two sets edited here while the server changed them too.
+    static func twoConflicts(_ container: ModelContainer) throws -> (StepResult, StepResult, WorkoutSyncJournalStore) {
+        let context = container.mainContext
+        let s = T.session(context)
+        let first = T.result(context, s)
+        let second = T.result(context, s, index: 1)
+        var journal = try T.syncedJournal(context, seq: 2)
+        first.actualReps = 3
+        second.actualReps = 4
+        var x = try #require(journal.stepResults[first.id.uuidString]?.acked); x.reps = 10
+        var y = try #require(journal.stepResults[second.id.uuidString]?.acked); y.reps = 11
+        _ = try T.engine().applyPull(T.page(seq: 4, results: [x, y]), journal: &journal, in: context)
+        let journals = T.journalStore()
+        try journals.save(journal)
+        return (first, second, journals)
+    }
+
+    @Test func lookingAtConflictsDecidesNothing() throws {
+        let container = try T.makeContainer()
+        let (first, second, journals) = try Self.twoConflicts(container)
+        let c = T.coordinator(container, T.ScriptedAPI(), WorkoutScopeAuthority(scope: .account(T.account)), journals: journals)
+        let before = c.openConflicts()
+        let items = c.conflictItems()
+        #expect(items.count == 2)
+        let item = try #require(items.first { $0.id == "r:" + first.id.uuidString })
+        #expect(item.local?.first { $0.label == "回数" }?.value == "3回")
+        #expect(item.server?.first { $0.label == "回数" }?.value == "10回")
+        #expect(item.canKeepLocal && item.canUseServer && !item.serverDeleted)
+        #expect(item.title == "ベンチプレス" && item.subtitle == "1セット目")
+        #expect(c.openConflicts() == before)
+        #expect(first.actualReps == 3 && second.actualReps == 4)
+    }
+
+    @Test func resolvingOneConflictLeavesTheOtherAndSendsTheKeptCopyOnce() throws {
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        let (first, second, journals) = try Self.twoConflicts(container)
+        let c = T.coordinator(container, T.ScriptedAPI(), WorkoutScopeAuthority(scope: .account(T.account)), journals: journals)
+        #expect(c.resolveConflict("r:" + first.id.uuidString, .useLocal) == .resolved)
+        #expect(c.openConflicts() == ["r:" + second.id.uuidString])
+        #expect(first.actualReps == 3 && second.actualReps == 4)
+        guard case let .loaded(journal) = journals.load(for: T.account) else { Issue.record("no journal"); return }
+        let plan = try T.engine().pushPlan(journal: journal, in: context)
+        #expect(plan.stepResults.map(\.record.id) == [first.id.uuidString])
+        #expect(plan.stepResults.first?.baseChangeSeq == 4)
+
+        #expect(c.resolveConflict("r:" + second.id.uuidString, .useServer) == .resolved)
+        #expect(second.actualReps == 11)
+        #expect(c.openConflicts().isEmpty)
+        #expect(c.resolveConflict("r:" + second.id.uuidString, .useServer) == .refused)
+    }
+
+    @Test func aServerDeletionCannotBeOverruledAndIsNotRevived() throws {
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        let s = T.session(context)
+        let set = T.result(context, s)
+        var journal = try T.syncedJournal(context, seq: 2)
+        set.actualReps = 3
+        var gone = try #require(journal.stepResults[set.id.uuidString]?.acked); gone.deleted = true
+        _ = try T.engine().applyPull(T.page(seq: 4, results: [gone]), journal: &journal, in: context)
+        let journals = T.journalStore()
+        try journals.save(journal)
+        let c = T.coordinator(container, T.ScriptedAPI(), WorkoutScopeAuthority(scope: .account(T.account)), journals: journals)
+        let key = "r:" + set.id.uuidString
+        let item = try #require(c.conflictItems().first { $0.id == key })
+        #expect(item.serverDeleted && !item.canKeepLocal && item.canUseServer && item.server == nil)
+
+        #expect(c.resolveConflict(key, .useLocal) == .refused)
+        #expect(c.openConflicts() == [key])
+        #expect(set.actualReps == 3)
+
+        #expect(c.resolveConflict(key, .useServer) == .resolved)
+        #expect(c.openConflicts().isEmpty)
+        guard case let .loaded(after) = journals.load(for: T.account) else { Issue.record("no journal"); return }
+        #expect(try T.engine().pushPlan(journal: after, in: context).stepResults.isEmpty)
+    }
+
+    @Test func aConflictCannotBeResolvedWhileAPassRuns() async throws {
+        let container = try T.makeContainer()
+        let (first, _, journals) = try Self.twoConflicts(container)
+        let api = T.ScriptedAPI()
+        let c = T.coordinator(container, api, WorkoutScopeAuthority(scope: .account(T.account)), journals: journals)
+        var outcome: SyncConflictResolveOutcome?
+        api.onUpload = { outcome = c.resolveConflict("r:" + first.id.uuidString, .useLocal) }
+        _ = await c.syncNow()
+        #expect(outcome == .busy)
+        #expect(c.openConflicts().contains("r:" + first.id.uuidString))
+    }
+
+    // MARK: Routines with no determined owner
+
+    @Test func anUndeterminedRoutineIsListedButNotSentUntilClaimed() throws {
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        let routine = RoutineSyncTests.routine(context, owner: nil, ownership: .undetermined)
+        let steps = try context.fetch(FetchDescriptor<Step>())
+        let stepIDs = Set(steps.map(\.id))
+        let stamps = Dictionary(uniqueKeysWithValues: steps.map { ($0.id, $0.updatedAt) })
+        let used = T.session(context, owner: T.other)
+        used.routineId = routine.id
+        try RoutineStamping.withoutStamping { try context.save() }
+        let journal = WorkoutSyncJournal(accountID: T.account)
+        let c = T.coordinator(container, T.ScriptedAPI(), WorkoutScopeAuthority(scope: .account(T.account)), journals: T.journalStore())
+
+        let items = c.undeterminedRoutines()
+        #expect(items.map(\.id) == [routine.id] && items.first?.stepCount == 2)
+        #expect(routine.ownership == .undetermined)
+        #expect(try T.engine().routinePushPlan(journal: journal, in: context).routines.isEmpty)
+
+        #expect(c.claimRoutine(routine.id))
+        #expect(routine.ownership == .account && routine.ownerAccountID == T.account)
+        let after = try context.fetch(FetchDescriptor<Step>())
+        #expect(Set(after.map(\.id)) == stepIDs && after.allSatisfy { $0.ownerAccountID == T.account })
+        #expect(Dictionary(uniqueKeysWithValues: after.map { ($0.id, $0.updatedAt) }) == stamps)
+        #expect(used.routineId == routine.id && used.ownerAccountID == T.other)
+        #expect(try T.engine().routinePushPlan(journal: journal, in: context).routines.map(\.record.id) == [routine.id.uuidString])
+        #expect(c.undeterminedRoutines().isEmpty)
+        // The other account's workout is still not this account's to send.
+        #expect(try T.engine().pushPlan(journal: WorkoutSyncJournal(accountID: T.account), in: context).sessions.isEmpty)
+    }
+
+    @Test func onlyAnUndeterminedRoutineCanBeClaimedAndOnlyWhenSignedIn() throws {
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        let undetermined = RoutineSyncTests.routine(context, owner: nil, ownership: .undetermined)
+        let others = RoutineSyncTests.routine(context, owner: T.other, ownership: .account)
+        let guest = RoutineSyncTests.routine(context, owner: nil, ownership: .guest)
+        try RoutineStamping.withoutStamping { try context.save() }
+
+        let signedOut = T.coordinator(container, T.ScriptedAPI(), WorkoutScopeAuthority(scope: .guest), journals: T.journalStore())
+        #expect(signedOut.undeterminedRoutines().isEmpty)
+        #expect(!signedOut.claimRoutine(undetermined.id))
+        #expect(undetermined.ownership == .undetermined)
+
+        let c = T.coordinator(container, T.ScriptedAPI(), WorkoutScopeAuthority(scope: .account(T.account)), journals: T.journalStore())
+        #expect(!c.claimRoutine(others.id) && others.ownerAccountID == T.other)
+        #expect(!c.claimRoutine(guest.id) && guest.ownership == .guest)
     }
 }

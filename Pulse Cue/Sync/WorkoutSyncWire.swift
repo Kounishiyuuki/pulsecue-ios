@@ -325,6 +325,9 @@ enum WorkoutSyncAPIError: Error, Equatable {
     case rejected(status: Int, code: String?)
     /// 429. Waiting helps; `Retry-After` (seconds) when the server sent one.
     case rateLimited(retryAfterSeconds: Int?)
+    /// 503 `sync_paused`: the server has sync turned off for now, or not yet
+    /// open to this account. Nothing was stored; waiting helps.
+    case paused(retryAfterSeconds: Int?)
     case malformedResponse
 }
 
@@ -414,6 +417,13 @@ struct WorkoutSyncAPIClient: WorkoutSyncAPI {
             struct Body: Decodable { struct E: Decodable { var code: String? }; var error: E? }
             let code = (try? JSONDecoder().decode(Body.self, from: data))?.error?.code
             throw WorkoutSyncAPIError.rejected(status: response.statusCode, code: code)
+        case 503:
+            struct Body: Decodable { struct E: Decodable { var code: String? }; var error: E? }
+            guard (try? JSONDecoder().decode(Body.self, from: data))?.error?.code == "sync_paused" else {
+                throw WorkoutSyncAPIError.unavailable
+            }
+            let header = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces)
+            throw WorkoutSyncAPIError.paused(retryAfterSeconds: header.flatMap { Int($0) }.map { max(0, $0) })
         default: throw WorkoutSyncAPIError.unavailable
         }
     }
