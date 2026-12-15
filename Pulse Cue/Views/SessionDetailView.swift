@@ -37,13 +37,17 @@ enum SessionHistoryPresentation {
     }
 
     /// "RIR 2" / "RIR 4+" beside a done rep-counted set that recorded one;
-    /// `nil` otherwise (unrecorded, skipped, timed), so the row reads as before.
+    /// `nil` otherwise (unrecorded, skipped, timed, or out of range), so the
+    /// row reads as before.
     static func setRIRText(_ result: StepResult) -> String? {
         rirValue(result).map(RepsInReserve.displayText)
     }
 
     private static func rirValue(_ result: StepResult) -> Int? {
-        guard result.done, !isTimedPerformance(result), let value = result.repsInReserve else { return nil }
+        // A synced record is restored as sent (#256), so a value this app
+        // could not have recorded reads as none — never clamped to "4+".
+        guard result.done, !isTimedPerformance(result), let value = result.repsInReserve,
+              RepsInReserve.isValid(value) else { return nil }
         return value
     }
 
