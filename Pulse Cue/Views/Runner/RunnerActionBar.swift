@@ -140,7 +140,8 @@ struct RunnerActionBar: View {
                     .font(.caption2.weight(.semibold))
                     // 「種目をスキップ」 was cut to 「種目をス…」 at
                     // accessibility sizes (#318); it wraps there instead.
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    // Three lines at the largest sizes: AX5 still cut it at two.
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     .multilineTextAlignment(.center)
             }
             // A capsule, not a circle: a two-word label ("種目をスキップ")

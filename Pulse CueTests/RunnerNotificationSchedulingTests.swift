@@ -161,9 +161,17 @@ struct RunnerNotificationSchedulingTests {
         return Fixture(viewModel: viewModel, routine: routine, spy: spy, context: context)
     }
 
+    /// Runs the main-actor work that resolving authorization queued: the
+    /// view model's `Task { @MainActor }` and the one its schedule completion
+    /// starts. Two `Task.yield()`s did not order anything against that work,
+    /// and under a loaded full run the assertion could run first (#305). Each
+    /// round here awaits a main-actor task enqueued behind what is already
+    /// queued at the same priority, so every round drains one hop of the
+    /// chain. A fixed number of rounds, not a time: nothing sleeps.
     private static func flushMainActorTasks() async {
-        await Task.yield()
-        await Task.yield()
+        for _ in 0..<8 {
+            await Task { @MainActor in }.value
+        }
     }
 
     private static func complete(_ viewModel: RunnerViewModel) throws {

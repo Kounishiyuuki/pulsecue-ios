@@ -61,6 +61,8 @@ struct GlassUIVisualQARouteTests {
             "login",
             "sync-settings",
             "sync-conflict-detail",
+            "ai-coach",
+            "machine-candidate-preview",
         ])
         for route in GlassUIVisualQARoute.allCases {
             let args = ["Pulse Cue", argument, route.rawValue]
@@ -457,6 +459,16 @@ struct UITestFreshStateTests {
         for url in urls { #expect(FileManager.default.fileExists(atPath: url.path)) }
         #expect(defaults.object(forKey: RunnerPersistence.guestKey) != nil)
         #expect(defaults.object(forKey: UserDefaultsRestActivityBindings.key) != nil)
+    }
+
+    /// The UI-test target writes the fresh-state argument as a literal; if it
+    /// drifted from the app's constant, the reset would silently stop (#326).
+    @Test func theUITestsPassTheSameFreshStateArgumentTheAppReads() throws {
+        let source = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Pulse CueUITests/UITestSupport.swift")
+        let text = try String(contentsOf: source, encoding: .utf8)
+        #expect(text.contains("let fresh = \"\(PulseCueUITestSupport.freshStateArgument)\""))
     }
 
     @Test func samplesGoOnlyIntoAFreshQuickPlanStore() {

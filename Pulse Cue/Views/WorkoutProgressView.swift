@@ -15,7 +15,6 @@ import SwiftData
 
 struct WorkoutProgressView: View {
     @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Query(sort: [SortDescriptor(\Session.startedAt, order: .reverse)])
     private var allSessions: [Session]
@@ -84,26 +83,25 @@ struct WorkoutProgressView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("今週")
                 .font(.title3.weight(.bold))
-            // Four across splits "1:42:00" over three lines at accessibility
-            // sizes (#318); two by two there.
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
-                if dynamicTypeSize.isAccessibilitySize {
+            // Four across when they fit; two by two when they do not — at
+            // accessibility sizes, and on a narrow phone (SE), where four
+            // across split "1:42:00" over lines (#318).
+            ViewThatFits(in: .horizontal) {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
+                    GridRow { weeklyStats }
+                }
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
                     GridRow {
                         stat("\(summary.weeklyWorkoutCount)", "回数")
                         stat("\(summary.weeklyTrainingDays)", "日数")
                     }
                     GridRow {
-                        stat("\(summary.weeklyCompletedSets)", "セット")
-                        stat(DateUtils.formatDuration(seconds: max(0, summary.weeklyDurationSeconds)), "合計時間")
-                    }
-                } else {
-                    GridRow {
-                        stat("\(summary.weeklyWorkoutCount)", "回数")
-                        stat("\(summary.weeklyTrainingDays)", "日数")
                         stat("\(summary.weeklyCompletedSets)", "セット")
                         stat(DateUtils.formatDuration(seconds: max(0, summary.weeklyDurationSeconds)), "合計時間")
                     }
                 }
+                // The largest sizes: one per line, so no value is clipped.
+                VStack(alignment: .leading, spacing: 12) { weeklyStats }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -111,10 +109,20 @@ struct WorkoutProgressView: View {
         .pulseGlass(level: .hero, cornerRadius: AppTheme.heroRadius, padding: 0)
     }
 
+    @ViewBuilder
+    private var weeklyStats: some View {
+        stat("\(summary.weeklyWorkoutCount)", "回数")
+        stat("\(summary.weeklyTrainingDays)", "日数")
+        stat("\(summary.weeklyCompletedSets)", "セット")
+        stat(DateUtils.formatDuration(seconds: max(0, summary.weeklyDurationSeconds)), "合計時間")
+    }
+
     private func stat(_ value: String, _ label: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(value).font(.title3.weight(.bold)).foregroundStyle(.primary)
-            Text(label).font(.caption2).foregroundStyle(.secondary)
+            // Never wrapped: a value that does not fit makes the layout above
+            // choose two by two instead.
+            Text(value).font(.title3.weight(.bold)).foregroundStyle(.primary).fixedSize()
+            Text(label).font(.caption2).foregroundStyle(.secondary).fixedSize()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -144,17 +152,19 @@ struct WorkoutProgressView: View {
                 Spacer(minLength: 8)
                 trendTag(insight.trend)
             }
-            HStack(spacing: 8) {
-                metaLabel("最新", repsText(insight.latestReps))
-                if let previous = insight.previousReps {
-                    metaLabel("前回", repsText(previous))
+            // Side by side when it fits; stacked otherwise — at accessibility
+            // sizes and on a narrow phone, "10 / 10 / 10 回" broke mid-value
+            // (#318).
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    repsMeta(insight)
+                    Spacer(minLength: 8)
+                    bestBadge(insight)
                 }
-                Spacer(minLength: 8)
-                Text("最多 \(insight.personalBestReps) 回")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.accent)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(AppTheme.accentSoft))
+                VStack(alignment: .leading, spacing: 6) {
+                    repsMeta(insight)
+                    bestBadge(insight)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -173,17 +183,17 @@ struct WorkoutProgressView: View {
                 Spacer(minLength: 8)
                 trendTag(insight.trend)
             }
-            HStack(spacing: 8) {
-                metaLabel("最新", SetDuration.text(insight.latestSeconds))
-                if let previous = insight.previousSeconds {
-                    metaLabel("前回", SetDuration.text(previous))
+            // As the reps row: one line when it fits, stacked otherwise.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    durationMeta(insight)
+                    Spacer(minLength: 8)
+                    durationBest(insight)
                 }
-                Spacer(minLength: 8)
-                Text("ベスト \(SetDuration.text(insight.bestSeconds))")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppTheme.accent)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(AppTheme.accentSoft))
+                VStack(alignment: .leading, spacing: 6) {
+                    durationMeta(insight)
+                    durationBest(insight)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -195,11 +205,46 @@ struct WorkoutProgressView: View {
         reps.map(String.init).joined(separator: " / ") + " 回"
     }
 
+    @ViewBuilder
+    private func durationMeta(_ insight: ExerciseDurationProgressInsight) -> some View {
+        metaLabel("最新", SetDuration.text(insight.latestSeconds))
+        if let previous = insight.previousSeconds {
+            metaLabel("前回", SetDuration.text(previous))
+        }
+    }
+
+    private func durationBest(_ insight: ExerciseDurationProgressInsight) -> some View {
+        Text("ベスト \(SetDuration.text(insight.bestSeconds))")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(AppTheme.accent)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Capsule().fill(AppTheme.accentSoft))
+            .fixedSize()
+    }
+
+    private func bestBadge(_ insight: ExerciseProgressInsight) -> some View {
+        Text("最多 \(insight.personalBestReps) 回")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(AppTheme.accent)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Capsule().fill(AppTheme.accentSoft))
+            .fixedSize()
+    }
+
+    @ViewBuilder
+    private func repsMeta(_ insight: ExerciseProgressInsight) -> some View {
+        metaLabel("最新", repsText(insight.latestReps))
+        if let previous = insight.previousReps {
+            metaLabel("前回", repsText(previous))
+        }
+    }
+
     private func metaLabel(_ title: String, _ value: String) -> some View {
         HStack(spacing: 4) {
             Text(title).font(.caption2.weight(.bold)).foregroundStyle(.secondary)
             Text(value).font(.caption).foregroundStyle(.primary)
         }
+        .fixedSize()
     }
 
     @ViewBuilder

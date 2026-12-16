@@ -214,17 +214,19 @@ struct NutritionDailySummaryCard: View {
         gradient: LinearGradient
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(label)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                Text("\(grams)")
-                    .font(.subheadline.weight(.bold))
-                    .monospacedDigit()
-                Text("/ \(target) g")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            // One line when it fits (always at the default size); otherwise
+            // the label above the amount, so 「たんぱく質」 is not broken
+            // mid-word at accessibility sizes (#318).
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    macroLabel(label)
+                    Spacer(minLength: 4)
+                    macroAmount(grams: grams, target: target)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    macroLabel(label)
+                    macroAmount(grams: grams, target: target)
+                }
             }
             ProgressBar(progress: Double(grams) / Double(max(1, target)), gradient: gradient)
                 .frame(height: 6)
@@ -232,6 +234,25 @@ struct NutritionDailySummaryCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(label) \(grams) グラム、目標 \(target) グラム")
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func macroLabel(_ label: String) -> some View {
+        Text(label)
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .fixedSize()
+    }
+
+    private func macroAmount(grams: Int, target: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("\(grams)")
+                .font(.subheadline.weight(.bold))
+                .monospacedDigit()
+            Text("/ \(target) g")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .fixedSize()
     }
 
     private func setDetail(_ open: Bool) {

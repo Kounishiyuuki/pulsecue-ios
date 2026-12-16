@@ -44,9 +44,9 @@ P0（ローカルファースト）の現状と、Phase 1 以降に予定して�
 
 ## Phase 2（同期）
 
-- [ ] Sign in with Apple
-- [ ] CloudKit / SwiftData 同期（`ModelConfiguration` の `cloudKitDatabase` 指定）
-- [ ] バックエンドが必要な機能の API 設計（必要に応じて）
+- [x] Sign in with Apple / Google（任意の PulseCue アカウント、ログアウト、アプリ内削除）
+- [x] トレーニング記録・ルーティンのクラウド同期（CloudKit ではなく PulseCue API。`Docs/workout-sync-design.md`）
+- [ ] 同期の一般提供（`WorkoutSyncAvailability.generallyReleased`。現在は DEBUG / TestFlight だけ。`Docs/sync-production-rollout.md`）
 
 ---
 
