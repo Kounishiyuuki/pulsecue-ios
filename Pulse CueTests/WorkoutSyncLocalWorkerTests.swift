@@ -478,8 +478,11 @@ struct WorkoutSyncLocalWorkerTests {
         try context.save()
         #expect(await a.syncNow() == .failed(.serverPaused(retryAfterSeconds: 300)))
         #expect(a.status.pending.unsynced == 3)
-        if case let .loaded(journal) = journals.load(for: account) {
-            #expect(journal.cursor == 0 && journal.sessions.isEmpty && journal.stepResults.isEmpty)
+        // Nothing acknowledged yet: no journal written, or an empty one.
+        switch journals.load(for: account) {
+        case .missing: break
+        case let .loaded(journal): #expect(journal.cursor == 0 && journal.sessions.isEmpty && journal.stepResults.isEmpty)
+        case .unreadable: Issue.record("journal unreadable")
         }
         let b = try Self.device(account: account, token: try #require(LocalWorker.pauseTokenB))
         #expect(await b.coordinator.syncNow() == .completed)
@@ -524,7 +527,11 @@ struct WorkoutSyncLocalWorkerTests {
         for _ in 0..<200 where c.accountInScope != second { await Task.yield() }
         #expect(c.accountInScope == second)
         #expect(c.status.lastSyncedAt == nil && !c.status.isFullySynced)
-        if case let .loaded(j) = journals.load(for: first) { #expect(j.cursor == 0 && j.sessions.isEmpty) }
+        switch journals.load(for: first) {
+        case .missing: break
+        case let .loaded(j): #expect(j.cursor == 0 && j.sessions.isEmpty)
+        case .unreadable: Issue.record("journal unreadable")
+        }
 
         api.beforeUpload = nil
         #expect(await c.syncNow() == .completed)

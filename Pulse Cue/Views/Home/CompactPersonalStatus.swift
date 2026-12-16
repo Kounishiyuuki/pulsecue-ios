@@ -97,11 +97,16 @@ struct CompactPersonalStatus: View {
                             Text("体重")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
-                            // The goal difference goes under the weight when
-                            // both do not fit on one line.
-                            ViewThatFits(in: .horizontal) {
+                            // At accessibility sizes the goal difference goes
+                            // under the weight when both do not fit on one
+                            // line. Standard sizes keep the one line as before.
+                            if dynamicTypeSize.isAccessibilitySize {
+                                ViewThatFits(in: .horizontal) {
+                                    HStack(spacing: 6) { weightValue(weightText) }
+                                    VStack(alignment: .leading, spacing: 2) { weightValue(weightText) }
+                                }
+                            } else {
                                 HStack(spacing: 6) { weightValue(weightText) }
-                                VStack(alignment: .leading, spacing: 2) { weightValue(weightText) }
                             }
                         }
                         Image(systemName: "chevron.right")

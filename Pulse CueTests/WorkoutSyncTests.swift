@@ -1398,6 +1398,11 @@ struct WorkoutSyncGeneralAvailabilityTests {
         #expect(first.actualReps == 3)
 
         authority.update(.account(T.account))
+        // The guard alone: the conflict is open in this account's journal,
+        // but it was shown for another account, so it is not resolved.
+        #expect(c.openConflicts().contains(item.id))
+        #expect(c.resolveConflict(item.id, .useLocal, shownFor: T.other) == .refused)
+        #expect(c.openConflicts().contains(item.id) && first.actualReps == 3)
         #expect(c.resolveConflict(item.id, .useLocal, shownFor: item.accountID) == .resolved)
     }
 
