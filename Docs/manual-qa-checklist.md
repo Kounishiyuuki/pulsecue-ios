@@ -507,10 +507,22 @@ xcrun simctl get_app_container <UDID> com.kounishiyuuki.pulsecue data   # → Li
 - [ ] 完了数バッジ（例: 2/3 完了）が入力状況に応じて更新される
 - [ ] この一連の操作中、外部通信・同期は発生しない
 
-## アクセシビリティ（軽め）
+## アクセシビリティ（VoiceOver / Dynamic Type、#318）
 
-- [ ] VoiceOver で Runner のアクションバーボタンが「1 セット戻る」「このステップをスキップ」「休憩を 10 秒延長」「このセットを完了して休憩へ」と読み上げられる
-- [ ] 残り休憩秒が VoiceOver で読み上げられる
+Simulator で確認できる表示は DEBUG の visual QA route（`-pulsecue-debug-glass-ui-route <route>`）と `xcrun simctl ui <sim> content_size accessibility-extra-large`（AX3）/ `accessibility-extra-extra-extra-large`（AX5）で撮れる。VoiceOver の読み上げとフォーカス移動は実機で確認する。
+
+### Dynamic Type（AX3 / AX5）
+- [ ] Home「今日の記録」: 記録数・体重・目標差が 1 文字ずつ折り返さない（AX では縦に並ぶ）
+- [ ] 進捗「今週」: 回数・日数・セット・合計時間が 2×2 で読める
+- [ ] Runner: 今 / 残り / 次 が 1 行ずつで、回数表示と −/+ が最初の画面に入る。アクションバーのボタン名が読める
+- [ ] 休憩タイマー、完了画面、履歴詳細、栄養、体重入力、同期設定、競合詳細で文字が重ならない・切れない
+
+### VoiceOver（実機）
+- [ ] Runner のアクションバー: 「1 セット戻る」「このセットを完了して休憩へ」（休憩中は「休憩を終了して次のセットへ」）「この種目をスキップして次の種目へ」
+- [ ] 休憩の残り時間が読み上げられる（音・触覚・通知・Reduce Motion は #287）
+- [ ] Home の指標（#321 の HomeMetricsGrid）が 1 枚ずつ値と一緒に読まれる
+- [ ] 同期設定: スイッチの状態、同期状態、競合・所有者未確定の行がボタンとして読まれる。競合詳細で「この端末」「クラウド」の各項目が読まれる
+- [ ] 確認ダイアログを閉じた後、フォーカスが元の画面に戻る
 
 ## 自動テスト（参考）
 

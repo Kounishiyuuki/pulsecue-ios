@@ -1,10 +1,33 @@
 # Workout / Routine 同期: 本番反映の手順書
 
-この文書は手順の整理だけで、まだどれも実行していない。本番 D1・Worker・gate を変える各手順は、所有者が個別に承認してから行う。
+本番 D1・Worker・gate を変える各手順は、所有者が個別に承認してから行う。下の「現在の本番状態」がいま本番にあるもの、「今後必要な操作」がまだ行っていないもの。それより下の節は、そこに至るまでの手順と記録。
+
+## 現在の本番状態（2026-12-16 時点、読み取りのみで確認）
+
+確認に使った command（すべて読み取り専用、`server/` で `--config wrangler.api.jsonc`）: `deployments list`・`versions view <id> --json`・`d1 migrations list pulsecue-api --remote`。値は表示せず、allowlist は件数と QA account との一致だけを確かめた。
+
+- **Worker**: version `aa3483d0-d8d6-4514-b2e4-9f8e03d95961` が 100%（2026-12-14 作成）。
+- **D1**: remote は「No migrations to apply」。0007・0008 を含め、repo の migration はすべて適用済み。**再適用はしない**。
+- **sync の変数**:
+  - `SYNC_PAUSED=true`: すべての `/v1/sync/*` は `503 sync_paused`。
+  - `SYNC_REQUIRE_REVISION=true`: base のない書き込みは拒否。**無効にしない**。
+  - `SYNC_ALLOWED_USER_IDS`: 1 件で、QA account と一致。
+- **iOS（main）**: 同期は `WorkoutSyncAvailability` の公開制御の内側。正式提供を承認するまで、App Store 版の build には同期スイッチがなく、同期もしない。DEBUG と内部 build（TestFlight・Xcode install）だけが同期を提供する（[workout-sync-design.md](workout-sync-design.md) の feature gate）。
+- **整合性**: 本番の Worker と D1 は整合している。client の公開制御と server の停止・allowlist は互いに独立で、どちらか一方だけでは本番に同期は流れない。
+
+## 今後必要な操作（未実行。それぞれ所有者の承認が必要）
+
+1. **QA account での限定検証**: allowlist は QA account だけのまま、`SYNC_PAUSED` を外す（`--keep-vars`）。内部 TestFlight build と 2 台の実機で総合 QA を行う。
+2. **段階的な拡大**: 結果を見て allowlist に内部 account を加える。監視項目は §7、中止条件は §8 を見る。
+3. **一般提供**: 次の 3 つを行う。
+   - `WorkoutSyncAvailability.generallyReleased = true` の build を出す。
+   - その build の審査が通ってから、allowlist を外す。
+   - `SYNC_REQUIRE_REVISION` は true のまま維持する。
+4. **中止・rollback**: `SYNC_PAUSED=true` に戻す。client の公開制御は、次の build まで変えられない。
 
 対象: migration 0007（workout の列追加）・0008（`routines` table）、#309（`SYNC_REQUIRE_REVISION`）、#311（routine 同期の Worker）、V20 の iOS client。
 
-## 現在わかっていること（2026-12-11 時点、読み取りのみ）
+## 記録: 反映前の状態（2026-12-11 時点。上の「現在の本番状態」で置き換え済み）
 
 - 認証: Wrangler 4.149.0 で OAuth ログイン済み（`wrangler whoami`）。
 - **自動 deploy**: なし。dashboard の Settings → Build で Git repository が未接続、Production branch も未設定（所有者が確認）。repo の workflow も typecheck と test だけ。そのため main への merge は本番に反映されない。

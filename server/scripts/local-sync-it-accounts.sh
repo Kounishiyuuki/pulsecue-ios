@@ -12,6 +12,11 @@
 #   npx wrangler dev --config wrangler.api.jsonc --local --persist-to <persist-dir> --port 8787
 #   set -a; . <tokens.env>; set +a   # then run the suite with TEST_RUNNER_ vars
 #
+# The paused-server scenarios also need a second Worker on the same D1 with
+# sync paused, and its URL as TEST_RUNNER_WORKOUT_SYNC_LOCAL_PAUSED_URL:
+#   npx wrangler dev --config wrangler.api.jsonc --local --persist-to <persist-dir> \
+#     --port 8788 --inspector-port 9330 --var SYNC_PAUSED:true
+#
 # The tokens are written only to <tokens.env>, never printed.
 set -euo pipefail
 persist=${1:?persist dir}
@@ -28,7 +33,7 @@ sql=""
 : > "$out"
 chmod 600 "$out"
 # scenario prefix : env prefix
-for spec in "w:WORKOUT_SYNC_TOKEN" "r:WORKOUT_SYNC_ROUTINE_TOKEN" "m:WORKOUT_SYNC_METADATA_TOKEN" "g:WORKOUT_SYNC_REVIEW_TOKEN"; do
+for spec in "w:WORKOUT_SYNC_TOKEN" "r:WORKOUT_SYNC_ROUTINE_TOKEN" "m:WORKOUT_SYNC_METADATA_TOKEN" "g:WORKOUT_SYNC_REVIEW_TOKEN" "p:WORKOUT_SYNC_PAUSE_TOKEN"; do
 	p=${spec%%:*}
 	env=${spec#*:}
 	a=$(openssl rand -hex 24); b=$(openssl rand -hex 24); o=$(openssl rand -hex 24)

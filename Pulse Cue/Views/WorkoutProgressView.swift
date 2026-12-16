@@ -15,6 +15,7 @@ import SwiftData
 
 struct WorkoutProgressView: View {
     @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Query(sort: [SortDescriptor(\Session.startedAt, order: .reverse)])
     private var allSessions: [Session]
@@ -83,11 +84,26 @@ struct WorkoutProgressView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("今週")
                 .font(.title3.weight(.bold))
-            HStack(spacing: 10) {
-                stat("\(summary.weeklyWorkoutCount)", "回数")
-                stat("\(summary.weeklyTrainingDays)", "日数")
-                stat("\(summary.weeklyCompletedSets)", "セット")
-                stat(DateUtils.formatDuration(seconds: max(0, summary.weeklyDurationSeconds)), "合計時間")
+            // Four across splits "1:42:00" over three lines at accessibility
+            // sizes (#318); two by two there.
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    GridRow {
+                        stat("\(summary.weeklyWorkoutCount)", "回数")
+                        stat("\(summary.weeklyTrainingDays)", "日数")
+                    }
+                    GridRow {
+                        stat("\(summary.weeklyCompletedSets)", "セット")
+                        stat(DateUtils.formatDuration(seconds: max(0, summary.weeklyDurationSeconds)), "合計時間")
+                    }
+                } else {
+                    GridRow {
+                        stat("\(summary.weeklyWorkoutCount)", "回数")
+                        stat("\(summary.weeklyTrainingDays)", "日数")
+                        stat("\(summary.weeklyCompletedSets)", "セット")
+                        stat(DateUtils.formatDuration(seconds: max(0, summary.weeklyDurationSeconds)), "合計時間")
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

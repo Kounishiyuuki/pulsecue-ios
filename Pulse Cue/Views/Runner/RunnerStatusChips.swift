@@ -82,16 +82,25 @@ struct RunnerStatusChips: View {
 
     // MARK: - Chip
 
+    private var chipLayout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+            : AnyLayout(VStackLayout(spacing: 2))
+    }
+
     private func chip(
         label: String,
         value: String,
         accessibilityText: String,
         isActive: Bool = false
     ) -> some View {
-        VStack(spacing: 2) {
+        // Stacked chips at accessibility sizes put the rep counter below the
+        // first screen (#318): label and value share one line there.
+        chipLayout {
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(isActive ? Color.white : .secondary)
+            if dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
             Text(value)
                 .font(.subheadline.weight(.semibold))
                 .lineLimit(1)

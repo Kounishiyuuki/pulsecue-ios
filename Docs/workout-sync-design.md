@@ -181,6 +181,11 @@ iOS client: `feature/workout-sync-client`（Draft PR）
   - 「すべて同期済み」と出すのは、直近の同期が成功し、未同期・競合・未解決・トレーニング終了待ちがすべて 0 で、server が routine 同期に対応しているときだけ。
   - server が routine 同期に未対応（404）のときは「トレーニング記録は同期済み。ルーティンは未対応」と出す。
   - 進行中の workout のために保留している remote 変更は、「未解決」ではなく「トレーニング終了後に反映 N件」と出す。
+- **公開制御**: `WorkoutSyncAvailability`。build が同期を提供するかどうかを決める。
+  - 正式提供の承認までは `generallyReleased = false` とする。提供するのは DEBUG と内部 install だけ（StoreKit の `AppTransaction.environment` が `.sandbox`（TestFlight）または `.xcode`）。App Store 版（`.production`）と、判定できなかった場合は提供しない。
+  - 提供しない build では、設定に同期の行を出さない。保存された選択が ON でも、起動引数があっても同期しない。選択・記録・journal は消さず、提供される build になれば続きから同期する。
+  - これは「アプリが何を提供するか」を決めるもので、セキュリティ境界ではない。誰が同期できるかは server の `SYNC_PAUSED` と allowlist が決め、client 側とは独立に効く。
+  - channel は起動時に一度判定する。判定が済むまでは提供しない扱いになる。
 - **feature gate**: `WorkoutSyncFeature`。既定は off。
   - **利用者の選択（全 build）**: 設定 → アカウント の「クラウド同期」スイッチ。account ごとの key（`workoutSync.userEnabled.<account id>`）に保存し、再起動後も残る。別の account がサインインしても、その account の選択だけを読む。サインアウト中は表示しない。オンにするときだけ確認する。
   - **オフにしても何も消さない**: ローカルの記録・journal（ack・cursor・conflict）は残る。実行中の pass は次の確認で止まり、それ以上何も適用しない。再びオンにすると続きから同期し、送信済みの record は再送しない。

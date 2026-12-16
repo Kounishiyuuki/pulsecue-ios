@@ -28,7 +28,7 @@ struct WorkoutSyncAccountRow: View {
     @ObservedObject var coordinator: WorkoutSyncCoordinator
 
     var body: some View {
-        if let account = coordinator.accountInScope {
+        if coordinator.isOffered, let account = coordinator.accountInScope {
             Divider().opacity(0.4)
             // A new view per account, so nothing one account chose is shown
             // while another is signed in.
@@ -342,7 +342,7 @@ struct SyncConflictDetailView: View {
     }
 
     private func apply(_ resolution: WorkoutSyncEngine.Resolution) {
-        switch coordinator.resolveConflict(item.id, resolution) {
+        switch coordinator.resolveConflict(item.id, resolution, shownFor: item.accountID) {
         case .resolved: dismiss()
         case .busy: message = "同期中です。終わってからもう一度お試しください。"
         case .refused: message = "この記録はすでに変更されたか、この選択では解決できません。一覧に戻って確認してください。"

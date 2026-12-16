@@ -1068,13 +1068,14 @@ struct WorkoutSyncGeneralAvailabilityTests {
     /// per-account switch in UserDefaults.standard decides. Accounts are
     /// fresh per test and their keys removed afterwards.
     static func gated(_ container: ModelContainer, _ api: T.ScriptedAPI, _ authority: WorkoutScopeAuthority,
-                      journals: WorkoutSyncJournalStore) throws -> WorkoutSyncCoordinator {
+                      journals: WorkoutSyncJournalStore,
+                      isAvailable: @escaping () -> Bool = { true }) throws -> WorkoutSyncCoordinator {
         // The developer switch or a launch argument would turn every account
         // on and hide what these tests are about.
         try #require(!WorkoutSyncFeature.debugOverride() && WorkoutSyncFeature.launchValue() == nil,
                      "the test host has the DEBUG sync switch or a launch argument set")
         return WorkoutSyncCoordinator(container: container, api: api, token: { "t" }, authority: authority,
-                               journals: journals, debounce: .seconds(3600))
+                               journals: journals, isAvailable: isAvailable, debounce: .seconds(3600))
     }
 
     static func cleanUp(_ ids: UUID...) {
@@ -1102,6 +1103,58 @@ struct WorkoutSyncGeneralAvailabilityTests {
         #expect(WorkoutSyncFeature.resolve(launchValue: nil, debugOverride: false, userPreference: true))
         #expect(!WorkoutSyncFeature.resolve(launchValue: false, debugOverride: false, userPreference: true))
         #expect(!WorkoutSyncFeature.resolve(launchValue: nil, debugOverride: false, userPreference: false))
+    }
+
+    // MARK: Release gate (not yet generally available)
+
+    @Test func onlyDebugAndInternalBuildsOfferSyncUntilItIsReleased() {
+        #expect(!WorkoutSyncAvailability.generallyReleased)
+        #expect(WorkoutSyncAvailability.isAvailable(.debug))
+        #expect(WorkoutSyncAvailability.isAvailable(.internalTesting))
+        #expect(!WorkoutSyncAvailability.isAvailable(.appStore))
+        #expect(!WorkoutSyncAvailability.isAvailable(.unknown))
+        for channel in [WorkoutSyncAvailability.Channel.debug, .internalTesting, .appStore, .unknown] {
+            #expect(WorkoutSyncAvailability.isAvailable(channel, generallyReleased: true))
+        }
+        // Not offered: off, whatever was chosen, forced or passed at launch.
+        #expect(!WorkoutSyncFeature.resolve(launchValue: true, debugOverride: true, userPreference: true, available: false))
+        #expect(!WorkoutSyncFeature.resolve(launchValue: nil, debugOverride: false, userPreference: true, available: false))
+    }
+
+    @Test func aSavedChoiceDoesNothingWhileNotOfferedAndNothingIsLost() async throws {
+        let a = UUID()
+        defer { Self.cleanUp(a) }
+        let container = try T.makeContainer()
+        let context = container.mainContext
+        T.result(context, T.session(context, owner: a), owner: a)
+        try context.save()
+        let api = T.ScriptedAPI()
+        let journals = T.journalStore()
+        var offered = true
+        let c = try Self.gated(container, api, WorkoutScopeAuthority(scope: .account(a)), journals: journals,
+                               isAvailable: { offered })
+        c.setTurnedOn(true)
+        #expect(await c.syncNow() == .completed)
+        let sent = api.uploads.count
+
+        // An App Store build of the same install: the switch was on.
+        offered = false
+        c.refreshAvailability()
+        #expect(!c.isOffered)
+        #expect(c.status == WorkoutSyncCoordinator.Status())
+        #expect(await c.syncNow() == .skipped)
+        #expect(api.uploads.count == sent)
+        #expect(UserDefaults.standard.bool(forKey: WorkoutSyncFeature.userPreferenceKey(for: a)))
+        #expect(try context.fetchCount(FetchDescriptor<StepResult>()) == 1)
+        guard case let .loaded(journal) = journals.load(for: a) else { Issue.record("journal removed"); return }
+        #expect(!journal.stepResults.isEmpty)
+
+        // Offered again: continues from where it was, nothing re-sent.
+        offered = true
+        c.refreshAvailability()
+        #expect(c.isOffered)
+        #expect(await c.syncNow() == .completed)
+        #expect(api.uploads.count == sent)
     }
 
     @Test func anotherAccountSignedInSeesNothingOfTheFirstAndSendsNothing() async throws {
@@ -1327,6 +1380,30 @@ struct WorkoutSyncGeneralAvailabilityTests {
         #expect(c.openConflicts().isEmpty)
         guard case let .loaded(after) = journals.load(for: T.account) else { Issue.record("no journal"); return }
         #expect(try T.engine().pushPlan(journal: after, in: context).stepResults.isEmpty)
+    }
+
+    @Test func aConflictShownForOneAccountCannotBeResolvedUnderAnother() throws {
+        let container = try T.makeContainer()
+        let (first, _, journals) = try Self.twoConflicts(container)
+        let authority = WorkoutScopeAuthority(scope: .account(T.account))
+        let c = T.coordinator(container, T.ScriptedAPI(), authority, journals: journals)
+        let item = try #require(c.conflictItems().first { $0.id == "r:" + first.id.uuidString })
+        #expect(item.accountID == T.account)
+        let before = journals.load(for: T.account)
+
+        authority.update(.account(T.other))
+        #expect(c.resolveConflict(item.id, .useLocal, shownFor: item.accountID) == .refused)
+        #expect(c.conflictItems().isEmpty)
+        #expect(journals.load(for: T.account) == before)
+        #expect(first.actualReps == 3)
+
+        authority.update(.account(T.account))
+        // The guard alone: the conflict is open in this account's journal,
+        // but it was shown for another account, so it is not resolved.
+        #expect(c.openConflicts().contains(item.id))
+        #expect(c.resolveConflict(item.id, .useLocal, shownFor: T.other) == .refused)
+        #expect(c.openConflicts().contains(item.id) && first.actualReps == 3)
+        #expect(c.resolveConflict(item.id, .useLocal, shownFor: item.accountID) == .resolved)
     }
 
     @Test func aConflictCannotBeResolvedWhileAPassRuns() async throws {
