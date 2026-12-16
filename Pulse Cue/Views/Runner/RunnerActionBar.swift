@@ -138,7 +138,10 @@ struct RunnerActionBar: View {
                     .font(.system(size: 14, weight: .bold))
                 Text(label)
                     .font(.caption2.weight(.semibold))
-                    .lineLimit(1)
+                    // 「種目をスキップ」 was cut to 「種目をス…」 at
+                    // accessibility sizes (#318); it wraps there instead.
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .multilineTextAlignment(.center)
             }
             // A capsule, not a circle: a two-word label ("種目をスキップ")
             // widens the button instead of being clipped, and a short label

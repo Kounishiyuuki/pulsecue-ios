@@ -265,6 +265,12 @@ final class AppRuntime {
         // debounced, and nothing happens while the feature is off.
         if let workoutSync {
             workoutSync.requestSync()
+            // Until the channel is known the build offers no sync; once it
+            // is, the switch appears (internal builds) and sync may start.
+            Task { @MainActor [weak workoutSync] in
+                await WorkoutSyncAvailability.resolveChannel()
+                workoutSync?.refreshAvailability()
+            }
             for name in [UIApplication.didBecomeActiveNotification, .workoutRecordFinished] {
                 NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak workoutSync] _ in
                     MainActor.assumeIsolated { workoutSync?.requestSync() }

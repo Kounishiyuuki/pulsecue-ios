@@ -19,7 +19,64 @@
 
 import Combine
 import Foundation
+import StoreKit
 import SwiftData
+
+/// Whether this build offers cloud sync at all — the app's release gate.
+///
+/// Before general availability is approved, only a DEBUG build and an
+/// internal install (TestFlight, or one installed from Xcode) offer it; an
+/// App Store install shows no switch and never syncs, whatever was chosen
+/// before. Flip `generallyReleased` to ship it to everyone.
+///
+/// This decides what the app offers, not who may sync: that is the server's
+/// `SYNC_PAUSED` and allowlist, which hold whatever any build does. Nothing
+/// here deletes a choice, a record or a journal.
+enum WorkoutSyncAvailability {
+    /// The one switch for general availability. Not yet approved.
+    static let generallyReleased = false
+
+    enum Channel: Equatable {
+        case debug
+        /// TestFlight or an Xcode install of a Release build.
+        case internalTesting
+        case appStore
+        /// Not determined yet, or could not be: treated as not offered.
+        case unknown
+    }
+
+    /// Set once at launch, on the main thread, from `resolveChannel()`.
+    /// Read from anywhere; a stale read only delays sync, never starts it.
+    nonisolated(unsafe) private(set) static var channel: Channel = {
+        #if DEBUG
+        .debug
+        #else
+        .unknown
+        #endif
+    }()
+
+    static func isAvailable(_ channel: Channel, generallyReleased: Bool = generallyReleased) -> Bool {
+        generallyReleased || channel == .debug || channel == .internalTesting
+    }
+
+    static var isAvailable: Bool { isAvailable(channel) }
+
+    /// Where this install came from, from the App Store's own signed record.
+    /// `.sandbox` is TestFlight, `.xcode` a developer install.
+    @MainActor
+    static func resolveChannel() async {
+        #if DEBUG
+        channel = .debug
+        #else
+        guard let transaction = try? await AppTransaction.shared else { channel = .unknown; return }
+        switch transaction.unsafePayloadValue.environment {
+        case .sandbox, .xcode: channel = .internalTesting
+        case .production: channel = .appStore
+        default: channel = .unknown
+        }
+        #endif
+    }
+}
 
 enum WorkoutSyncFeature {
     static let enabledKey = "workoutSync.enabled"
@@ -60,9 +117,10 @@ enum WorkoutSyncFeature {
     /// a DEBUG build may also force it on with its developer switch. Only the
     /// argument domain is read for the launch value, so the old gate key
     /// written to UserDefaults turns nothing on.
-    static func isEnabled(_ defaults: UserDefaults = .standard, accountID: UUID? = nil) -> Bool {
+    static func isEnabled(_ defaults: UserDefaults = .standard, accountID: UUID? = nil,
+                          available: Bool = WorkoutSyncAvailability.isAvailable) -> Bool {
         resolve(launchValue: launchValue(defaults), debugOverride: debugOverride(defaults),
-                userPreference: userPreference(for: accountID, defaults))
+                userPreference: userPreference(for: accountID, defaults), available: available)
     }
 
     static func launchValue(_ defaults: UserDefaults = .standard) -> Bool? {
@@ -82,7 +140,10 @@ enum WorkoutSyncFeature {
         #endif
     }
 
-    static func resolve(launchValue: Bool?, debugOverride: Bool, userPreference: Bool = false) -> Bool {
+    /// Not offered (`available` false): off, whatever was chosen or passed.
+    static func resolve(launchValue: Bool?, debugOverride: Bool, userPreference: Bool = false,
+                        available: Bool = true) -> Bool {
+        guard available else { return false }
         if let launchValue { return launchValue }
         #if DEBUG
         return debugOverride || userPreference
@@ -152,6 +213,10 @@ final class WorkoutSyncCoordinator: ObservableObject {
     @Published private(set) var status = Status()
     /// Who is signed in, for views: whether there is anything to switch on.
     @Published private(set) var accountInScope: UUID?
+    /// Whether this build offers sync (`WorkoutSyncAvailability`). The
+    /// settings show nothing about sync while it is false.
+    @Published private(set) var isOffered: Bool
+    private let isAvailable: () -> Bool
 
     let container: ModelContainer
     private let api: any WorkoutSyncAPI
@@ -174,6 +239,7 @@ final class WorkoutSyncCoordinator: ObservableObject {
         authority: WorkoutScopeAuthority,
         journals: WorkoutSyncJournalStore = .default(),
         isEnabled: (() -> Bool)? = nil,
+        isAvailable: @escaping () -> Bool = { WorkoutSyncAvailability.isAvailable },
         debounce: Duration = .seconds(3),
         now: @escaping () -> Date = Date.init
     ) {
@@ -185,9 +251,11 @@ final class WorkoutSyncCoordinator: ObservableObject {
         // By default, the choice of whoever is in scope when asked: account
         // A's choice is never read while B is signed in.
         self.isEnabled = isEnabled ?? { [authority] in
-            guard case let .account(id) = authority.scope else { return WorkoutSyncFeature.isEnabled() }
-            return WorkoutSyncFeature.isEnabled(accountID: id)
+            guard case let .account(id) = authority.scope else { return WorkoutSyncFeature.isEnabled(available: isAvailable()) }
+            return WorkoutSyncFeature.isEnabled(accountID: id, available: isAvailable())
         }
+        self.isAvailable = isAvailable
+        self.isOffered = isAvailable()
         self.debounce = debounce
         self.now = now
         accountInScope = Self.accountID(of: authority.scope)
@@ -250,6 +318,13 @@ final class WorkoutSyncCoordinator: ObservableObject {
         scheduled = nil
         failures = 0
         status = Status()
+    }
+
+    /// After the build's channel is known (once, at launch): shows or hides
+    /// the switch, and starts or stops sync to match.
+    func refreshAvailability() {
+        isOffered = isAvailable()
+        requestSync()
     }
 
     // MARK: - The person's choice
@@ -562,6 +637,8 @@ struct SyncConflictItem: Equatable, Identifiable {
     var server: [SyncReviewField]?
     var serverDeleted: Bool
     var detectedAt: Date
+    /// The account this was read under. Resolving it under another is refused.
+    var accountID: UUID
 
     /// A server deletion cannot be undone from here, and a copy that is not
     /// on this device cannot be kept.
@@ -610,7 +687,7 @@ extension WorkoutSyncCoordinator {
                 local: local.map(SyncReviewFormat.fields),
                 server: conflict.server.flatMap { $0.deleted ? nil : SyncReviewFormat.fields($0) },
                 serverDeleted: conflict.server?.deleted == true,
-                detectedAt: conflict.detectedAt))
+                detectedAt: conflict.detectedAt, accountID: accountID))
         }
         for (key, entry) in journal.stepResults {
             guard let conflict = entry.conflict, let id = UUID(uuidString: key) else { continue }
@@ -625,7 +702,7 @@ extension WorkoutSyncCoordinator {
                 local: local.map(SyncReviewFormat.fields),
                 server: conflict.server.flatMap { $0.deleted ? nil : SyncReviewFormat.fields($0) },
                 serverDeleted: conflict.server?.deleted == true,
-                detectedAt: conflict.detectedAt))
+                detectedAt: conflict.detectedAt, accountID: accountID))
         }
         for (key, entry) in journal.routines {
             guard let conflict = entry.conflict, let id = UUID(uuidString: key) else { continue }
@@ -638,13 +715,16 @@ extension WorkoutSyncCoordinator {
                 local: local.map(SyncReviewFormat.fields),
                 server: conflict.server.flatMap { $0.deleted ? nil : SyncReviewFormat.fields($0) },
                 serverDeleted: conflict.server?.deleted == true,
-                detectedAt: conflict.detectedAt))
+                detectedAt: conflict.detectedAt, accountID: accountID))
         }
         return items.sorted { ($0.detectedAt, $0.id) > ($1.detectedAt, $1.id) }
     }
 
-    /// Resolves this one conflict and no other.
-    func resolveConflict(_ id: String, _ resolution: WorkoutSyncEngine.Resolution) -> SyncConflictResolveOutcome {
+    /// Resolves this one conflict and no other — and only for the account it
+    /// was shown under, so a screen left open across a switch decides nothing.
+    func resolveConflict(_ id: String, _ resolution: WorkoutSyncEngine.Resolution,
+                         shownFor account: UUID? = nil) -> SyncConflictResolveOutcome {
+        if let account, account != currentAccountID { return .refused }
         guard openConflicts().contains(id) else { return .refused }
         let refused = resolveAllConflicts(resolution, shown: [id])
         if refused < 0 { return .busy }

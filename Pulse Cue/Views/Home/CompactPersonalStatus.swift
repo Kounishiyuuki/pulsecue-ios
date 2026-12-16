@@ -42,8 +42,18 @@ struct CompactPersonalStatus: View {
     /// here.
     var onContinueRecording: (() -> Void)? = nil
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    /// Side by side, the two halves share one line; at accessibility sizes
+    /// that split "72.4 kg" a character per line (#318). Stacked there.
+    private var layout: AnyLayout {
+        dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+    }
+
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        layout {
             VStack(alignment: .leading, spacing: 3) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("今日の記録")
@@ -76,10 +86,10 @@ struct CompactPersonalStatus: View {
                 }
             }
 
-            Spacer(minLength: 0)
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 0) }
 
             if let weightText {
-                Divider().frame(height: 26)
+                if !dynamicTypeSize.isAccessibilitySize { Divider().frame(height: 26) }
 
                 Button(action: onTapWeight) {
                     HStack(spacing: 6) {
@@ -87,15 +97,11 @@ struct CompactPersonalStatus: View {
                             Text("体重")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
-                            HStack(spacing: 6) {
-                                Text(weightText)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                if let goalDifferenceText {
-                                    Text(goalDifferenceText)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
+                            // The goal difference goes under the weight when
+                            // both do not fit on one line.
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 6) { weightValue(weightText) }
+                                VStack(alignment: .leading, spacing: 2) { weightValue(weightText) }
                             }
                         }
                         Image(systemName: "chevron.right")
@@ -135,6 +141,18 @@ struct CompactPersonalStatus: View {
         )
         // Wraps rather than shrinks at accessibility sizes.
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func weightValue(_ weightText: String) -> some View {
+        Text(weightText)
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.primary)
+        if let goalDifferenceText {
+            Text(goalDifferenceText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private var recordAccessibilityLabel: String {

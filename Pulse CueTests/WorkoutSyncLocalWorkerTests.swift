@@ -32,6 +32,15 @@ private enum LocalWorker {
     static let metadataTokenB = env["WORKOUT_SYNC_METADATA_TOKEN_B"]
     static let reviewTokenA = env["WORKOUT_SYNC_REVIEW_TOKEN_A"]
     static let reviewTokenB = env["WORKOUT_SYNC_REVIEW_TOKEN_B"]
+    static let pauseTokenA = env["WORKOUT_SYNC_PAUSE_TOKEN_A"]
+    static let pauseTokenB = env["WORKOUT_SYNC_PAUSE_TOKEN_B"]
+    static let pauseTokenOther = env["WORKOUT_SYNC_PAUSE_TOKEN_OTHER"]
+    /// A second Worker on the same local D1 with `SYNC_PAUSED=true`.
+    static let pausedURL = env["WORKOUT_SYNC_LOCAL_PAUSED_URL"].flatMap(URL.init(string:))
+    static var isPausedAvailable: Bool {
+        guard isAvailable, let host = pausedURL?.host, ["127.0.0.1", "localhost"].contains(host) else { return false }
+        return [pauseTokenA, pauseTokenB, pauseTokenOther].allSatisfy { $0 != nil }
+    }
     /// Loopback only, so this suite cannot reach a deployed server.
     static var isAvailable: Bool {
         guard let host = url?.host, ["127.0.0.1", "localhost"].contains(host) else { return false }
@@ -421,5 +430,112 @@ struct WorkoutSyncLocalWorkerTests {
         #expect(await b.coordinator.syncNow() == .completed)
         #expect(try a.context.fetch(FetchDescriptor<StepResult>()).count == 2)
         #expect(try b.context.fetch(FetchDescriptor<StepResult>()).count == 2)
+    }
+
+    /// Sends to the paused Worker or the live one, and runs a hook before
+    /// each upload — the moment to switch accounts in the middle of a pass.
+    final class SwitchableAPI: WorkoutSyncAPI {
+        let live = WorkoutSyncAPIClient(unvalidatedBaseURL: LocalWorker.url!)
+        let paused = WorkoutSyncAPIClient(unvalidatedBaseURL: LocalWorker.pausedURL ?? LocalWorker.url!)
+        var usePaused = false
+        var beforeUpload: (() -> Void)?
+        var api: WorkoutSyncAPIClient { usePaused ? paused : live }
+        func upload(_ r: WorkoutSyncUploadRequest, sessionToken: String) async throws -> WorkoutSyncUploadResponse {
+            beforeUpload?()
+            return try await api.upload(r, sessionToken: sessionToken)
+        }
+        func pull(since: Int, sessionToken: String) async throws -> WorkoutSyncPullResponse {
+            try await api.pull(since: since, sessionToken: sessionToken)
+        }
+        func uploadRoutines(_ r: RoutineSyncUploadRequest, sessionToken: String) async throws -> RoutineSyncUploadResponse {
+            try await api.uploadRoutines(r, sessionToken: sessionToken)
+        }
+        func pullRoutines(since: Int, sessionToken: String) async throws -> RoutineSyncPullResponse {
+            try await api.pullRoutines(since: since, sessionToken: sessionToken)
+        }
+    }
+
+    /// Production is paused. Recording goes on, nothing is stored or moved,
+    /// nothing reads as synced; once resumed, it all arrives once.
+    @Test(.enabled(if: LocalWorker.isPausedAvailable, "paused local Worker not configured"))
+    func aPausedServerKeepsEverythingAndAResumedOneReceivesItOnce() async throws {
+        let account = UUID()
+        let api = SwitchableAPI()
+        api.usePaused = true
+        let container = try WorkoutSyncTests.makeContainer()
+        let journals = WorkoutSyncTests.journalStore()
+        let a = WorkoutSyncCoordinator(container: container, api: api, token: { LocalWorker.pauseTokenA },
+                                       authority: WorkoutScopeAuthority(scope: .account(account)),
+                                       journals: journals, isEnabled: { true }, debounce: .seconds(3600))
+        let context = container.mainContext
+        let session = WorkoutSyncTests.session(context, owner: account)
+        WorkoutSyncTests.result(context, session, owner: account)
+        try context.save()
+
+        #expect(await a.syncNow() == .failed(.serverPaused(retryAfterSeconds: 300)))
+        #expect(!a.status.isFullySynced && a.status.lastSyncedAt == nil)
+        WorkoutSyncTests.result(context, session, index: 1, owner: account)
+        try context.save()
+        #expect(await a.syncNow() == .failed(.serverPaused(retryAfterSeconds: 300)))
+        #expect(a.status.pending.unsynced == 3)
+        if case let .loaded(journal) = journals.load(for: account) {
+            #expect(journal.cursor == 0 && journal.sessions.isEmpty && journal.stepResults.isEmpty)
+        }
+        let b = try Self.device(account: account, token: try #require(LocalWorker.pauseTokenB))
+        #expect(await b.coordinator.syncNow() == .completed)
+        #expect(try b.context.fetchCount(FetchDescriptor<StepResult>()) == 0)
+
+        api.usePaused = false
+        #expect(await a.syncNow() == .completed)
+        #expect(a.status.isFullySynced)
+        #expect(await b.coordinator.syncNow() == .completed)
+        #expect(try b.context.fetchCount(FetchDescriptor<Session>()) == 1)
+        #expect(try b.context.fetchCount(FetchDescriptor<StepResult>()) == 2)
+        #expect(await a.syncNow() == .completed)
+        #expect(await b.coordinator.syncNow() == .completed)
+        #expect(try b.context.fetchCount(FetchDescriptor<StepResult>()) == 2)
+    }
+
+    /// Signed in as another account while a pass of the first is on the
+    /// wire: nothing of the first is shown, sent or applied as the second's.
+    @Test(.enabled(if: LocalWorker.isPausedAvailable, "paused local Worker not configured"))
+    func switchingAccountsDuringAPassMixesNothing() async throws {
+        let first = UUID(), second = UUID()
+        let api = SwitchableAPI()
+        let container = try WorkoutSyncTests.makeContainer()
+        let context = container.mainContext
+        let authority = WorkoutScopeAuthority(scope: .account(first))
+        let journals = WorkoutSyncTests.journalStore()
+        let c = WorkoutSyncCoordinator(
+            container: container, api: api,
+            token: { authority.scope == .account(first) ? LocalWorker.pauseTokenA : LocalWorker.pauseTokenOther },
+            authority: authority, journals: journals, isEnabled: { true }, debounce: .seconds(3600))
+        WorkoutSyncTests.result(context, WorkoutSyncTests.session(context, owner: first), owner: first)
+        WorkoutSyncTests.result(context, WorkoutSyncTests.session(context, owner: second), owner: second)
+        try context.save()
+
+        var switched = false
+        api.beforeUpload = {
+            guard !switched else { return }
+            switched = true
+            authority.update(.account(second))
+        }
+        #expect(await c.syncNow() == .scopeChanged)
+        for _ in 0..<200 where c.accountInScope != second { await Task.yield() }
+        #expect(c.accountInScope == second)
+        #expect(c.status.lastSyncedAt == nil && !c.status.isFullySynced)
+        if case let .loaded(j) = journals.load(for: first) { #expect(j.cursor == 0 && j.sessions.isEmpty) }
+
+        api.beforeUpload = nil
+        #expect(await c.syncNow() == .completed)
+        guard case let .loaded(journal) = journals.load(for: second) else { Issue.record("no journal"); return }
+        let firstSessions = try context.fetch(FetchDescriptor<Session>()).filter { $0.ownerAccountID == first }.map(\.id.uuidString)
+        #expect(journal.sessions.count == 1 && Set(journal.sessions.keys).isDisjoint(with: firstSessions))
+
+        // The other account's server holds only its own workout.
+        let otherDevice = try Self.device(account: second, token: try #require(LocalWorker.pauseTokenOther))
+        #expect(await otherDevice.coordinator.syncNow() == .completed)
+        let received = try otherDevice.context.fetch(FetchDescriptor<Session>()).map(\.id.uuidString)
+        #expect(received.count == 1 && Set(received).isDisjoint(with: firstSessions))
     }
 }

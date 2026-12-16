@@ -28,7 +28,7 @@ sql=""
 : > "$out"
 chmod 600 "$out"
 # scenario prefix : env prefix
-for spec in "w:WORKOUT_SYNC_TOKEN" "r:WORKOUT_SYNC_ROUTINE_TOKEN" "m:WORKOUT_SYNC_METADATA_TOKEN" "g:WORKOUT_SYNC_REVIEW_TOKEN"; do
+for spec in "w:WORKOUT_SYNC_TOKEN" "r:WORKOUT_SYNC_ROUTINE_TOKEN" "m:WORKOUT_SYNC_METADATA_TOKEN" "g:WORKOUT_SYNC_REVIEW_TOKEN" "p:WORKOUT_SYNC_PAUSE_TOKEN"; do
 	p=${spec%%:*}
 	env=${spec#*:}
 	a=$(openssl rand -hex 24); b=$(openssl rand -hex 24); o=$(openssl rand -hex 24)
