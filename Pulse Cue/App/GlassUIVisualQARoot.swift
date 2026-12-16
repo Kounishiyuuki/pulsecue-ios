@@ -248,7 +248,7 @@ struct GlassUIVisualQARoot: View {
                 // The app provides settings above every screen; this root
                 // does not. A throwaway suite, never the real defaults.
                 AICoachView()
-                    .environmentObject(SettingsStore(defaults: UserDefaults(suiteName: "pulsecue.visualqa.ai-coach") ?? .standard))
+                    .environmentObject(SettingsStore(defaults: UserDefaults(suiteName: "pulsecue.visualqa.ai-coach")!))
             case .machineCandidatePreview:
                 MachineRoutineStepCandidatePreviewView(
                     candidate: RoutineStepCandidate(

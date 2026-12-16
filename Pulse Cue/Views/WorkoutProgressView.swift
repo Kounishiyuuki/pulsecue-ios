@@ -161,9 +161,11 @@ struct WorkoutProgressView: View {
                     Spacer(minLength: 8)
                     bestBadge(insight)
                 }
+                // The last resort: here a value may wrap rather than run off
+                // the card (a five-set "10 / 10 / 10 / 10 / 10 回" at AX5).
                 VStack(alignment: .leading, spacing: 6) {
-                    repsMeta(insight)
-                    bestBadge(insight)
+                    repsMeta(insight, wraps: true)
+                    bestBadge(insight).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -191,8 +193,8 @@ struct WorkoutProgressView: View {
                     durationBest(insight)
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    durationMeta(insight)
-                    durationBest(insight)
+                    durationMeta(insight, wraps: true)
+                    durationBest(insight).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -206,10 +208,10 @@ struct WorkoutProgressView: View {
     }
 
     @ViewBuilder
-    private func durationMeta(_ insight: ExerciseDurationProgressInsight) -> some View {
-        metaLabel("最新", SetDuration.text(insight.latestSeconds))
+    private func durationMeta(_ insight: ExerciseDurationProgressInsight, wraps: Bool = false) -> some View {
+        metaLabel("最新", SetDuration.text(insight.latestSeconds), wraps: wraps)
         if let previous = insight.previousSeconds {
-            metaLabel("前回", SetDuration.text(previous))
+            metaLabel("前回", SetDuration.text(previous), wraps: wraps)
         }
     }
 
@@ -232,19 +234,21 @@ struct WorkoutProgressView: View {
     }
 
     @ViewBuilder
-    private func repsMeta(_ insight: ExerciseProgressInsight) -> some View {
-        metaLabel("最新", repsText(insight.latestReps))
+    private func repsMeta(_ insight: ExerciseProgressInsight, wraps: Bool = false) -> some View {
+        metaLabel("最新", repsText(insight.latestReps), wraps: wraps)
         if let previous = insight.previousReps {
-            metaLabel("前回", repsText(previous))
+            metaLabel("前回", repsText(previous), wraps: wraps)
         }
     }
 
-    private func metaLabel(_ title: String, _ value: String) -> some View {
-        HStack(spacing: 4) {
+    /// Unwrapped so the layouts above can tell when a row does not fit;
+    /// `wraps` for the last, stacked layout, where nothing is left to try.
+    private func metaLabel(_ title: String, _ value: String, wraps: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(title).font(.caption2.weight(.bold)).foregroundStyle(.secondary)
             Text(value).font(.caption).foregroundStyle(.primary)
         }
-        .fixedSize()
+        .fixedSize(horizontal: !wraps, vertical: true)
     }
 
     @ViewBuilder
