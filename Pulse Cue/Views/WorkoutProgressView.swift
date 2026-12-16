@@ -15,6 +15,7 @@ import SwiftData
 
 struct WorkoutProgressView: View {
     @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Query(sort: [SortDescriptor(\Session.startedAt, order: .reverse)])
     private var allSessions: [Session]
@@ -83,25 +84,24 @@ struct WorkoutProgressView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("今週")
                 .font(.title3.weight(.bold))
-            // Four across when they fit; two by two when they do not — at
-            // accessibility sizes, and on a narrow phone (SE), where four
-            // across split "1:42:00" over lines (#318).
-            ViewThatFits(in: .horizontal) {
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
-                    GridRow { weeklyStats }
-                }
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
-                    GridRow {
-                        stat("\(summary.weeklyWorkoutCount)", "回数")
-                        stat("\(summary.weeklyTrainingDays)", "日数")
+            // Standard sizes: four across when they fit, two by two on a
+            // narrow phone (SE), where four across split "1:42:00" (#318).
+            // Accessibility sizes: always two by two, and a value too wide
+            // for its half scales down rather than running off the card.
+            if dynamicTypeSize.isAccessibilitySize {
+                twoByTwo(fixed: false)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
+                        GridRow {
+                            stat("\(summary.weeklyWorkoutCount)", "回数", fixed: true)
+                            stat("\(summary.weeklyTrainingDays)", "日数", fixed: true)
+                            stat("\(summary.weeklyCompletedSets)", "セット", fixed: true)
+                            stat(weeklyDuration, "合計時間", fixed: true)
+                        }
                     }
-                    GridRow {
-                        stat("\(summary.weeklyCompletedSets)", "セット")
-                        stat(DateUtils.formatDuration(seconds: max(0, summary.weeklyDurationSeconds)), "合計時間")
-                    }
+                    twoByTwo(fixed: true)
                 }
-                // The largest sizes: one per line, so no value is clipped.
-                VStack(alignment: .leading, spacing: 12) { weeklyStats }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -109,20 +109,32 @@ struct WorkoutProgressView: View {
         .pulseGlass(level: .hero, cornerRadius: AppTheme.heroRadius, padding: 0)
     }
 
-    @ViewBuilder
-    private var weeklyStats: some View {
-        stat("\(summary.weeklyWorkoutCount)", "回数")
-        stat("\(summary.weeklyTrainingDays)", "日数")
-        stat("\(summary.weeklyCompletedSets)", "セット")
-        stat(DateUtils.formatDuration(seconds: max(0, summary.weeklyDurationSeconds)), "合計時間")
+    private var weeklyDuration: String {
+        DateUtils.formatDuration(seconds: max(0, summary.weeklyDurationSeconds))
     }
 
-    private func stat(_ value: String, _ label: String) -> some View {
+    private func twoByTwo(fixed: Bool) -> some View {
+        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
+            GridRow {
+                stat("\(summary.weeklyWorkoutCount)", "回数", fixed: fixed)
+                stat("\(summary.weeklyTrainingDays)", "日数", fixed: fixed)
+            }
+            GridRow {
+                stat("\(summary.weeklyCompletedSets)", "セット", fixed: fixed)
+                stat(weeklyDuration, "合計時間", fixed: fixed)
+            }
+        }
+    }
+
+    /// `fixed`: never wrapped, so `ViewThatFits` can tell four across does
+    /// not fit. Otherwise one line that scales down before it would clip.
+    private func stat(_ value: String, _ label: String, fixed: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            // Never wrapped: a value that does not fit makes the layout above
-            // choose two by two instead.
-            Text(value).font(.title3.weight(.bold)).foregroundStyle(.primary).fixedSize()
-            Text(label).font(.caption2).foregroundStyle(.secondary).fixedSize()
+            Text(value).font(.title3.weight(.bold)).foregroundStyle(.primary)
+                .lineLimit(1).minimumScaleFactor(fixed ? 1 : 0.5)
+                .fixedSize(horizontal: fixed, vertical: false)
+            Text(label).font(.caption2).foregroundStyle(.secondary)
+                .fixedSize(horizontal: fixed, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
