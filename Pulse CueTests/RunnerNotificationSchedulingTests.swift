@@ -199,6 +199,10 @@ struct RunnerNotificationSchedulingTests {
         fx.spy.clearEvents()
 
         try Self.complete(fx.viewModel)
+        // Read the deadline as rest begins: this fixture runs on the real
+        // clock, and on a loaded CI runner the flush below can outlast the
+        // 60 s rest, which then ends and clears `restDeadline`.
+        let deadline = try #require(fx.viewModel.restDeadline)
 
         #expect(fx.spy.pendingAuthorizationCount == 1)
         #expect(Self.scheduledEvents(in: fx.spy.events).isEmpty)
@@ -209,7 +213,7 @@ struct RunnerNotificationSchedulingTests {
         let expectedIdentifier = "rest.\(sessionId.uuidString)"
         let scheduled = try #require(Self.scheduledEvents(in: fx.spy.events).last)
         #expect(scheduled.0 == expectedIdentifier)
-        #expect(abs(scheduled.1.timeIntervalSince(try #require(fx.viewModel.restDeadline))) < 0.01)
+        #expect(abs(scheduled.1.timeIntervalSince(deadline)) < 0.01)
         #expect(fx.spy.activeRequests.count == 1)
         #expect(fx.spy.activeRequests[expectedIdentifier] != nil)
     }
