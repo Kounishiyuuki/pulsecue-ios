@@ -159,7 +159,8 @@ Home は DEBUG ルート `home`（`ScreenshotHomeHost` が本番 `TodayView` を
 - Runner 休憩・Form Guide は一括撮影の対象外にした（個別撮影は `runner-rest` / `form-guide` route で可能）。
 - weekly は全種目が「目安なし」になる。2026-10-30 時点で `MachineCatalog` のどの項目にも `defaultSets/Reps/Rest` が無く、fixture のマシン選択では解消できない（**真実の製品表示**）。消すにはカタログへ既定値を入れる製品変更が必要（別 PR で判断）。
 - iOS 26 系 sim は外観トグルが反映されにくい場合あり（`appearance` は best-effort）。撮影後に暗背景・明文字になっているか目視する。
-- App Store Connect の必要デバイスセット/寸法は Apple 公式で**手動確認**（本書では確定しない）。
+- App Store Connect の要件（2026-12-17 確認: https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications ）: iPhone は Dynamic Island 中サイズ（1206×2622 / 1179×2556）が**必須**、6.9"（1320×2868 など）は任意。1サイズあたり最大10枚。`.png` / `.jpg` / `.jpeg`、**アルファチャンネル不可**。iPhone 専用なら iPad は不要。
+- `simctl io screenshot` の PNG はアルファ付きなので、提出前に `sips -s format jpeg` で JPEG に変換する。2026-12-17 撮影分（`40732d5` + #319 の修正）は repo 外の `~/PulseCue-release-assets/screenshots-20261217-40732d5plus/iphone-6.1|6.9/*.jpg` に保存（アルファなし）。
 
 ### 最終マーケティング合成（後工程）
 
