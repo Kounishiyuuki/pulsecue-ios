@@ -1,0 +1,96 @@
+name: iOS CI
+
+# Build + unit tests (Swift Testing and XCTest, including the SwiftData schema
+# fingerprint test) on iOS changes. Full UI tests only run on demand.
+# Simulator only: no signing, no Apple credentials, no network calls to the
+# production Worker (the unit tests use in-memory stores and stubbed sessions).
+
+on:
+  pull_request:
+    paths:
+      - "Pulse Cue/**"
+      - "Pulse CueTests/**"
+      - "Pulse CueUITests/**"
+      - "Pulse Cue.xcodeproj/**"
+      - ".github/workflows/ios-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "Pulse Cue/**"
+      - "Pulse CueTests/**"
+      - "Pulse CueUITests/**"
+      - "Pulse Cue.xcodeproj/**"
+      - ".github/workflows/ios-ci.yml"
+  workflow_dispatch:
+    inputs:
+      ui_tests:
+        description: "Also run the full UI test suite (about 45-60 min)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Standard (not -xlarge) image: free for public repositories.
+  XCODE_APP: /Applications/Xcode_27.2.app
+
+jobs:
+  unit:
+    name: Build and unit tests
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP" && xcodebuild -version
+      - name: Pick an iPhone simulator
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["devices"]
+          ids=[x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")]
+          print(ids[-1])')
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project "Pulse Cue.xcodeproj" -scheme "Pulse Cue" \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -only-testing:"Pulse CueTests" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee unit.log | grep -E "Test run with|Executed .* tests|error:|✘" || true
+          grep -q "TEST SUCCEEDED\|TEST EXECUTE SUCCEEDED" unit.log
+
+  ui:
+    name: Full UI tests (manual)
+    if: github.event_name == 'workflow_dispatch' && inputs.ui_tests
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        run: sudo xcode-select -s "$XCODE_APP"
+      - name: Pick an iPhone simulator
+        id: sim
+        run: |
+          udid=$(xcrun simctl list devices available -j | python3 -c '
+          import json,sys
+          d=json.load(sys.stdin)["devices"]
+          ids=[x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")]
+          print(ids[-1])')
+          echo "udid=$udid" >> "$GITHUB_OUTPUT"
+      - name: UI tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project "Pulse Cue.xcodeproj" -scheme "Pulse Cue" \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -only-testing:"Pulse CueUITests" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee ui.log | grep -E "Executed .* tests|error:" || true
+          grep -q "TEST SUCCEEDED\|TEST EXECUTE SUCCEEDED" ui.log
