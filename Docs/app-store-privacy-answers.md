@@ -45,7 +45,8 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 | フィットネス / 健康 | いいえ（App Store 版は端末内のみ。同期は公開制御で提供しない） | — | — | — |
 | 位置情報 | いいえ（MapKit 検索のみ・PulseCue へ送らない）※ | — | — | — |
 | ユーザーコンテンツ | いいえ（端末内のみ） | — | — | — |
-| 購入 / 金融 / 連絡先 / 閲覧履歴 / 検索履歴 | いいえ | — | — | — |
+| 購入 / 金融 / 連絡先 / 閲覧履歴 | いいえ | — | — | — |
+| 検索履歴 | §6 推奨案なら「はい」（OpenFoodFacts へのバーコード照会）。代替案なら「いいえ」 | いいえ | いいえ | App の機能 |
 | 使用状況データ / 診断 | PulseCue 自身は収集しない（独自の解析・クラッシュ収集なし）。OpenFoodFacts 照会は §6 の回答案を参照（Search History として申告を推奨） | — | — | — |
 
 **端末名の分類根拠**: deployment target は iOS 17.0、`com.apple.developer.device-information.user-assigned-device-name` entitlement なし → `UIDevice.current.name` は "iPhone" 等の汎用名を返す（ユーザー名を含まない）。Apple 定義の Device ID（"advertising identifier, or other device-level ID"）にも Name にも当たらないが、サーバに保存されアカウントに紐付くため「その他のデータタイプ」（"Any other data types not mentioned"）として申告する。
