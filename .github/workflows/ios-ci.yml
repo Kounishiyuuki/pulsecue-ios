@@ -51,11 +51,16 @@ jobs:
       - name: Pick an iPhone simulator
         id: sim
         run: |
+          set -euo pipefail
+          # Newest iOS runtime first, then the first iPhone on it.
           udid=$(xcrun simctl list devices available -j | python3 -c '
-          import json,sys
+          import json,re,sys
           d=json.load(sys.stdin)["devices"]
-          ids=[x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")]
-          print(ids[-1])')
+          ver=lambda k:[int(n) for n in re.findall(r"\d+",k.split("iOS")[-1])]
+          for k in sorted((k for k in d if "iOS" in k),key=ver,reverse=True):
+              ids=[x["udid"] for x in d[k] if x["name"].startswith("iPhone")]
+              if ids: print(ids[0]); break')
+          [ -n "$udid" ] || { echo "::error::no available iPhone simulator"; exit 1; }
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: Unit tests
         run: |
@@ -65,7 +70,7 @@ jobs:
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -only-testing:"Pulse CueTests" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee unit.log | grep -E "Test run with|Executed .* tests|error:|✘" || true
-          grep -q "TEST SUCCEEDED\|TEST EXECUTE SUCCEEDED" unit.log
+          grep -Eq "TEST (EXECUTE )?SUCCEEDED" unit.log
 
   ui:
     name: Full UI tests (manual)
@@ -79,11 +84,16 @@ jobs:
       - name: Pick an iPhone simulator
         id: sim
         run: |
+          set -euo pipefail
+          # Newest iOS runtime first, then the first iPhone on it.
           udid=$(xcrun simctl list devices available -j | python3 -c '
-          import json,sys
+          import json,re,sys
           d=json.load(sys.stdin)["devices"]
-          ids=[x["udid"] for k,v in d.items() if "iOS" in k for x in v if x["name"].startswith("iPhone")]
-          print(ids[-1])')
+          ver=lambda k:[int(n) for n in re.findall(r"\d+",k.split("iOS")[-1])]
+          for k in sorted((k for k in d if "iOS" in k),key=ver,reverse=True):
+              ids=[x["udid"] for x in d[k] if x["name"].startswith("iPhone")]
+              if ids: print(ids[0]); break')
+          [ -n "$udid" ] || { echo "::error::no available iPhone simulator"; exit 1; }
           echo "udid=$udid" >> "$GITHUB_OUTPUT"
       - name: UI tests
         run: |
@@ -93,4 +103,4 @@ jobs:
             -destination "id=${{ steps.sim.outputs.udid }}" \
             -only-testing:"Pulse CueUITests" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee ui.log | grep -E "Executed .* tests|error:" || true
-          grep -q "TEST SUCCEEDED\|TEST EXECUTE SUCCEEDED" ui.log
+          grep -Eq "TEST (EXECUTE )?SUCCEEDED" ui.log
