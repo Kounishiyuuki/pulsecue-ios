@@ -105,3 +105,21 @@ PulseCue の最初のリリースです。
 - `Docs/app-review-notes-draft.md` — 審査メモ
 - `Docs/app-store-screenshot-plan.md` — スクリーンショット計画
 - `Docs/app-store-readiness.md` — 提出準備状況（PR #141）
+
+## 年齢レーティング回答案（2026-12-17 作成・最終回答はユーザーが App Store Connect で入力）
+
+根拠: https://developer.apple.com/help/app-store-connect/reference/app-information/age-ratings-values-and-definitions （2026-12-17 確認。ページに更新日の表示なし）。質問の正確な文言は App Store Connect の画面で確認すること。
+
+| 区分 | 項目 | 回答案 | 根拠（コード） |
+|---|---|---|---|
+| In-App Controls | Parental Controls / Age Assurance | なし | 該当機能なし |
+| Capabilities | Unrestricted Web Access | なし | `WKWebView` / `SFSafariViewController` / 外部リンクなし |
+| Capabilities | User-Generated Content / Social Media / Messaging and Chat / Shared Location | なし | 他の利用者と共有・通信する機能なし（同期は本人の端末間のみ） |
+| Capabilities | Advertising | なし | 広告 SDK なし |
+| Mature Themes | 全項目 | なし | — |
+| Medical or Wellness | Medical or Treatment Information | なし | 診断・治療の情報は扱わない |
+| Medical or Wellness | Health or Wellness Topics | **あり（Frequent）を推奨** | トレーニングプラン、栄養目標、AI コーチによる生活面の提案がアプリの中心機能のため（定義: "Content that provides self-care or lifestyle recommendations"） |
+| Sexuality or Nudity / Violence | 全項目 | なし | — |
+| Chance-Based Activities | Gambling / Simulated Gambling / Contests / Loot Boxes | なし | — |
+
+結果の年齢区分は App Store Connect が回答から算出する（4+ / 9+ / 13+ / 16+ / 18+）。本書では区分を断定しない。
