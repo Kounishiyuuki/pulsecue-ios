@@ -2,7 +2,7 @@
 
 PulseCue v1.0 の App Store Connect「App のプライバシー」質問への回答ドラフト。**リポジトリ実測**を基にするが、リポジトリ調査は全ランタイム/組織的挙動の証明ではない。法的コンプライアンスの主張はしない。
 
-- 再監査日: 2026-10-22 / 対象: `main`（PR #202 merge 後）
+- 再監査日: 2026-10-22 / **2026-12-16**（`main` `f8f4571`、#317。クラウド同期と公開制御を反映）
 - 前提: v1.0 は **PulseCue アカウント（server-backed）込み**で出す。`PulseCueAPIBaseURL` / `GIDServerClientID` を本番値にした build を提出する。
 - `PrivacyInfo.xcprivacy` の `NSPrivacyCollectedDataTypes` に Email Address / User ID / Other Data Types（端末名）を宣言済み（本書 §3 と整合）。OpenFoodFacts 照会の扱いは §6 の **MANUAL GATE** で未確定。
 
@@ -17,7 +17,9 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 - トラッキング: **なし**（`NSPrivacyTracking = false`・IDFA/ATT なし）。**RV**
 - 解析 / 広告 / クラッシュ収集 SDK: **なし**。第三者 SDK は GoogleSignIn 7.1.0（+ AppAuth / GTMAppAuth / GTMSessionFetcher）のみ。**RV**（`Package.resolved`）
 - PulseCue API へ送るもの（サインイン時のみ）: Apple identity token / authorization code / nonce、または Google ID token、端末名（`UIDevice.current.name`）。サーバはここからプロバイダ subject・メールアドレス（取得できる場合）・PulseCue user ID・セッション（`sessions.device_name` に端末名）を保存する。**RV**（`Pulse Cue/App/Pulse_CueApp.swift`, `Pulse Cue/Auth/ServerAccountStore.swift`, `server/src/api/routes/authApple.ts` / `authGoogle.ts`, `server/src/api/db/sessions.ts`, `server/migrations/0001_user_auth_foundation.sql`）
-- ワークアウト / 身体 / 食事 / 睡眠ログ: **端末内 SwiftData のみ**。iOS client は `/v1/sync/*` を呼ばない（server 側に workout sync API はあるが v1.0 の app からは未使用）。**RV**（app が呼ぶ path は `v1/auth/apple`, `v1/auth/google`, `v1/me`, `v1/auth/logout` のみ）
+- ワークアウト / ルーティン: iOS client はクラウド同期（`/v1/sync/workouts`・`/v1/sync/routines`）を実装済み。ただし `WorkoutSyncAvailability.generallyReleased = false` の間、**App Store 版は同期の UI も通信もない**（DEBUG と TestFlight / Xcode install だけ）。**RV**（`Pulse Cue/Sync/WorkoutSyncCoordinator.swift`）。App Store の回答は App Store 版の挙動で決まるため、同期を提供するまでは下表のとおり「フィットネス: 収集しない」。
+- 身体 / 食事 / 睡眠ログ: **端末内 SwiftData のみ**（同期対象外）。**RV**
+- AI コーチ・トレーニングプラン提案: **端末内の計算のみ**。外部 AI API へは送らない（shipping 経路は mock provider）。**RV**（`AICoachView.swift`、`AITrainingPlanProviderFactory.swift`）
 - HealthKit: 体重・睡眠の**読み取りのみ**（入力補助）。端末外へ送らない。**RV**（`HealthKitClient.swift`）
 
 ## 2. 端末外へ出るデータ
@@ -40,7 +42,7 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 | その他のデータ > その他のデータタイプ | はい（端末名。サインイン時に送信し `sessions.device_name` に保存。アカウント削除で cascade 削除） | はい | いいえ | App の機能 |
 | 識別子 > デバイス ID | いいえ（端末名は一意 ID ではない。下記注） | — | — | — |
 | 名前 | いいえ（iOS は表示名をサーバへ送らない） | — | — | — |
-| フィットネス / 健康 | いいえ（端末内のみ・同期なし） | — | — | — |
+| フィットネス / 健康 | いいえ（App Store 版は端末内のみ。同期は公開制御で提供しない） | — | — | — |
 | 位置情報 | いいえ（MapKit 検索のみ・PulseCue へ送らない）※ | — | — | — |
 | ユーザーコンテンツ | いいえ（端末内のみ） | — | — | — |
 | 購入 / 金融 / 連絡先 / 閲覧履歴 / 検索履歴 | いいえ | — | — | — |
@@ -49,6 +51,15 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 **端末名の分類根拠**: deployment target は iOS 17.0、`com.apple.developer.device-information.user-assigned-device-name` entitlement なし → `UIDevice.current.name` は "iPhone" 等の汎用名を返す（ユーザー名を含まない）。Apple 定義の Device ID（"advertising identifier, or other device-level ID"）にも Name にも当たらないが、サーバに保存されアカウントに紐付くため「その他のデータタイプ」（"Any other data types not mentioned"）として申告する。
 
 ※ 位置情報: MapKit（Apple のシステムフレームワーク）による検索のみで PulseCue サーバへ送らず、追加した第三者コードもないため「収集なし」と判断（**前提**）。
+
+### 同期を一般提供するときの差分（`generallyReleased = true` の build）
+
+| データタイプ | 収集 | ユーザーに紐付け | トラッキング | 目的 |
+|---|---|---|---|---|
+| フィットネス > フィットネス（トレーニング記録: 種目・回数・重量・時間など） | はい | はい | いいえ | App の機能 |
+| ユーザーコンテンツ > その他のユーザーコンテンツ（ルーティン名・メモ） | はい | はい | いいえ | App の機能 |
+
+同時に `PrivacyInfo.xcprivacy` に同じ項目を追加し、プライバシーポリシーに server 保存とアカウント削除による消去を書く。分類はこのドラフトの判断で、提出者が Apple の現行定義で確定する（**要確認**）。
 
 ## 4. アカウント削除（Guideline 5.1.1(v)）
 

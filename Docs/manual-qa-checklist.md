@@ -507,6 +507,35 @@ xcrun simctl get_app_container <UDID> com.kounishiyuuki.pulsecue data   # → Li
 - [ ] 完了数バッジ（例: 2/3 完了）が入力状況に応じて更新される
 - [ ] この一連の操作中、外部通信・同期は発生しない
 
+## v1.0 実機総合 QA（1 回でまとめて行う）
+
+自動 test と Simulator で確認済みの内容（記録の保存・復元、前回実績・Progressive Overload の計算、Warmup / Working / Drop / Superset の記録、同期の競合・削除・所有者確定、Dark / Light / AX の表示）は**繰り返さない**。ここに残すのは、実機でしか確かめられないことだけ。
+
+前提: Release 構成の内部 TestFlight build。アカウント削除など破壊的な項目は**テスト専用アカウント**でのみ行う。本番同期は停止中（`SYNC_PAUSED=true`）。
+
+### A. トレーニング中の操作（片手・屋外光）
+- [ ] Runner と Free Workout で、片手で 完了 / 戻る / 種目をスキップ / 重量入力 / プレート計算 を操作できる
+- [ ] 休憩の自然終了で、終了音（消音モードの有無）と触覚が出る（#287）
+- [ ] 休憩終了通知: 通知を ON・許可して、Free Workout と Runner それぞれでバックグラウンド・ロック中に届く。最後の休憩の自然終了も含む（#287）
+- [ ] アプリを閉じて再起動したとき、進行中のワークアウトと休憩が復元される
+
+### B. 表示と操作補助
+- [ ] Dark / Light / System の切替が即時に反映される。屋外の明るさで Light が読める
+- [ ] VoiceOver: 下の「アクセシビリティ」節の VoiceOver 項目（Runner のアクションバー、休憩、HomeMetricsGrid（#321）、同期設定と競合詳細、ダイアログ後のフォーカス）
+- [ ] Reduce Motion を ON にしたとき、休憩タイマーの展開・縮小や Runner の遷移でアニメーションが抑えられる（#287）
+- [ ] 文字サイズ AX3 / AX5 で、Runner と 休憩を最後まで操作できる
+
+### C. アカウント（テスト専用アカウント）
+- [ ] Apple / Google でサインイン → 再起動後もサインインが続く → ログアウト
+- [ ] アカウントの切替で、別アカウントの記録・同期設定が見えない
+- [ ] アカウント削除: 削除後にサインイン前の状態へ戻り、端末内のそのアカウントのデータが消える。ゲストのデータは残る
+
+### D. 同期の公開制御（内部 TestFlight）
+- [ ] 設定 → アカウント に「クラウド同期」が出る（TestFlight は内部 install 扱い）。オンにすると「一時停止中」と出て、記録は端末に残る
+- [ ] App Store 版相当の判定（`.production`）では出ないことは、審査提出 build の前に別途確認する（TestFlight では再現できない）
+
+2 台の実機での同期 QA（競合の個別解決、Routine 所有者確定、削除の保護）は、本番の同期を QA account で再開する工程（[sync-production-rollout.md](sync-production-rollout.md)「今後必要な操作」1）で行う。
+
 ## アクセシビリティ（VoiceOver / Dynamic Type、#318）
 
 Simulator で確認できる表示は DEBUG の visual QA route（`-pulsecue-debug-glass-ui-route <route>`）と `xcrun simctl ui <sim> content_size accessibility-extra-large`（AX3）/ `accessibility-extra-extra-extra-large`（AX5）で撮れる。VoiceOver の読み上げとフォーカス移動は実機で確認する。

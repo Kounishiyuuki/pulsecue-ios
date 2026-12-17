@@ -44,29 +44,55 @@ struct WorkoutSyncStatusView: View {
     /// (which it does on every sign-in, sign-out and account switch).
     @State private var turnedOn = false
     @State private var confirmTurnOn = false
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var turnedOnBinding: Binding<Bool> {
+        Binding(
+            get: { turnedOn },
+            set: { on in
+                // Turning on is asked once more: it is the moment records
+                // start leaving this device. Turning off is not: it only
+                // stops, and deletes nothing.
+                if on { confirmTurnOn = true } else { coordinator.setTurnedOn(false); turnedOn = false }
+            }
+        )
+    }
 
     var body: some View {
         let status = coordinator.status
         VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: Binding(
-                get: { turnedOn },
-                set: { on in
-                    // Turning on is asked once more: it is the moment records
-                    // start leaving this device. Turning off is not: it only
-                    // stops, and deletes nothing.
-                    if on { confirmTurnOn = true } else { coordinator.setTurnedOn(false); turnedOn = false }
+            if dynamicTypeSize.isAccessibilitySize {
+                // A Toggle's label shares the row with the switch and was
+                // squeezed to a narrow column at accessibility sizes (#318).
+                // There the text takes the full width and the switch sits
+                // below it — still the system switch, named 「クラウド同期」.
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("クラウド同期")
+                            .font(.subheadline.weight(.semibold))
+                            .accessibilityHidden(true) // the switch below says it
+                        Text("トレーニング記録とルーティンをこのアカウントに保存し、ほかの端末と同期します。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Toggle("クラウド同期", isOn: turnedOnBinding)
+                        .labelsHidden()
+                        .accessibilityIdentifier("settings.workoutSync.toggle")
                 }
-            )) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("クラウド同期")
-                        .font(.subheadline.weight(.semibold))
-                    Text("トレーニング記録とルーティンをこのアカウントに保存し、ほかの端末と同期します。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Toggle(isOn: turnedOnBinding) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("クラウド同期")
+                            .font(.subheadline.weight(.semibold))
+                        Text("トレーニング記録とルーティンをこのアカウントに保存し、ほかの端末と同期します。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .accessibilityIdentifier("settings.workoutSync.toggle")
             }
-            .accessibilityIdentifier("settings.workoutSync.toggle")
 
             if turnedOn || status.phase != .disabled {
                 details(status)

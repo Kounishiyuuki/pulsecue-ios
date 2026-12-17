@@ -618,7 +618,9 @@ struct RunnerView: View {
     private func restAdjustmentButton(label: String, title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 17, weight: .semibold, design: .rounded).monospacedDigit())
+                // `.body` is 17 pt at the default size, so the standard look is
+                // unchanged; it now grows with Dynamic Type (#318).
+                .font(.system(.body, design: .rounded, weight: .semibold).monospacedDigit())
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, 12)

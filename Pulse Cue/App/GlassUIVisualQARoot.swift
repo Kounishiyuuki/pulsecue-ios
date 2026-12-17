@@ -50,6 +50,9 @@ enum GlassUIVisualQARoute: String, CaseIterable {
     /// a conflict and an undetermined routine. No network: a stub server.
     case syncSettings = "sync-settings"
     case syncConflictDetail = "sync-conflict-detail"
+    /// #319: two screens with their own background, checked in Light.
+    case aiCoach = "ai-coach"
+    case machineCandidatePreview = "machine-candidate-preview"
 }
 
 /// An isolated root that seeds only its in-memory container. It never reaches
@@ -241,6 +244,26 @@ struct GlassUIVisualQARoot: View {
                 ScreenshotSyncHost(showsDetail: false)
             case .syncConflictDetail:
                 ScreenshotSyncHost(showsDetail: true)
+            case .aiCoach:
+                // The app provides settings above every screen; this root
+                // does not. A throwaway suite, never the real defaults.
+                AICoachView()
+                    .environmentObject(SettingsStore(defaults: UserDefaults(suiteName: "pulsecue.visualqa.ai-coach")!))
+            case .machineCandidatePreview:
+                MachineRoutineStepCandidatePreviewView(
+                    candidate: RoutineStepCandidate(
+                        entry: MachineCatalogEntry(
+                            id: "bench_press",
+                            displayName: "ベンチプレス",
+                            bodyParts: [.chest, .arms],
+                            secondaryMuscles: [.shoulders],
+                            setupNotes: "ベンチに仰向けになり、肩甲骨を寄せて胸を張ります。",
+                            defaultSets: 3,
+                            defaultReps: 8...12,
+                            defaultRestSeconds: 90
+                        )
+                    )
+                )
             }
         }
     }

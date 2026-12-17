@@ -13,8 +13,8 @@ PulseCue の最初の TestFlight ビルド提出手順。**リポジトリで検
 - [x] `PrivacyInfo.xcprivacy` 同梱・valid（UserDefaults `CA92.1`）
 - [x] App Icon（1024 + Dark + Tinted）同梱
 - [x] Sign in with Apple entitlement 有効 / HealthKit entitlement 有効
-- [ ] **`PulseCueAPIBaseURL` が本番 HTTPS URL**（現 `main` は placeholder `https://YOUR_PULSECUE_API_HOST`）(手動・P0)
-- [ ] **`GIDServerClientID` が本番 Web client ID**（現 `main` は placeholder）、server の `GOOGLE_AUDIENCE` と一致 (手動・P0)
+- [ ] **`PulseCueAPIBaseURL` が本番 HTTPS URL**（2026-12-16 の `main` は実値。Archive 前に再確認）(手動・P0)
+- [ ] **`GIDServerClientID` が本番 Web client ID**（2026-12-16 の `main` は実値）、server の `GOOGLE_AUDIENCE` と一致 (手動・P0)
 - [x] `PrivacyInfo.xcprivacy` に Email Address / User ID / Other Data Types（端末名）（linked・tracking なし・App 機能）を宣言
 - [ ] **OpenFoodFacts 照会の App Privacy 申告要否を決定**し、ASC 回答と `PrivacyInfo.xcprivacy` を揃える（`app-store-privacy-answers.md` §6 MANUAL GATE）(手動・P0)
 - [x] DEBUG QA ルート/引数が Release バイナリに不在（`strings` 実測）
@@ -35,7 +35,7 @@ PulseCue の最初の TestFlight ビルド提出手順。**リポジトリで検
 
 ## B2. サーバ（手動・外部）
 
-- [ ] `pulsecue-api` を deploy（`server/wrangler.api.jsonc` の D1 `database_id` は現在 placeholder）。D1 migrations 0001–0006 適用 (外部)
+- [x] `pulsecue-api` を deploy、D1 migrations 0001–0008 適用（2026-12-16 確認。`sync-production-rollout.md` の「現在の本番状態」）
 - [ ] Worker vars/secrets を設定 (外部): `APPLE_AUDIENCE` / `GOOGLE_AUDIENCE` / `APPLE_CLIENT_ID` / `APPLE_TEAM_ID` / `APPLE_KEY_ID` / `APPLE_PRIVATE_KEY` / `APPLE_TOKEN_ENCRYPTION_KEY`(+`_VERSION`)。一覧は `server/src/api/types.ts`
 - [ ] 本番 URL で `/v1/auth/apple` `/v1/auth/google` `/v1/me` `DELETE /v1/me` を実機で確認 (手動)
 - [ ] Cron（15分）が動いていること（削除の revoke 再試行・期限切れ session/nonce 掃除） (外部)
@@ -59,7 +59,7 @@ PulseCue v1.0 (build N) — 初回内部テスト
 - アカウントのログアウト・アプリ内削除
 
 既知の制限:
-- トレーニング記録などはこの端末に保存され、クラウド同期・バックアップはまだ行わない
+- トレーニング記録などはこの端末に保存される。内部テスト（TestFlight）では 設定 → アカウント の「クラウド同期」を検証できるが、本番の同期は停止中のため「一時停止中」と出る
 - AI プラン相談は端末内のモック（実 AI には接続しない）
 - フォームガイド 3D は改善作業中（別PR）
 
@@ -75,7 +75,7 @@ PulseCue v1.0 (build N) — 初回内部テスト
 
 ## E. 既知の制限・データ互換
 
-- ワークアウト等のデータは端末内 SwiftData（Schema V9・移行チェーン V1→V9）。クラウド同期・バックアップなし。アカウント情報（user ID・メール・セッション）のみサーバに保存。
+- ワークアウト等のデータは端末内 SwiftData（Schema V20・移行チェーン V1→V20）。App Store 版は同期なし（公開制御）。TestFlight 版は同期を検証できるが、本番 server は停止中。アカウント情報（user ID・メール・セッション）はサーバに保存。
 - 初回インストールは空状態→オンボーディング。既存データからのアップグレードは移行プランで処理（**実機での upgrade テストは `device-qa-matrix.md` 参照・未実施**）。
 
 ## F. ロールバック

@@ -34,6 +34,9 @@ extension XCUIApplication {
     /// a stored choice nor the simulator decides it. Tests about the
     /// appearance setting itself pass `pinDarkAppearance: false`.
     func launchFresh(pinDarkAppearance: Bool = true) {
+        // Must equal the app's `PulseCueUITestSupport.freshStateArgument`,
+        // which this target cannot import. A unit test reads this line and
+        // fails when the two differ (#326).
         let fresh = "-pulsecue-ui-test-fresh-state"
         launchArguments.append(fresh)
         if pinDarkAppearance && !launchArguments.contains("-appearance.preference") {
@@ -130,13 +133,17 @@ extension XCTestCase {
         for _ in 0..<maxSwipes {
             // Judged only once the scroll has come to rest: mid-deceleration
             // an element passing under the tab bar reads as not hittable.
-            if element.exists { waitUntilSettled(element) }
-            if element.exists && element.isHittable { return }
+            // Judged only once it has stopped: a frame still moving says
+            // nothing about whether it will be hittable (#326).
+            let settled = element.exists && waitUntilSettled(element)
+            if settled && element.isHittable { return }
             app.swipeUp()
         }
+        let settled = element.exists && waitUntilSettled(element)
         XCTAssertTrue(
-            element.exists && element.isHittable,
-            "\(name) never came into reach after \(maxSwipes) swipes",
+            settled && element.isHittable,
+            "\(name) never came into reach after \(maxSwipes) swipes"
+                + (element.exists && !settled ? " (still moving when last read)" : ""),
             file: file, line: line
         )
     }

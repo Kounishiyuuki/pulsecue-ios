@@ -24,8 +24,8 @@ PulseCue はローカルファーストの筋トレ記録アプリです。ロ�
 設定 → アカウント から Apple または Google でサインインすると、
 PulseCue アカウントが作成されます。サインインはローカル機能の利用条件
 ではなく、キャンセルしてもゲストのまま利用を継続できます。
-トレーニング記録などのデータは現在この端末に保存され、クラウドへの
-同期・バックアップは行いません。
+トレーニング記録などのデータはこの端末に保存されます。このバージョンでは
+クラウドへの同期・バックアップは提供していません。
 
 ■ アカウントの削除
 設定 → アカウント → 「アカウントを削除」から、アプリ内でアカウントを
@@ -50,7 +50,8 @@ Apple または Google でサインインしてお試しください。
 
 - 審査用アカウント: **不要**（ゲストで全機能）。**要ユーザー確認**（App Store Connect の「サインイン不要」設定と整合させる）。
 - カメラ/位置の権限文言は Info.plist と一致（`NSCameraUsageDescription` / `NSLocationWhenInUseUsageDescription`）。
-- 提出 build は `PulseCueAPIBaseURL` / `GIDServerClientID` が本番値であること（placeholder のままだとサインインが「利用できません」で失敗し、2.1 リジェクト要因になる）。**手動**
+- 提出 build は `PulseCueAPIBaseURL` / `GIDServerClientID` が本番値であること。2026-12-16 の `main` ではどちらも実値（placeholder なら 2.1 リジェクト要因）。Archive 前に `verify-release-readiness.sh` で再確認する。**手動**
+- 同期を一般提供しない build（`generallyReleased = false`）であること。提供する場合は上の「同期・バックアップ」の文と App Privacy を変える（`app-store-readiness.md` §9）。
 - 本番 API が審査期間中に稼働していること（Apple/Google サインイン・削除が実際に通る）。**手動**
 - `<<support-email>>` 等のプレースホルダは提出前に実値へ差し替え（**手動**）。
 - 外部サービス（OpenFoodFacts / Apple サインイン）の全挙動をテスト済みとは記載しない。
