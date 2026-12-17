@@ -167,10 +167,10 @@ struct Exercise3DViewer: View {
                 .frame(maxWidth: .infinity)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 12)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.accentColor.opacity(0.15)))
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(AppTheme.accent.opacity(0.15)))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.accentColor)
+        .foregroundStyle(AppTheme.accent)
         .accessibilityLabel(title)
     }
 
@@ -191,7 +191,7 @@ struct Exercise3DViewer: View {
                 .frame(minWidth: 52, minHeight: 44)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(selected ? Color.accentColor : Color.secondary.opacity(0.15))
+                        .fill(selected ? AppTheme.accentFilled : Color.secondary.opacity(0.15))
                 )
                 .foregroundStyle(selected ? Color.white : Color.primary)
         }
@@ -210,7 +210,7 @@ struct Exercise3DViewer: View {
                 .frame(minWidth: 52, minHeight: 44)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(selected ? Color.accentColor : Color.secondary.opacity(0.15))
+                        .fill(selected ? AppTheme.accentFilled : Color.secondary.opacity(0.15))
                 )
                 .foregroundStyle(selected ? Color.white : Color.primary)
         }

@@ -380,12 +380,12 @@ struct WeeklyTrainingPlanCandidateReviewView: View {
                 .padding(.vertical, 8)
                 .frame(minHeight: 44)
                 .background(
-                    Capsule().fill(isOn ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                    Capsule().fill(isOn ? AppTheme.accent.opacity(0.18) : Color.primary.opacity(0.06))
                 )
-                .foregroundStyle(isOn ? Color.accentColor : .primary)
+                .foregroundStyle(isOn ? AppTheme.accent : .primary)
                 .overlay(
                     Capsule().strokeBorder(
-                        isOn ? Color.accentColor.opacity(0.6) : Color.clear, lineWidth: 1
+                        isOn ? AppTheme.accent.opacity(0.6) : Color.clear, lineWidth: 1
                     )
                 )
         }
@@ -729,7 +729,7 @@ struct WeeklyTrainingPlanCandidateReviewView: View {
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.primary.opacity(0.08))
                 Capsule()
-                    .fill(Color.accentColor.opacity(0.85))
+                    .fill(AppTheme.accent.opacity(0.85))
                     .frame(width: fraction > 0 ? max(6, proxy.size.width * fraction) : 0)
             }
         }
@@ -756,7 +756,7 @@ struct WeeklyTrainingPlanCandidateReviewView: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text("Day \(day.index + 1)")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AppTheme.accent)
             Text(label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -849,7 +849,7 @@ struct WeeklyTrainingPlanCandidateReviewView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(locked ? Color.accentColor : Color.secondary)
+                .foregroundStyle(locked ? AppTheme.accent : Color.secondary)
                 .accessibilityLabel(locked ? "\(ex.exerciseName)の固定を解除" : "\(ex.exerciseName)を固定")
                 .accessibilityAddTraits(locked ? .isSelected : [])
             }
@@ -880,7 +880,7 @@ struct WeeklyTrainingPlanCandidateReviewView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AppTheme.accent)
                 .accessibilityLabel("\(ex.exerciseName) のフォームを見る")
             }
         }
@@ -954,6 +954,7 @@ struct WeeklyTrainingPlanCandidateReviewView: View {
                         .padding(.vertical, 10)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(AppTheme.accentFilled)
                 .disabled(count == 0)
             }
         }
@@ -1020,8 +1021,8 @@ struct WeeklyTrainingPlanCandidateReviewView: View {
             .font(.caption2.weight(.semibold))
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
-            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-            .foregroundStyle(Color.accentColor)
+            .background(Capsule().fill(AppTheme.accent.opacity(0.14)))
+            .foregroundStyle(AppTheme.accent)
     }
 
     private func metricChip(icon: String, text: String) -> some View {
@@ -1056,8 +1057,8 @@ struct WeeklyTrainingPlanCandidateReviewView: View {
                 .font(.caption2.weight(.semibold))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-                .foregroundStyle(Color.accentColor)
+                .background(Capsule().fill(AppTheme.accent.opacity(0.12)))
+                .foregroundStyle(AppTheme.accent)
         }
     }
 

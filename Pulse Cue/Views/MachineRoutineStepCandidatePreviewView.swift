@@ -171,6 +171,7 @@ struct MachineRoutineStepCandidatePreviewView: View {
                         .padding(.vertical, 10)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(AppTheme.accentFilled)
             }
         }
     }
@@ -229,7 +230,7 @@ struct MachineRoutineStepCandidatePreviewView: View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: icon)
                 .font(.caption)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AppTheme.accent)
                 .frame(width: 18)
             Text(text)
                 .font(.subheadline)
@@ -262,8 +263,8 @@ struct MachineRoutineStepCandidatePreviewView: View {
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                    .foregroundStyle(Color.accentColor)
+                    .background(Capsule().fill(AppTheme.accent.opacity(0.14)))
+                    .foregroundStyle(AppTheme.accent)
             }
             Spacer(minLength: 0)
         }
@@ -273,7 +274,7 @@ struct MachineRoutineStepCandidatePreviewView: View {
         HStack(spacing: 8) {
             Image(systemName: icon)
                 .font(.subheadline)
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AppTheme.accent)
                 .frame(width: 22)
             Text(text)
                 .font(.subheadline.weight(.semibold))

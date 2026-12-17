@@ -370,8 +370,8 @@ struct ManualMachineSelectionView: View {
             .font(.caption2.weight(.bold))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(Capsule().fill(Color.accentColor.opacity(0.16)))
-            .foregroundStyle(Color.accentColor)
+            .background(Capsule().fill(AppTheme.accent.opacity(0.16)))
+            .foregroundStyle(AppTheme.accent)
             .accessibilityHidden(true)
     }
 
