@@ -29,6 +29,14 @@ struct OpenFoodFactsProductLookupService: ProductLookupService {
 
     /// Injected so tests can supply a stub session; production uses
     /// the shared session.
+    /// Developer contact published on the support page.
+    static let developerContact = "kounishi.dev@gmail.com"
+
+    static var userAgent: String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        return "PulseCue/\(version) (\(developerContact))"
+    }
+
     private let session: URLSession
 
     init(session: URLSession = .shared) {
@@ -44,13 +52,11 @@ struct OpenFoodFactsProductLookupService: ProductLookupService {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 12
-        // Open Food Facts asks API clients to identify themselves
-        // with a User-Agent. This is not a credential or an API key —
-        // it carries no secret and grants no privileged access.
-        request.setValue(
-            "PulseCue/1.0 (iOS; nutrition barcode lookup)",
-            forHTTPHeaderField: "User-Agent"
-        )
+        // Open Food Facts asks API clients to identify themselves with
+        // `AppName/Version (ContactEmail)`. The address is the developer's
+        // public support contact, never anything about the user. Not a
+        // credential: it grants no privileged access.
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
 
         let data: Data
         let response: URLResponse
