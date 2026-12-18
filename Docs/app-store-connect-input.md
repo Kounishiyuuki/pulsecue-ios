@@ -18,7 +18,7 @@ App Store Connect にそのまま入力する値をまとめたもの。2026-12-
 | サポート URL | `https://kounishiyuuki.github.io/pulsecue-ios/support.html` ※ Pages 公開後に開けることを確認してから入力 |
 | プライバシーポリシー URL | `https://kounishiyuuki.github.io/pulsecue-ios/privacy.html` ※ 同上 |
 | マーケティング URL（任意） | `https://kounishiyuuki.github.io/pulsecue-ios/` |
-| 価格 | 無料（**要ユーザー確認**） |
+| 価格 | 無料（2026-12-18 確定）。App 内課金なし |
 
 ## 2. プロモーションテキスト
 
@@ -115,4 +115,13 @@ v1.0 で同期を提供すると決めた場合（`generallyReleased = true` の
 
 - [ ] Pages の公開（`site/README.md` の手順）。公開後にサポート URL とプライバシーポリシー URL が開けることを確認する。
 - [ ] 実機 QA の後、build 番号を上げて Archive を作り、TestFlight に upload する。
-- [ ] 価格、審査用の電話番号、配信国（**ユーザーが決める**）。
+- [ ] 審査用の電話番号、配信国（**ユーザーが App Store Connect で入力**）。価格は無料で確定。
+- [ ] App Store Connect で初めて行う設定（ユーザー操作）: App の新規作成（バンドル ID `com.kounishiyuuki.pulsecue`、SKU、主言語 日本語）、価格と配信状況、輸出コンプライアンス（下記）、コンテンツ配信権（第三者コンテンツ: Open Food Facts のデータを ODbL に従って表示）。
+
+### 輸出コンプライアンス（暗号化）
+通信は Apple 標準の HTTPS（URLSession）だけで、独自の暗号化はない。CryptoKit は Sign in with Apple の nonce のハッシュ（SHA-256、`Auth/AppleSignInNonce.swift`）にだけ使っていて、認証目的のため免除の範囲（**前提**: 最終判断は Apple の質問文に沿ってユーザーが行う）。App Store Connect の質問には「標準の暗号化のみ（免除対象）」で答える想定。Info.plist に `ITSAppUsesNonExemptEncryption` はなく（Info.plist は変更しない方針）、upload のたびに App Store Connect で同じ回答をする。
+
+### OpenFoodFacts の利用目的の届出（任意）
+- 必要性: 読み取りだけの利用では**不要**（OFF の /data ページ: "not mandatory, but we would very much appreciate it"）。書き込み API を使う場合だけ必須。
+- メリット: OFF がアクセス元を識別できるので、アクセスが急に増えたときに誤って遮断される可能性を減らせる。User-Agent に連絡先を入れたので、問題があれば OFF から連絡が来る。
+- 推奨: 公開前に一度出しておく（費用も義務もない）。出すのはユーザー（フォーム: https://forms.gle/hwaeqBfs8ywwhbTg8 、または reuse@openfoodfacts.org）。
