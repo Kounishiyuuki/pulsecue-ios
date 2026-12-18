@@ -153,7 +153,12 @@ struct RunnerNotificationSchedulingTests {
                                         now: { clock.now }, lifecycle: lifecycle, initiallyActive: true,
                                         expiryFeedback: feedback ?? {})
         } else {
-            viewModel = RunnerViewModel(settings: settings, notificationManager: notificationManager ?? spy)
+            // Even tests that never move time get a frozen clock: on the real
+            // clock a loaded CI runner let the rest end before authorization
+            // resolved, and the rest notification was never scheduled.
+            let frozen = TestClock()
+            viewModel = RunnerViewModel(settings: settings, notificationManager: notificationManager ?? spy,
+                                        now: { frozen.now })
         }
         viewModel.configure(modelContext: context)
         viewModel.start(routine: routine)

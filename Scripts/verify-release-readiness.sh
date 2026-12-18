@@ -66,6 +66,12 @@ done
 # build that is uploaded to TestFlight/App Store must have real values here, or
 # sign-in is visible but always refused (see Docs/testflight-checklist.md), so
 # PULSECUE_RELEASE_STRICT=1 turns the warning into a failure.
+# The one production API origin v1.0 ships with. It is the only workers.dev
+# endpoint the secret/endpoint scan below lets through, and only as the exact
+# PulseCueAPIBaseURL value in Info.plist; any other host (localhost, a dev or
+# preview Worker) is still reported.
+PROD_API_BASE_URL="https://pulsecue-api.happywestyuki.workers.dev"
+
 for key in PulseCueAPIBaseURL GIDServerClientID; do
   val=$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP_SRC/Info.plist" 2>/dev/null || true)
   case "$val" in
@@ -78,6 +84,18 @@ for key in PulseCueAPIBaseURL GIDServerClientID; do
     *) pass "$key is set" ;;
   esac
 done
+
+API_BASE=$(/usr/libexec/PlistBuddy -c "Print :PulseCueAPIBaseURL" "$APP_SRC/Info.plist" 2>/dev/null || true)
+case "$API_BASE" in
+  ""|*YOUR_*) ;; # reported above
+  "$PROD_API_BASE_URL") pass "PulseCueAPIBaseURL is the production origin" ;;
+  *)
+    if [ "${PULSECUE_RELEASE_STRICT:-0}" = "1" ]; then
+      bad "PulseCueAPIBaseURL is not the production origin (PULSECUE_RELEASE_STRICT=1: not uploadable)"
+    else
+      warn "PulseCueAPIBaseURL is not the production origin"
+    fi ;;
+esac
 
 hdr "3. App icon present"
 ICON_DIR=$(find "$APP_SRC" -type d -name "AppIcon.appiconset" | head -1)
@@ -120,7 +138,8 @@ else
         -e 'AIza[0-9A-Za-z_-]{30,}' \
         -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' \
         -e '[a-z0-9]+\.workers\.dev' \
-        2>/dev/null | rg -v 'YOUR_IOS_CLIENT_ID' || true)
+        2>/dev/null | rg -v 'YOUR_IOS_CLIENT_ID' \
+        | rg -v -F -x "$APP_SRC/Info.plist:$(grep -n -F "<string>$PROD_API_BASE_URL</string>" "$APP_SRC/Info.plist" | head -1 | cut -d: -f1):	<string>$PROD_API_BASE_URL</string>" || true)
   if [ -z "$SECRET_HITS" ]; then
     pass "no hardcoded keys / private keys / workers.dev endpoints"
   else

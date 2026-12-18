@@ -345,8 +345,8 @@ private struct FlowChips: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.15)))
-                    .foregroundStyle(Color.accentColor)
+                    .background(Capsule().fill(AppTheme.accent.opacity(0.15)))
+                    .foregroundStyle(AppTheme.accent)
             }
         }
     }
