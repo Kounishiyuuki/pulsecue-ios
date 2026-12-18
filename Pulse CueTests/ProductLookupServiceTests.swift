@@ -164,6 +164,25 @@ struct ProductLookupServiceTests {
         #expect(result.barcode == "4901234567894")
     }
 
+    @Test func requestIdentifiesTheAppWithTheDeveloperContactOnly() async throws {
+        nonisolated(unsafe) var sent: URLRequest?
+        FixtureURLProtocol.responder = { request in
+            sent = request
+            let body = Data(#"{"status":1,"product":{"product_name":"X","nutriments":{}}}"#.utf8)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, body)
+        }
+        _ = try await makeService().lookup(barcode: "4901234567894")
+        let request = try #require(sent)
+        // Open Food Facts' recommended `AppName/Version (ContactEmail)` form.
+        #expect(request.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("PulseCue/") == true)
+        #expect(request.value(forHTTPHeaderField: "User-Agent")?.hasSuffix("(kounishi.dev@gmail.com)") == true)
+        // Nothing that identifies the user rides along.
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+        #expect(request.url?.query == "fields=product_name,nutriments,serving_size")
+    }
+
     // MARK: - Not found
 
     @Test func statusZeroThrowsNotFound() async throws {

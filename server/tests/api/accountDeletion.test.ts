@@ -173,6 +173,41 @@ describe("DELETE /v1/me", () => {
 		db.close();
 	});
 
+	it("removes the user's synced workouts, step results and routines with the account", async () => {
+		const db = await createTestDatabase();
+		const c = cipher();
+		const { account, token } = await signedIn(db, c);
+		const other = await signedIn(db, c, { subject: "apple-sub-2" });
+		const seed = async (userId: string) => {
+			for (const sql of [
+				`INSERT INTO workout_sessions (id, user_id, started_at, change_seq, updated_at)
+				   VALUES ('s1', '${userId}', ${NOW}, 1, ${NOW})`,
+				`INSERT INTO step_results (id, user_id, session_id, exercise_name, order_index, change_seq, updated_at)
+				   VALUES ('r1', '${userId}', 's1', 'Bench Press', 0, 2, ${NOW})`,
+				`INSERT INTO routines (id, user_id, name, steps_json, change_seq, updated_at)
+				   VALUES ('rt1', '${userId}', 'Push', '[]', 3, ${NOW})`,
+			]) {
+				await db.prepare(sql).run();
+			}
+		};
+		await seed(account.user.id);
+		await seed(other.account.user.id);
+		const syncTables = ["workout_sessions", "step_results", "routines", "user_storage_usage"];
+		for (const table of syncTables) expect(await db.count(table)).toBe(2);
+
+		await makeApp(db, { cipher: c })(token);
+
+		// The rows go through ON DELETE CASCADE, which node:sqlite enforces
+		// (foreign keys are on by default) as D1 does. Only the other user's
+		// row is left in every sync table.
+		for (const table of syncTables) {
+			expect(await db.count(table), `${table} should keep only the other user`).toBe(1);
+			const owners = await db.prepare(`SELECT DISTINCT user_id FROM ${table}`).all<{ user_id: string }>();
+			expect(owners.results.map((r) => r.user_id)).toEqual([other.account.user.id]);
+		}
+		db.close();
+	});
+
 	it("does not touch any other user", async () => {
 		const db = await createTestDatabase();
 		const c = cipher();

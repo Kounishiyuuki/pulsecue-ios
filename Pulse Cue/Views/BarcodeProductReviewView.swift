@@ -99,7 +99,12 @@ struct BarcodeProductReviewView: View {
             Text("読み取り結果")
         } footer: {
             if productFound {
-                Text("Open Food Facts の値を読み込みました。栄養成分は 100g あたりの目安です。実際に食べた量に合わせて修正してから記録してください。")
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Open Food Facts の値を読み込みました。栄養成分は 100g あたりの目安です。実際に食べた量に合わせて修正してから記録してください。")
+                    // Attribution the Open Food Facts terms require: the source
+                    // and the ODbL licence, each linked.
+                    Text("データ提供: [Open Food Facts](https://world.openfoodfacts.org)（[Open Database License](https://opendatacommons.org/licenses/odbl/1-0/)）")
+                }
             } else {
                 Text("この商品の情報は見つかりませんでした。内容を入力して記録できます。")
             }

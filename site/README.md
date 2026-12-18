@@ -1,22 +1,25 @@
-# 公開用ページ（GitHub Pages 用・**未公開**）
+# 公開用ページ（GitHub Pages）
 
-サポートページとプライバシーポリシーの公開用ソース。`index.html` / `support.html` / `privacy.html` / `style.css` の静的ファイルだけで、ビルド不要。
+サポートページとプライバシーポリシーの公開用ソース。配信されるのは `index.html` / `support.html` / `privacy.html` / `style.css` の 4 つだけ（`.github/workflows/pages.yml`）。`Docs/` や repo の他のファイルは配信物に入らない。
 
-## 公開前にユーザーが埋めるもの
+- 運営者: 幸西優希（Yuuki Kounishi）、© 2026 Yuuki Kounishi
+- 連絡先: `kounishi.dev@gmail.com`（つりめぐりのサポートページで公開済みの開発者用アドレスを共用）
+- 制定日: **公開した日**。リポジトリでは `【未確定: 日付】` のままにしておき、公開の操作で入力する。
 
-`【未確定: …】`（`class="pending"`）の箇所をすべて実在の情報に置き換える。**1 つでも残っていたら公開しない。**
+## 自動チェック（公開はしない）
 
-```sh
-grep -n 'class="pending"' site/*.html   # 何も出なければ公開できる
-```
+`site/` を変える push / PR では `Pages` workflow の `check` job だけが動く。次のどれかがあれば失敗する。
 
-- 運営者名（個人名または屋号）、連絡先、制定日、著作権表記（年・権利者名）
-- クラウド同期を v1.0 で提供するか（`privacy.html` §3 を残すか削除するか、`support.html` の機種変更の回答）
+- 制定日以外の `【未確定】`（`class="pending"`）
+- `<script>` / `<iframe>`、`api_key`・`secret`・`token` という文字列
+- 開発者用アドレス以外のメールアドレス
+- 配信する 4 ファイルの欠落やシンボリックリンク
 
 ## 公開手順（ユーザー操作）
 
-1. 上の項目を埋めて PR で main に入れる。
-2. GitHub の Settings → Pages で、Source を「GitHub Actions」にするか、`site/` を配信する方法を選ぶ（repo の `Docs/` は大文字のため `/docs` 配信は使えない）。
-3. 公開された URL を `Docs/app-store-listing-draft.md` のサポート URL / プライバシーポリシー URL と App Store Connect に入れる。
+1. （初回のみ）GitHub の repo → **Settings → Pages → Build and deployment → Source** を **GitHub Actions** にする。
+2. **Actions → Pages → Run workflow**。Branch は `main`、`effective_date` に公開日（例 `2026-12-20`）を入れて実行する。
+3. 完了すると `https://kounishiyuuki.github.io/pulsecue-ios/` で公開される（`support.html` / `privacy.html`）。
+4. 公開後、リポジトリの `privacy.html` の `【未確定: 日付】` を同じ日付に置き換える PR を出す。以後の再公開でも `effective_date` には同じ日付を入れる（制定日が変わらないようにするため）。
 
 内容の根拠は `Docs/app-store-privacy-answers.md`（コードで確認した実挙動）。どちらかを変えたら両方を揃えること。
