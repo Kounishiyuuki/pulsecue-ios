@@ -28,7 +28,7 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 |---|---|---|---|
 | PulseCue API（サインイン/`/v1/me`/ログアウト/削除） | プロバイダ token（サーバで検証）、端末名、セッショントークン | あり（PulseCue user ID） | アカウント・認証 |
 | Sign in with Apple / Google | 各社の認証フロー | 各社 | 認証 |
-| OpenFoodFacts 照会 | バーコード値（URL path）、固定 User-Agent `PulseCue/1.0 (iOS; nutrition barcode lookup)`、`URLSession.shared` の標準ヘッダ（Accept-Language 等）、通信上必然の IP アドレス。アカウント ID / メール / PulseCue user ID / 位置情報は送らない | PulseCue 側では紐付けない | 食品情報の参照（公開API・キー不要）。保持の扱いは §6 |
+| OpenFoodFacts 照会 | バーコード値（URL path）、User-Agent `PulseCue/<バージョン> (kounishi.dev@gmail.com)`（開発者の公開連絡先。利用者の情報ではない）、`URLSession.shared` の標準ヘッダ（Accept-Language 等）、通信上必然の IP アドレス。アカウント ID / メール / PulseCue user ID / 位置情報は送らない | PulseCue 側では紐付けない | 食品情報の参照（公開API・キー不要）。保持の扱いは §6 |
 | 近くのジム検索 | MapKit（Apple）経由。PulseCue サーバへは送らない | なし | ジム候補検索 |
 
 ## 3. App Privacy 質問への回答ドラフト
@@ -87,7 +87,7 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 | バーコード | URL path に含めて送信する。端末側では保存しない（`MealEntry` にバーコード列はなく、`sourceRaw = barcode` という出所の種別だけを保存） |
 | 検索文字列 | 送らない（OFF の search API は使わない） |
 | ユーザー識別子 | 送らない（アカウント ID、メール、PulseCue user ID、端末 ID、cookie はいずれも送らない） |
-| HTTP header | 固定の `User-Agent: PulseCue/1.0 (iOS; nutrition barcode lookup)` と `URLSession.shared` の標準ヘッダ（Accept-Language など） |
+| HTTP header | `User-Agent: PulseCue/<バージョン> (kounishi.dev@gmail.com)`（OFF 推奨の `AppName/Version (ContactEmail)` 形式。アドレスは開発者の公開連絡先） と `URLSession.shared` の標準ヘッダ（Accept-Language など） |
 | IP アドレス | 通信上必ず相手に届く。PulseCue は受け取らず、保存もしない |
 | PulseCue 側の保存と利用 | 応答の商品名と栄養値を、ユーザーが確認して保存した場合だけ端末内の食事記録に入れる。PulseCue のサーバーには送らない |
 
@@ -102,7 +102,7 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 |---|---|---|
 | バーコード値（何の商品を調べたか） | **申告する（保守側）** | OFF は SDK ではなく、"whose code you've added" には文言上当たらない。一方で、外部事業者がアクセスログを 3 年保持し、そこに URL が含まれる可能性がある。Apple の基準で「申告不要」とは断定できない |
 | IP アドレス | **PulseCue としては申告不要と判断** | PulseCue は受け取らず保存しない。OFF の用途はセキュリティ・技術分析・人気度測定で、位置情報や広告用途ではない |
-| User-Agent / 標準ヘッダ | 申告不要 | ユーザーを識別する情報を含まない |
+| User-Agent / 標準ヘッダ | 申告不要 | 開発者の連絡先とアプリのバージョンだけで、ユーザーを識別する情報を含まない |
 | ユーザー識別子・検索文字列・位置情報 | 該当なし | 送信していない |
 | OFF のログにバーコードが含まれるか | **不明** | 公式資料に記載がない（OFF への照会でしか確定できない） |
 
@@ -122,4 +122,10 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 
 ### 具体的な不明点（推測で確定しない）
 - OFF のアクセスログに、リクエストの URL path（バーコード）が含まれるか。含まれないと OFF が確認すれば、OFF 照会は「収集なし」になり、検索履歴の申告と manifest の項目を外せる。確認先は OFF（https://world.openfoodfacts.org/privacy に記載の連絡先）。
-- OFF の User-Agent に連絡先を入れるか（API docs は `AppName/Version (ContactEmail)` を求める）。公開できる連絡先が決まってから対応する。
+
+### OFF の利用条件と帰属表示（2026-12-18 確認: https://world.openfoodfacts.org/terms-of-use 、https://world.openfoodfacts.org/data 、API docs）
+- 読み取り API は認証不要。User-Agent は `AppName/Version (ContactEmail)` → 対応済み。
+- 製品の読み取りは 15 req/min/IP。アプリは 1 回の読み取りにつき 1 リクエストだけ送るので、範囲内。
+- 利用目的の届出（フォーム）は任意（"not mandatory"）。**未提出**。出すかどうかはユーザーが決める。
+- 帰属表示: ライセンス名と Open Food Facts へのリンクが必要。バーコード確認画面のフッターに「データ提供: Open Food Facts（Open Database License）」を、両方リンク付きで表示（`BarcodeProductReviewView.swift`）。
+- 画像（CC BY-SA）は使っていない（取得するのは `product_name,nutriments,serving_size` だけ）。

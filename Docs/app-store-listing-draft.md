@@ -15,10 +15,10 @@ PulseCue v1.0（ローカルファースト MVP）の App Store Connect 入力�
 | サブタイトル（〜30字目安） | `使えるマシンで組む筋トレ記録` | AI/クラウドを謳わない |
 | カテゴリ（主） | ヘルスケア／フィットネス | フィットネス記録アプリ |
 | カテゴリ（副・任意） | ライフスタイル | 任意 |
-| 著作権 | `© <<年>> <<権利者名>>` | プレースホルダ |
-| サポートURL（必須） | `<<https://...>>` | **手動要**・必須 |
-| プライバシーポリシーURL（必須） | `<<https://...>>` | **手動要**・必須 |
-| マーケティングURL（任意） | `<<https://...>>` | 任意 |
+| 著作権 | `© 2026 Yuuki Kounishi` | 確定 |
+| サポートURL（必須） | `https://kounishiyuuki.github.io/pulsecue-ios/support.html` | Pages 公開後に有効 |
+| プライバシーポリシーURL（必須） | `https://kounishiyuuki.github.io/pulsecue-ios/privacy.html` | Pages 公開後に有効 |
+| マーケティングURL（任意） | `https://kounishiyuuki.github.io/pulsecue-ios/` | 任意 |
 
 ## 2. プロモーションテキスト（〜170字目安・随時更新可）
 
