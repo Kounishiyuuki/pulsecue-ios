@@ -1,6 +1,8 @@
-# App Store Connect 入力シート（v1.0）
+# App Store Connect 入力シート（1.1 アップデート）
 
-App Store Connect にそのまま入力する値をまとめたもの。2026-12-18 時点の `main` の挙動と、クラウド同期を**提供しない** build（`generallyReleased = false`）を前提にしている。同期を v1.0 で提供すると決めた場合は、末尾「同期を提供する場合の差分」を適用する。
+App Store Connect にそのまま入力する値をまとめたもの。2026-12-18 時点の `main` の挙動と、クラウド同期を**提供しない** build（`generallyReleased = false`）を前提にしている。同期を提供すると決めた場合は、末尾「同期を提供する場合の差分」を適用する。
+
+**既存 App のアップデートとして出す**（新規 App は作らない）。App Store ID `6827976006`、Bundle ID `com.kounishiyuuki.pulsecue`、公開中は 1.0（build 2、2026-11-04 公開）。今回は **1.1（build 3）**。App 本体と Widget の `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` を揃えてある。upload 前に、App Store Connect の TestFlight で build 3 が未使用であることを確認する。
 
 根拠: 掲載文 `app-store-listing-draft.md`、App Privacy `app-store-privacy-answers.md`、公開ページ `site/`。
 
@@ -15,9 +17,9 @@ App Store Connect にそのまま入力する値をまとめたもの。2026-12-
 | プライマリカテゴリ | ヘルスケア／フィットネス |
 | セカンダリカテゴリ | ライフスタイル（任意） |
 | 著作権 | `© 2026 Yuuki Kounishi` |
-| サポート URL | `https://kounishiyuuki.github.io/pulsecue-ios/support.html` ※ Pages 公開後に開けることを確認してから入力 |
-| プライバシーポリシー URL | `https://kounishiyuuki.github.io/pulsecue-ios/privacy.html` ※ 同上 |
-| マーケティング URL（任意） | `https://kounishiyuuki.github.io/pulsecue-ios/` |
+| サポート URL | `https://portfolio-6grb.vercel.app/pulsecue/support`（登録済み。変更しない） |
+| プライバシーポリシー URL | `https://portfolio-6grb.vercel.app/pulsecue/privacy`（登録済み。変更しない。内容は `site/privacy.html` に合わせて portfolio 側で更新する） |
+| マーケティング URL（任意） | 入力しない |
 | 価格 | 無料（2026-12-18 確定）。App 内課金なし |
 
 ## 2. プロモーションテキスト
@@ -60,10 +62,9 @@ App Store Connect にそのまま入力する値をまとめたもの。2026-12-
 |---|---|---|---|
 | 連絡先情報 › メールアドレス | App の機能 | はい | いいえ |
 | 識別子 › ユーザ ID | App の機能 | はい | いいえ |
-| 検索履歴 | App の機能 | はい | いいえ |
 | その他のデータ › その他のデータタイプ（端末名） | App の機能 | はい | いいえ |
 
-上記以外はすべて「収集しない」。理由と、決められていない点（OFF のログにバーコードが含まれるか）は `app-store-privacy-answers.md` §3・§6。`PrivacyInfo.xcprivacy` も同じ 4 項目。
+上記以外はすべて「収集しない」。公開中の 1.0 と同じ 3 項目。OFF へのバーコード照会を申告しない理由は `app-store-privacy-answers.md` §6。`PrivacyInfo.xcprivacy` も同じ 3 項目。
 
 ## 9. App Review に関する情報
 
@@ -105,7 +106,7 @@ PulseCue アカウントが作成されます。キャンセルしてもゲス�
 
 ## 10. 同期を提供する場合の差分
 
-v1.0 で同期を提供すると決めた場合（`generallyReleased = true` の build）だけ適用する。
+同期を提供すると決めた場合（`generallyReleased = true` の build）だけ適用する。
 
 - App のプライバシーに 2 行追加: フィットネス › フィットネス、ユーザーコンテンツ › その他のユーザーコンテンツ（どちらも App の機能・紐付けあり・トラッキングなし）。`PrivacyInfo.xcprivacy` にも追加する。
 - 説明の「現時点でクラウド同期・バックアップはありません」と、審査メモの「このバージョンではクラウド同期を提供していません」を書き換える。
@@ -113,10 +114,10 @@ v1.0 で同期を提供すると決めた場合（`generallyReleased = true` の
 
 ## 11. 入力前に残っていること
 
-- [ ] Pages の公開（`site/README.md` の手順）。公開後にサポート URL とプライバシーポリシー URL が開けることを確認する。
-- [ ] 実機 QA の後、build 番号を上げて Archive を作り、TestFlight に upload する。
+- [ ] 登録済みの Vercel のポリシー／サポートページを `site/privacy.html`・`site/support.html` の内容に更新する（portfolio repo 側。連絡先は `kounishi.dev@gmail.com`、制定日は公開日）。
+- [ ] 実機 QA の後、1.1 (3) の Archive を作り、TestFlight に upload する。
 - [ ] 審査用の電話番号、配信国（**ユーザーが App Store Connect で入力**）。価格は無料で確定。
-- [ ] App Store Connect で初めて行う設定（ユーザー操作）: App の新規作成（バンドル ID `com.kounishiyuuki.pulsecue`、SKU、主言語 日本語）、価格と配信状況、輸出コンプライアンス（下記）、コンテンツ配信権（第三者コンテンツ: Open Food Facts のデータを ODbL に従って表示）。
+- [ ] App Store Connect の既存 App に新しいバージョン「1.1」を追加し（ユーザー操作）、build 3 を選ぶ。App のプライバシーは 1.0 と同じ回答なので変更不要。輸出コンプライアンス（下記）は build ごとに回答する。
 
 ### 輸出コンプライアンス（暗号化）
 通信は Apple 標準の HTTPS（URLSession）だけで、独自の暗号化はない。CryptoKit は Sign in with Apple の nonce のハッシュ（SHA-256、`Auth/AppleSignInNonce.swift`）にだけ使っていて、認証目的のため免除の範囲（**前提**: 最終判断は Apple の質問文に沿ってユーザーが行う）。App Store Connect の質問には「標準の暗号化のみ（免除対象）」で答える想定。Info.plist に `ITSAppUsesNonExemptEncryption` はなく（Info.plist は変更しない方針）、upload のたびに App Store Connect で同じ回答をする。
