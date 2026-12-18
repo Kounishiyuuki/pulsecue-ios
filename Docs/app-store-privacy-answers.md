@@ -118,7 +118,7 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 
 **App Store Connect で選ぶ回答**: データタイプ「検索履歴」→ 用途「App の機能」→ ユーザーに紐付けられる「はい」→ トラッキング「いいえ」。
 **`PrivacyInfo.xcprivacy`**: `NSPrivacyCollectedDataTypeSearchHistory`（Linked=true、Tracking=false、AppFunctionality）を追加済み。
-**プライバシーポリシー**: `Docs/public/privacy-policy.md` §4 に OFF へ送る内容と OFF 側の保存を記載。
+**プライバシーポリシー**: `site/privacy.html` §4 に OFF へ送る内容と OFF 側の保存を記載。
 
 ### 具体的な不明点（推測で確定しない）
 - OFF のアクセスログに、リクエストの URL path（バーコード）が含まれるか。含まれないと OFF が確認すれば、OFF 照会は「収集なし」になり、検索履歴の申告と manifest の項目を外せる。確認先は OFF（https://world.openfoodfacts.org/privacy に記載の連絡先）。
