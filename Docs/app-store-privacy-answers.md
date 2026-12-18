@@ -4,7 +4,7 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 
 - 再監査日: 2026-10-22 / **2026-12-16**（`main` `f8f4571`、#317。クラウド同期と公開制御を反映）
 - 前提: v1.0 は **PulseCue アカウント（server-backed）込み**で出す。`PulseCueAPIBaseURL` / `GIDServerClientID` を本番値にした build を提出する。
-- `PrivacyInfo.xcprivacy` の `NSPrivacyCollectedDataTypes` に Email Address / User ID / Other Data Types（端末名）を宣言済み（本書 §3 と整合）。OpenFoodFacts 照会は §6 に回答案あり（Search History・紐付けなし・トラッキングなしを推奨。最終判断はユーザー）。
+- `PrivacyInfo.xcprivacy` の `NSPrivacyCollectedDataTypes` に Email Address / User ID / Other Data Types（端末名）を宣言済み（本書 §3 と整合）。OpenFoodFacts 照会は §6 のとおり Search History（紐付けあり・トラッキングなし・App の機能）として宣言済み。
 
 判定: **RV**=リポジトリ検証済み / **手動**=App Store Connect で人手回答 / **要確認**=ユーザー確認要 / **不収集**=意図的に収集しない / **ローカル**=端末内のみ。
 
@@ -46,8 +46,8 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 | 位置情報 | いいえ（MapKit 検索のみ・PulseCue へ送らない）※ | — | — | — |
 | ユーザーコンテンツ | いいえ（端末内のみ） | — | — | — |
 | 購入 / 金融 / 連絡先 / 閲覧履歴 | いいえ | — | — | — |
-| 検索履歴 | §6 推奨案なら「はい」（OpenFoodFacts へのバーコード照会）。代替案なら「いいえ」 | いいえ | いいえ | App の機能 |
-| 使用状況データ / 診断 | PulseCue 自身は収集しない（独自の解析・クラッシュ収集なし）。OpenFoodFacts 照会は §6 の回答案を参照（Search History として申告を推奨） | — | — | — |
+| 検索履歴 | はい（OpenFoodFacts へのバーコード照会。§6） | はい（§6 の理由） | いいえ | App の機能 |
+| 使用状況データ / 診断 | PulseCue 自身は収集しない（独自の解析・クラッシュ収集なし）。OpenFoodFacts 照会は検索履歴の行で申告（§6） | — | — | — |
 
 **端末名の分類根拠**: deployment target は iOS 17.0、`com.apple.developer.device-information.user-assigned-device-name` entitlement なし → `UIDevice.current.name` は "iPhone" 等の汎用名を返す（ユーザー名を含まない）。Apple 定義の Device ID（"advertising identifier, or other device-level ID"）にも Name にも当たらないが、サーバに保存されアカウントに紐付くため「その他のデータタイプ」（"Any other data types not mentioned"）として申告する。
 
@@ -73,7 +73,7 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 - 本番 API に対するサインイン/削除の実機確認は**手動**（`testflight-checklist.md` の MANUAL GATE）。
 - 本書はリポジトリ静的調査に基づき、組織的データ運用の証明ではない。プライバシーポリシー URL（本番）は提出前に用意すること（**手動**）。
 
-## 6. MANUAL GATE: OpenFoodFacts 照会（回答案あり・最終判断はユーザー）
+## 6. OpenFoodFacts 照会（検索履歴として申告。2026-12-18 確定。残る不明点は末尾）
 
 公式資料の確認日: **2026-12-17**。
 - Apple App Privacy Details: https://developer.apple.com/app-store/app-privacy-details/ （ページに更新日表示なし）
@@ -100,20 +100,26 @@ PulseCue v1.0 の App Store Connect「App のプライバシー」質問への�
 ### 判断
 | データ | 判断 | 理由 |
 |---|---|---|
-| バーコード値（何の商品を調べたか） | **申告を推奨（保守側）** | OFF は SDK ではなく、"whose code you've added" には文言上当たらない。一方で、外部事業者が URL を含むアクセスログを 3 年保持しうる。Apple の基準で「申告不要」とは断定できない |
+| バーコード値（何の商品を調べたか） | **申告する（保守側）** | OFF は SDK ではなく、"whose code you've added" には文言上当たらない。一方で、外部事業者がアクセスログを 3 年保持し、そこに URL が含まれる可能性がある。Apple の基準で「申告不要」とは断定できない |
 | IP アドレス | **PulseCue としては申告不要と判断** | PulseCue は受け取らず保存しない。OFF の用途はセキュリティ・技術分析・人気度測定で、位置情報や広告用途ではない |
 | User-Agent / 標準ヘッダ | 申告不要 | ユーザーを識別する情報を含まない |
 | ユーザー識別子・検索文字列・位置情報 | 該当なし | 送信していない |
 | OFF のログにバーコードが含まれるか | **不明** | 公式資料に記載がない（OFF への照会でしか確定できない） |
 
-### App Store Connect の回答案（推奨）
-- データタイプ: **Search History**（定義 "Information about searches performed in the app"。バーコードで食品を照会する操作がこれに当たる）
-  - 用途: **App Functionality** のみ
-  - ユーザーに紐付けるか: **いいえ**（識別子を送らず、PulseCue 側で紐付けない）
-  - トラッキング: **いいえ**
-- `PrivacyInfo.xcprivacy` には同じ内容で `NSPrivacyCollectedDataTypeSearchHistory`（Linked=false、Tracking=false、Purpose=AppFunctionality）を追加する。**プライバシー申告を変えるため、ユーザーが承認してから別 PR で行う。**
-- 代替案: 「収集なし」とする。根拠は OFF が "code you've added" に当たらないことと、PulseCue 自身が保持しないこと。この場合は審査で問われたときにこの節を根拠として示す。
+### 確定した回答（2026-12-18、ユーザー方針「Search History を申告」に基づく）
+| 論点 | 整理 |
+|---|---|
+| Apple の「収集」 | OFF は SDK を入れた third-party partner ではないが、外部事業者がリクエストを処理に必要な期間を超えて（ログとして最大3年）保持しうる。保守側で「収集あり」とする |
+| OFF のログ保存 | 公式ポリシーに「IP, Log」を3年保持と明記。ログにリクエストの URL（= バーコード）が含まれるかは**不明** |
+| バーコードと IP の関連付け | ログが URL を含むなら同じ行に IP とバーコードが残る。PulseCue 側では関連付けない |
+| 収集目的 | PulseCue の目的は食品情報の取得のみ → **App Functionality**。OFF 自身の目的（セキュリティ・技術分析・人気度測定）は PulseCue の目的ではない |
+| ユーザーへの紐付け | Apple は「収集前に de-identify していない限り紐付けあり」とし、プライバシー法上の個人データ（IP を含みうる）も紐付けありとする。申告の根拠が「IP と一緒にログに残りうる」ことなので、**紐付け: はい** で整合させる |
+| トラッキング | 広告目的の他社データとの結合・データブローカーへの提供なし（OFF も商用目的で第三者に提供しないと明記） → **いいえ** |
 
-### 未解決（ユーザー判断）
-- [ ] 推奨案（Search History・紐付けなし・トラッキングなし）と代替案（収集なし）のどちらを採るか。
-- [ ] OFF の User-Agent に連絡先を入れるか。docs は `AppName/Version (ContactEmail)` を求めているが、公開できる連絡先が未定のため、アドレスを作らずに現状のまま。
+**App Store Connect で選ぶ回答**: データタイプ「検索履歴」→ 用途「App の機能」→ ユーザーに紐付けられる「はい」→ トラッキング「いいえ」。
+**`PrivacyInfo.xcprivacy`**: `NSPrivacyCollectedDataTypeSearchHistory`（Linked=true、Tracking=false、AppFunctionality）を追加済み。
+**プライバシーポリシー**: `Docs/public/privacy-policy.md` §4 に OFF へ送る内容と OFF 側の保存を記載。
+
+### 具体的な不明点（推測で確定しない）
+- OFF のアクセスログに、リクエストの URL path（バーコード）が含まれるか。含まれないと OFF が確認すれば、OFF 照会は「収集なし」になり、検索履歴の申告と manifest の項目を外せる。確認先は OFF（https://world.openfoodfacts.org/privacy に記載の連絡先）。
+- OFF の User-Agent に連絡先を入れるか（API docs は `AppName/Version (ContactEmail)` を求める）。公開できる連絡先が決まってから対応する。
