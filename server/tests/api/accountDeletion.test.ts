@@ -197,7 +197,9 @@ describe("DELETE /v1/me", () => {
 
 		await makeApp(db, { cipher: c })(token);
 
-		// Only the other user's row is left in every sync table.
+		// The rows go through ON DELETE CASCADE, which node:sqlite enforces
+		// (foreign keys are on by default) as D1 does. Only the other user's
+		// row is left in every sync table.
 		for (const table of syncTables) {
 			expect(await db.count(table), `${table} should keep only the other user`).toBe(1);
 			const owners = await db.prepare(`SELECT DISTINCT user_id FROM ${table}`).all<{ user_id: string }>();

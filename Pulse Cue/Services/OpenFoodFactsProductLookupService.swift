@@ -27,8 +27,6 @@ struct OpenFoodFactsProductLookupService: ProductLookupService {
     /// `status` (1 = found, 0 = not found).
     private static let host = "https://world.openfoodfacts.org"
 
-    /// Injected so tests can supply a stub session; production uses
-    /// the shared session.
     /// Developer contact published on the support page.
     static let developerContact = "kounishi.dev@gmail.com"
 
@@ -37,6 +35,8 @@ struct OpenFoodFactsProductLookupService: ProductLookupService {
         return "PulseCue/\(version) (\(developerContact))"
     }
 
+    /// Injected so tests can supply a stub session; production uses
+    /// the shared session.
     private let session: URLSession
 
     init(session: URLSession = .shared) {
