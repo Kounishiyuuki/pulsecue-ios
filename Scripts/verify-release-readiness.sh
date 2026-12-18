@@ -139,7 +139,7 @@ else
         -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' \
         -e '[a-z0-9]+\.workers\.dev' \
         2>/dev/null | rg -v 'YOUR_IOS_CLIENT_ID' \
-        | rg -v -F -x "$APP_SRC/Info.plist:$(grep -n -F "<string>$PROD_API_BASE_URL</string>" "$APP_SRC/Info.plist" | cut -d: -f1):	<string>$PROD_API_BASE_URL</string>" || true)
+        | rg -v -F -x "$APP_SRC/Info.plist:$(grep -n -F "<string>$PROD_API_BASE_URL</string>" "$APP_SRC/Info.plist" | head -1 | cut -d: -f1):	<string>$PROD_API_BASE_URL</string>" || true)
   if [ -z "$SECRET_HITS" ]; then
     pass "no hardcoded keys / private keys / workers.dev endpoints"
   else
