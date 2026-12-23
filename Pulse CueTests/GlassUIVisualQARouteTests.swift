@@ -68,6 +68,7 @@ struct GlassUIVisualQARouteTests {
             "workout-completion-records",
             "data-management",
             "restore-preview",
+            "saved-plan-progress",
         ])
         for route in GlassUIVisualQARoute.allCases {
             let args = ["Pulse Cue", argument, route.rawValue]

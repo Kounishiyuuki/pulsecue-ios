@@ -1454,6 +1454,6 @@ private struct WeeklyPlanProgressSection: View {
     }
 
     static func weekLabel(_ start: Date) -> String {
-        start.formatted(.dateTime.month().day()) + "の週"
+        start.formatted(Date.FormatStyle(locale: Locale(identifier: "ja_JP")).month(.defaultDigits).day()) + "の週"
     }
 }
