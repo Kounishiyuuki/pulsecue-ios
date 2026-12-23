@@ -760,19 +760,23 @@ final class RunnerViewModel: ObservableObject {
             allowsRepProgression: !isCardio,
             allowsWeightProgression: currentStepAcceptsWeight
         )
-        // Only a load suggestion is refined, so a reps-only one costs nothing more.
-        guard base?.previousWorkingWeightKg != nil else { progression = base; return }
+        // Only an external-load suggestion is refined, so a reps-only,
+        // body-weight or assisted one costs nothing more.
+        let evaluation = StrengthEvaluation.of(exerciseId: exerciseId)
+        guard base?.previousWorkingWeightKg != nil, evaluation == .load else { progression = base; return }
         let recent = PreviousPerformanceQuery.recentComplete(
             exerciseId: exerciseId, excludingSessionId: sessionId, expectedSets: step.sets,
             currentStepOrder: step.order, limit: ProgressionPolicy.standard.missesBeforeDecrease,
             steps: allSteps, sessions: allSessions, results: allResults
         )
-        let trend = StrengthProgressQuery.histories(
-            steps: allSteps, sessions: allSessions, results: allResults, onlyExerciseId: exerciseId
-        ).first.map { StrengthTrendAssessor.assess($0) } ?? .insufficientData
+        // The trend only matters to a hold (deload); skip the history pass otherwise.
+        let trend = base?.kind == .holdWeight
+            ? StrengthProgressQuery.histories(
+                steps: allSteps, sessions: allSessions, results: allResults, onlyExerciseId: exerciseId
+            ).first.map { StrengthTrendAssessor.assess($0) } ?? .insufficientData
+            : .insufficientData
         progression = ProgressionAdvisor.refine(
-            base, latest: previous, recent: recent, trend: trend,
-            evaluation: StrengthEvaluation.of(exerciseId: exerciseId)
+            base, latest: previous, recent: recent, trend: trend, evaluation: evaluation
         )
     }
 

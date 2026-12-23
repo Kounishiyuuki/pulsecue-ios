@@ -216,3 +216,33 @@ struct ProgressionAdvisorTests {
         #expect(latest?.date == b.startedAt)
     }
 }
+
+@MainActor
+struct ProgressionAdvisorScaleTests {
+    /// Three years at four workouts a week, six exercises × 4 sets: the
+    /// Runner's extra queries must stay well under a frame budget per step.
+    @Test
+    func aLongHistoryStaysFast() {
+        let origin = Date(timeIntervalSinceReferenceDate: 790_000_000)
+        let ids = ["bench_press", "squat", "deadlift", "overhead_press", "barbell_row", "pull_up"]
+        let routineId = UUID()
+        let steps = ids.enumerated().map { Step(routineId: routineId, order: $0.offset, title: $0.element, sets: 4, repsTarget: 8, restSeconds: 90, exerciseId: $0.element) }
+        var sessions: [Session] = [], results: [StepResult] = []
+        for n in 0..<624 {
+            let s = Session(routineId: routineId, dayDate: origin, startedAt: origin.addingTimeInterval(Double(-n) * 86_400 * 1.75), status: .completed)
+            sessions.append(s)
+            for step in steps { for i in 0..<4 {
+                results.append(StepResult(sessionId: s.id, stepId: step.id, setIndex: i, done: true, actualReps: 8, weightKg: 60,
+                                          plannedSetsAtExecution: 4, exerciseIdAtExecution: step.exerciseId, exerciseTitleAtExecution: step.title))
+            } }
+        }
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            _ = PreviousPerformanceQuery.recentComplete(exerciseId: "bench_press", excludingSessionId: nil, expectedSets: 4, limit: 2,
+                                                         steps: steps, sessions: sessions, results: results)
+            _ = StrengthProgressQuery.histories(steps: steps, sessions: sessions, results: results, onlyExerciseId: "bench_press")
+        }
+        print("ProgressionAdvisorScaleTests: \(results.count) results in \(elapsed)")
+        #expect(elapsed < .seconds(3))
+    }
+}
