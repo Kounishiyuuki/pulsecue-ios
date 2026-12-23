@@ -1211,7 +1211,10 @@ struct SavedTrainingPlanDetailView: View {
     @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
     @Query private var routines: [Routine]
     @Query private var steps: [Step]
+    @Query private var sessions: [Session]
     @State private var restStore = RoutineRestPreferenceStore()
+    /// Every routine that has been a Day of this plan (`WeeklyPlanDayMemory`).
+    @State private var knownDayIds: Set<UUID> = []
     @State private var renameText = ""
     @State private var isRenaming = false
     @State private var isConfirmingDelete = false
@@ -1231,7 +1234,17 @@ struct SavedTrainingPlanDetailView: View {
 
     private var days: [Routine] { SavedTrainingPlanStore.routines(of: plan, in: dataScope.scope.visible(routines)) }
 
+    private func makeProgress() -> WeeklyPlanProgress {
+        WeeklyPlanProgressQuery.make(
+            planCreatedAt: plan.createdAt, target: plan.daysPerWeek,
+            dayRoutineIds: knownDayIds.union(days.map(\.id)),
+            sessions: dataScope.scope.visible(sessions)
+        )
+    }
+
     var body: some View {
+        // Once per pass: the section and every Day row read it.
+        let progress = makeProgress()
         List {
             Section {
                 VStack(alignment: .leading, spacing: 6) {
@@ -1245,6 +1258,8 @@ struct SavedTrainingPlanDetailView: View {
                 .padding(.vertical, 4)
             }
 
+            WeeklyPlanProgressSection(progress: progress)
+
             Section("Day") {
                 if days.isEmpty {
                     Text("このプランのルーティンはありません。")
@@ -1254,12 +1269,20 @@ struct SavedTrainingPlanDetailView: View {
                     Button {
                         editorRoutine = routine
                     } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(routine.name)
-                                .font(.body.weight(.semibold))
-                            Text("\(steps.filter { $0.routineId == routine.id }.count) 種目")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(routine.name)
+                                    .font(.body.weight(.semibold))
+                                Text("\(steps.filter { $0.routineId == routine.id }.count) 種目")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            if progress.doneThisWeek.contains(routine.id) {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .foregroundStyle(AppTheme.accent)
+                                    .accessibilityLabel("今週実施済み")
+                            }
                         }
                     }
                 }
@@ -1279,6 +1302,7 @@ struct SavedTrainingPlanDetailView: View {
         }
         .navigationTitle("プラン詳細")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear { knownDayIds = WeeklyPlanDayMemory().remember(Set(days.map(\.id)), for: plan.id) }
         .sheet(item: $editorRoutine, onDismiss: startPendingRoutine) { routine in
             NavigationStack {
                 RoutineEditorView(routine: routine) { selected in
@@ -1355,5 +1379,81 @@ struct SavedTrainingPlanDetailView: View {
         } catch {
             persistError = "プラン「\(name)」の削除に失敗しました: \(error.localizedDescription)"
         }
+    }
+}
+
+/// This week's progress against a saved plan, past weeks and the streak.
+/// Worded as a record, never a demand: rest days are part of the plan.
+private struct WeeklyPlanProgressSection: View {
+    let progress: WeeklyPlanProgress
+
+    var body: some View {
+        if let week = progress.thisWeek {
+            Section {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("\(week.completedDays) / \(week.target)回")
+                            .font(.title3.weight(.bold).monospacedDigit())
+                        Spacer(minLength: 8)
+                        Text(week.rate, format: .percent.precision(.fractionLength(0)))
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: week.rate)
+                        .tint(AppTheme.accent)
+                        .accessibilityHidden(true)
+                    Text(Self.statusText(week))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if progress.streakWeeks >= 2 {
+                        Label("\(progress.streakWeeks)週連続で達成", systemImage: "flame")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(AppTheme.accent)
+                    }
+                }
+                .padding(.vertical, 4)
+                .accessibilityElement(children: .combine)
+            } header: {
+                Text("今週の実行状況")
+            } footer: {
+                Text("このプランのDayを完了した日数です。中断したワークアウトとプラン外のワークアウトは含めません。")
+            }
+
+            if !progress.pastWeeks.isEmpty {
+                Section("これまでの週") {
+                    ForEach(progress.pastWeeks.prefix(7)) { past in
+                        HStack {
+                            Text(Self.weekLabel(past.weekStart))
+                            Spacer(minLength: 8)
+                            Text("\(past.completedDays) / \(past.target)回")
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                            Image(systemName: past.isAchieved ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(past.isAchieved ? AppTheme.accent : .secondary)
+                                .accessibilityHidden(true)
+                        }
+                        .font(.subheadline)
+                        .accessibilityElement(children: .combine)
+                        .accessibilityValue(past.isAchieved ? "達成" : "")
+                    }
+                }
+            }
+        }
+    }
+
+    static func statusText(_ week: WeeklyPlanProgress.Week) -> String {
+        var text: String
+        if week.isAchieved {
+            text = "今週の予定を達成しました。残りの日は休養に充てられます。"
+        } else {
+            text = "今週はあと\(week.target - week.completedDays)回の予定です。休養日も計画のうちです。"
+        }
+        if week.outsidePlanWorkouts > 0 { text += "\nプラン外のワークアウト: \(week.outsidePlanWorkouts)回" }
+        return text
+    }
+
+    static func weekLabel(_ start: Date) -> String {
+        start.formatted(.dateTime.month().day()) + "の週"
     }
 }
