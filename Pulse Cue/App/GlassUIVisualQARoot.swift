@@ -62,6 +62,8 @@ enum GlassUIVisualQARoute: String, CaseIterable {
     case dataManagement = "data-management"
     /// The restore preview for a backup of the fixture with two new workouts.
     case restorePreview = "restore-preview"
+    /// A saved weekly plan with this week half done and an earlier streak.
+    case savedPlanProgress = "saved-plan-progress"
 }
 
 /// An isolated root that seeds only its in-memory container. It never reaches
@@ -117,6 +119,8 @@ struct GlassUIVisualQARoot: View {
                 DataManagementView()
             case .restorePreview:
                 RestorePreviewQAHost()
+            case .savedPlanProgress:
+                SavedPlanProgressQAHost()
             case .progress, .progressStrength:
                 NavigationStack { WorkoutProgressView() }
             case .progressStrengthDetail:
@@ -1109,3 +1113,52 @@ private struct RestorePreviewQAHost: View {
     }
 }
 #endif
+
+/// A three-day plan: two Days done this week, the three weeks before achieved,
+/// plus one workout outside the plan.
+private struct SavedPlanProgressQAHost: View {
+    @Environment(\.modelContext) private var modelContext
+    @State private var plan: SavedTrainingPlan?
+    @State private var runner = RunnerViewModel(settings: makeScreenshotSettings())
+    @StateObject private var settings = makeScreenshotSettings()
+
+    var body: some View {
+        Group {
+            if let plan {
+                SavedTrainingPlanDetailView(plan: plan)
+                    .environmentObject(runner)
+                    .environmentObject(settings)
+            } else {
+                ProgressView()
+            }
+        }
+        .task {
+            guard plan == nil else { return }
+            let now = Date()
+            let made = SavedTrainingPlan(name: "筋肥大・上下分割・週3日", goalRaw: "hypertrophy", splitRaw: "upperLower",
+                                         daysPerWeek: 3, createdAt: now.addingTimeInterval(-40 * 86_400))
+            modelContext.insert(made)
+            let days = ["Day 1 上半身", "Day 2 下半身", "Day 3 全身"].enumerated().map { index, name in
+                let routine = Routine(name: name)
+                routine.savedTrainingPlanId = made.id
+                routine.planDayIndex = index
+                modelContext.insert(routine)
+                modelContext.insert(Step(routineId: routine.id, order: 0, title: "ベンチプレス", sets: 3, repsTarget: 8, restSeconds: 90))
+                return routine
+            }
+            let calendar = Calendar.current
+            let weekStart = calendar.dateInterval(of: .weekOfYear, for: now)?.start ?? now
+            func add(_ routine: Routine, _ date: Date) {
+                modelContext.insert(Session(routineId: routine.id, dayDate: date, startedAt: date, status: .completed))
+            }
+            add(days[0], weekStart.addingTimeInterval(10 * 3600))
+            add(days[1], min(now, weekStart.addingTimeInterval(34 * 3600)))
+            for week in 1...3 {
+                let start = weekStart.addingTimeInterval(Double(-7 * week) * 86_400)
+                for (offset, day) in days.enumerated() { add(day, start.addingTimeInterval(Double(offset * 2) * 86_400 + 36_000)) }
+            }
+            add(Routine(name: "フリー"), weekStart.addingTimeInterval(20 * 3600))
+            plan = made
+        }
+    }
+}

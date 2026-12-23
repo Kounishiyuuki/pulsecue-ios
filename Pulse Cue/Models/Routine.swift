@@ -195,6 +195,9 @@ enum SavedTrainingPlanStore {
             context.delete(plan)
             throw error
         }
+        // Remembered now, so a Day deleted before the plan is ever opened
+        // still counts in its past weeks (`WeeklyPlanProgress`).
+        _ = WeeklyPlanDayMemory().remember(Set(outputs.map(\.routine.id)), for: plan.id)
         return (plan, outputs.map(\.routine))
     }
 
@@ -264,5 +267,6 @@ enum SavedTrainingPlanStore {
         }
         plans.forEach(work.delete)
         try commit(work)
+        WeeklyPlanDayMemory().forget(planId: targetId)
     }
 }
