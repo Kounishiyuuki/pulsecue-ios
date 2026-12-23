@@ -48,15 +48,27 @@ enum TrainingCSVExport {
         ]
     }
 
+    static let temporaryPrefix = "PulseCueExport-"
+
     /// Writes the files to a fresh temporary folder and returns their URLs,
-    /// for the share sheet.
+    /// for the share sheet. Earlier exports are removed first; the screen also
+    /// removes this one when the share sheet closes.
     static func writeTemporary(_ files: [File]) throws -> [URL] {
-        let folder = URL.temporaryDirectory.appending(path: "PulseCueExport-\(UUID().uuidString)", directoryHint: .isDirectory)
+        removeTemporary()
+        let folder = URL.temporaryDirectory.appending(path: "\(temporaryPrefix)\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return try files.map { file in
             let url = folder.appending(path: file.name)
             try file.data.write(to: url, options: [.atomic, .completeFileProtection])
             return url
+        }
+    }
+
+    /// Deletes every export folder this app left in its temporary directory.
+    static func removeTemporary() {
+        let items = (try? FileManager.default.contentsOfDirectory(at: URL.temporaryDirectory, includingPropertiesForKeys: nil)) ?? []
+        for item in items where item.lastPathComponent.hasPrefix(temporaryPrefix) {
+            try? FileManager.default.removeItem(at: item)
         }
     }
 

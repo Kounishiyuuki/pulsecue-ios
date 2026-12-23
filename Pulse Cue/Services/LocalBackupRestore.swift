@@ -376,7 +376,7 @@ enum LocalBackupRestore {
 
         let safety = try LocalBackupSafetyCopies.write(
             try LocalBackupExporter.data(context: work, scope: scope, defaults: defaults, now: now),
-            to: safetyDirectory, now: now
+            owner: plan.target, to: safetyDirectory, now: now
         )
 
         let owner = try BackupOwner(scope: scope).accountID
@@ -443,7 +443,9 @@ enum LocalBackupRestoreError: LocalizedError, Equatable {
 // MARK: - Safety copies
 
 /// The automatic copy of the current data taken before every restore, kept in
-/// the app's own storage. The newest few are kept.
+/// the app's own storage, protected while the phone is locked. Named by owner,
+/// so each person sees only their own, the newest few per owner are kept, and
+/// an account's copies go when its local data is cleaned up.
 enum LocalBackupSafetyCopies {
     static let keep = 3
 
@@ -451,34 +453,44 @@ enum LocalBackupSafetyCopies {
         URL.applicationSupportDirectory.appending(path: "PulseCue/RestoreSafetyCopies", directoryHint: .isDirectory)
     }
 
-    static func write(_ data: Data, to directory: URL, now: Date) throws -> URL {
+    static func prefix(for owner: BackupOwner) -> String {
+        switch owner {
+        case .guest: return "before-restore-guest-"
+        case let .account(id): return "before-restore-account-\(id.uuidString)-"
+        }
+    }
+
+    static func write(_ data: Data, owner: BackupOwner, to directory: URL, now: Date) throws -> URL {
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let url = directory.appending(path: "before-restore-\(LocalBackupExporter.fileName(now: now))")
+            let url = directory.appending(path: prefix(for: owner) + LocalBackupExporter.fileName(now: now))
             try data.write(to: url, options: [.atomic, .completeFileProtection])
-            prune(directory)
+            for old in copies(for: owner, in: directory).dropFirst(keep) { try? FileManager.default.removeItem(at: old) }
             return url
         } catch {
             throw LocalBackupRestoreError.safetyCopyFailed
         }
     }
 
-    static func latest(in directory: URL = directory) -> URL? {
-        copies(in: directory).first
+    /// The newest copy of `scope`'s data, if any.
+    static func latest(for scope: WorkoutDataScope, in directory: URL = directory) -> URL? {
+        guard let owner = try? BackupOwner(scope: scope) else { return nil }
+        return copies(for: owner, in: directory).first
     }
 
     /// Newest first.
-    static func copies(in directory: URL) -> [URL] {
+    static func copies(for owner: BackupOwner, in directory: URL) -> [URL] {
         let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return urls.filter { $0.pathExtension == "json" }.sorted { lhs, rhs in
+        return urls.filter { $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix(prefix(for: owner)) }.sorted { lhs, rhs in
             let l = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             let r = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
             return l != r ? l > r : lhs.lastPathComponent > rhs.lastPathComponent
         }
     }
 
-    private static func prune(_ directory: URL) {
-        for url in copies(in: directory).dropFirst(keep) { try? FileManager.default.removeItem(at: url) }
+    /// Called with the rest of an account's local data cleanup.
+    static func removeAll(for accountID: UUID, in directory: URL = directory) {
+        for url in copies(for: .account(accountID), in: directory) { try? FileManager.default.removeItem(at: url) }
     }
 }
 

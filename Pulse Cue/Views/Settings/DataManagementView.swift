@@ -62,7 +62,7 @@ struct DataManagementView: View {
                             icon: "clock.arrow.circlepath",
                             action: { isPickingBackup = true }
                         )
-                        if let latest = LocalBackupSafetyCopies.latest() {
+                        if let latest = LocalBackupSafetyCopies.latest(for: dataScope.scope) {
                             actionRow(
                                 title: "復元前の自動コピーを書き出す",
                                 detail: "直前の復元の前に、この端末の記録を自動で保存したものです。",
@@ -87,7 +87,7 @@ struct DataManagementView: View {
         .navigationTitle("データの管理")
         .navigationBarTitleDisplayMode(.inline)
         .disabled(isWorking)
-        .sheet(item: $shareItems) { items in
+        .sheet(item: $shareItems, onDismiss: TrainingCSVExport.removeTemporary) { items in
             ActivityShareSheet(items: items.urls).ignoresSafeArea()
         }
         .fileExporter(

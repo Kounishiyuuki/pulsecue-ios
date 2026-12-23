@@ -243,8 +243,9 @@ struct LocalBackupTests {
             _ = try LocalBackupRestore.apply(envelope, container: target, scope: .guest, defaults: d, safetyDirectory: dir,
                                              now: Date(timeIntervalSinceReferenceDate: 790_000_000 + Double(minute) * 60))
         }
-        let copies = LocalBackupSafetyCopies.copies(in: dir)
+        let copies = LocalBackupSafetyCopies.copies(for: .guest, in: dir)
         #expect(copies.count == LocalBackupSafetyCopies.keep)
+        #expect(LocalBackupSafetyCopies.copies(for: .account(Self.account), in: dir).isEmpty)
         // A safety copy is itself a valid backup of what was there.
         let saved = try LocalBackupCodec.decode(try Data(contentsOf: copies[0]))
         #expect(saved.payload.sessions.count == 2)
@@ -358,6 +359,28 @@ struct LocalBackupTests {
                                          defaults: d, safetyDirectory: safetyDirectory())
         }
         #expect(try count(Session.self, target) == 0)
+    }
+
+    @Test
+    func anAccountsSafetyCopiesGoWithItsLocalData() throws {
+        let dir = safetyDirectory()
+        _ = try LocalBackupSafetyCopies.write(Data("{}".utf8), owner: .account(Self.account), to: dir, now: .now)
+        _ = try LocalBackupSafetyCopies.write(Data("{}".utf8), owner: .account(Self.other), to: dir, now: .now)
+        _ = try LocalBackupSafetyCopies.write(Data("{}".utf8), owner: .guest, to: dir, now: .now)
+        #expect(LocalBackupSafetyCopies.latest(for: .account(Self.account), in: dir) != nil)
+        #expect(LocalBackupSafetyCopies.latest(for: .undetermined, in: dir) == nil)
+        LocalBackupSafetyCopies.removeAll(for: Self.account, in: dir)
+        #expect(LocalBackupSafetyCopies.copies(for: .account(Self.account), in: dir).isEmpty)
+        #expect(LocalBackupSafetyCopies.copies(for: .account(Self.other), in: dir).count == 1)
+        #expect(LocalBackupSafetyCopies.copies(for: .guest, in: dir).count == 1)
+    }
+
+    @Test
+    func temporaryCSVExportsAreCleanedUp() throws {
+        let urls = try TrainingCSVExport.writeTemporary([.init(name: "a.csv", data: Data("x".utf8))])
+        #expect(FileManager.default.fileExists(atPath: urls[0].path))
+        TrainingCSVExport.removeTemporary()
+        #expect(!FileManager.default.fileExists(atPath: urls[0].path))
     }
 
     // MARK: - CSV

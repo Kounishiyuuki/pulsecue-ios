@@ -344,6 +344,9 @@ struct AccountLocalDataCleanup {
             defaults.removeObject(forKey: key)
         }
         RunnerPersistence.clear(scope: scope)
+        // The automatic copies taken before a restore hold this account's
+        // records too.
+        LocalBackupSafetyCopies.removeAll(for: accountID)
         // The person's sync switch for this account: a new account that
         // later gets the same device starts with sync off.
         WorkoutSyncFeature.setUserPreference(false, for: accountID, defaults)
