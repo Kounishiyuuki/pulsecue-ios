@@ -16,6 +16,7 @@
 
 import Foundation
 import RealityKit
+import SwiftUI
 import UIKit
 import simd
 
@@ -330,7 +331,8 @@ enum MannequinFactory {
         var m = PhysicallyBasedMaterial()
         switch role {
         case .primary:
-            let c = UIColor(red: 0.13, green: 0.78, blue: 0.74, alpha: 1)
+            // The legend's accent, so the model and its key always agree.
+            let c = UIColor(AppTheme.accent)
             m.baseColor = .init(tint: c)
             m.emissiveColor = .init(color: c)
             m.emissiveIntensity = 0.35
@@ -369,7 +371,10 @@ enum MannequinFactory {
             if let hit = cache[segment.rings] {
                 mesh = hit
             } else {
-                guard let made = try? makeMesh(segment.rings) else { continue }
+                guard let made = try? makeMesh(segment.rings) else {
+                    assertionFailure("Mannequin mesh for \(segment.joint.rawValue) could not be generated")
+                    continue
+                }
                 cache[segment.rings] = made
                 mesh = made
             }
@@ -393,7 +398,10 @@ enum MannequinFactory {
             for shell in shells(for: region) {
                 guard let parent = joints[shell.joint],
                       let mesh = try? makeMesh(shell.rings, ranges: shell.ranges, doubleSided: true)
-                else { continue }
+                else {
+                    assertionFailure("Muscle shell \(region.rawValue) on \(shell.joint.rawValue) could not be generated")
+                    continue
+                }
                 let entity = ModelEntity(mesh: mesh, materials: [material])
                 entity.name = "muscle.\(region.rawValue).\(shell.joint.rawValue)"
                 parent.addChild(entity)
