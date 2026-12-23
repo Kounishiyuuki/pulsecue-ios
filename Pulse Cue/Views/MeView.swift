@@ -87,6 +87,12 @@ struct MeView: View {
                         subtitle: "通知・ヘルプ・アプリ情報",
                         icon: "gearshape"
                     )
+                    NavigationLink {
+                        DataManagementView()
+                    } label: {
+                        entryLabel(title: "データの管理", subtitle: "書き出し・バックアップ・復元", icon: "externaldrive")
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -189,6 +195,12 @@ struct MeView: View {
         NavigationLink {
             SettingsView(section: section)
         } label: {
+            entryLabel(title: section.title, subtitle: subtitle, icon: icon)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func entryLabel(title: String, subtitle: String, icon: String) -> some View {
             HStack(spacing: 12) {
                 Image(systemName: icon)
                     .font(.system(size: 18, weight: .semibold))
@@ -196,7 +208,7 @@ struct MeView: View {
                     .frame(width: 28)
 
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(section.title)
+                    Text(title)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                     Text(subtitle)
@@ -219,12 +231,10 @@ struct MeView: View {
             // hint. Read separately, the icon, title and subtitle stop
             // sounding like a single button.
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(section.title)
+            .accessibilityLabel(title)
             .accessibilityHint(subtitle)
             .accessibilityAddTraits(.isButton)
             .fixedSize(horizontal: false, vertical: true)
-        }
-        .buttonStyle(.plain)
     }
 }
 
