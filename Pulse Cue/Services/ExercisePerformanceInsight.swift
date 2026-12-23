@@ -205,9 +205,53 @@ enum PreviousPerformanceQuery {
         sessions: [Session],
         results: [StepResult]
     ) -> PreviousPerformance? {
+        let candidates = ranked(
+            exerciseId: exerciseId, excludingSessionId: excludingSessionId, currentStepOrder: currentStepOrder,
+            steps: steps, sessions: sessions, results: results
+        ).map(\.performance)
+        return candidates.first { $0.isComplete(expectedSets: expectedSets) } ?? candidates.first
+    }
+
+    /// The newest complete records of `exerciseId`, newest first, at most one
+    /// per session (the one `latest` would pick within that session) — the
+    /// history the progression advisor compares. Same selection rules as
+    /// `latest`; partial records are left out because they are not
+    /// like-for-like.
+    static func recentComplete(
+        exerciseId: String,
+        excludingSessionId: UUID?,
+        expectedSets: Int,
+        currentStepOrder: Int? = nil,
+        limit: Int,
+        steps: [Step],
+        sessions: [Session],
+        results: [StepResult]
+    ) -> [PreviousPerformance] {
+        var seen = Set<UUID>()
+        var out: [PreviousPerformance] = []
+        for candidate in ranked(
+            exerciseId: exerciseId, excludingSessionId: excludingSessionId, currentStepOrder: currentStepOrder,
+            steps: steps, sessions: sessions, results: results
+        ) where out.count < limit {
+            guard seen.insert(candidate.sessionId).inserted else { continue }
+            if candidate.performance.isComplete(expectedSets: expectedSets) { out.append(candidate.performance) }
+        }
+        return out
+    }
+
+    /// Every finished record of `exerciseId` with a working set, in the
+    /// ranking `latest` documents.
+    private static func ranked(
+        exerciseId: String,
+        excludingSessionId: UUID?,
+        currentStepOrder: Int?,
+        steps: [Step],
+        sessions: [Session],
+        results: [StepResult]
+    ) -> [(sessionId: UUID, performance: PreviousPerformance)] {
         // A timed set has no rep count to show; an older one that still
         // carries reps is not shown as reps either (see `lastTimedPerformance`).
-        guard WorkoutSetSemantics.countsReps(exerciseId: exerciseId) else { return nil }
+        guard WorkoutSetSemantics.countsReps(exerciseId: exerciseId) else { return [] }
         let orderByStep = Dictionary(steps.map { ($0.id, $0.order) }, uniquingKeysWith: { first, _ in first })
         let stepById = Dictionary(steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
@@ -236,7 +280,7 @@ enum PreviousPerformanceQuery {
             let sets = WorkingSetSelection.performedWorkingSets(recordResults)
             if !sets.isEmpty { byRecord[record] = sets }
         }
-        guard !byRecord.isEmpty else { return nil }
+        guard !byRecord.isEmpty else { return [] }
 
         let ranked = byRecord.keys.sorted { lhs, rhs in
             let l = finished[lhs.sessionId] ?? .distantPast
@@ -277,8 +321,7 @@ enum PreviousPerformanceQuery {
             )
         }
 
-        let candidates = ranked.compactMap(performance)
-        return candidates.first { $0.isComplete(expectedSets: expectedSets) } ?? candidates.first
+        return ranked.compactMap { record in performance(record).map { (record.sessionId, $0) } }
     }
 }
 
@@ -347,6 +390,20 @@ enum ProgressionKind: Equatable {
     case increaseReps
     /// No usable load history (or not a like-for-like session) → same target.
     case holdReps
+    /// Repeated clear misses at one weight → one step lighter
+    /// (`ProgressionAdvisor`).
+    case decreaseWeight
+    /// A sustained decline → an optional lighter session (`ProgressionAdvisor`).
+    case deload
+}
+
+/// Why `ProgressionAdvisor` changed or confirmed a suggestion, for its reason
+/// line. `nil` on a suggestion the advisor left alone.
+enum ProgressionBasis: Equatable {
+    case achievedWithReserve
+    case noReserve
+    case repeatedMisses(Int)
+    case decliningTrend
 }
 
 /// A conservative, explainable target for this session. Never a precise
@@ -370,6 +427,8 @@ struct ProgressionSuggestion: Equatable {
     /// together with `previousSetCount`, so a hold after fewer sets can say
     /// "未達" only when there really was a miss (not at the load ceiling).
     var previousAchievedEverySet: Bool? = nil
+    /// Set by `ProgressionAdvisor` when it refined this suggestion.
+    var basis: ProgressionBasis? = nil
 
     /// True when the suggestion nudges up because last time was fully achieved.
     var isProgression: Bool { kind == .increaseWeight || kind == .increaseReps }
@@ -518,7 +577,7 @@ enum ProgressionPresentation {
 
     static func suggestionText(_ s: ProgressionSuggestion) -> String {
         switch s.kind {
-        case .increaseWeight, .holdWeight:
+        case .increaseWeight, .holdWeight, .decreaseWeight, .deload:
             let weight = s.suggestedWeightKg.map(weightText) ?? ""
             return "\(weight)・各セット \(s.suggestedReps) 回"
         case .increaseReps:
@@ -532,11 +591,23 @@ enum ProgressionPresentation {
     /// user's plan most), and whenever the set count changed since last time
     /// (so a hold after adding sets is not a mystery).
     static func reasonText(_ s: ProgressionSuggestion) -> String? {
+        switch s.basis {
+        case .noReserve?:
+            return "前回は全セット達成、最後のセットは余力なし（RIR 0）。同じ重量でもう一度"
+        case .achievedWithReserve?:
+            return "前回は余力を残して全セット達成（RIR 2以上）"
+        case let .repeatedMisses(count)?:
+            return "直近\(count)回、同じ重量で目標回数に届いていません。少し軽くする案です（任意）"
+        case .decliningTrend?:
+            return "最近、推定1RMが下がり気味です。軽めの重量で回復を図る案です（任意）"
+        case nil:
+            break
+        }
         if let p = s.previousSetCount, let e = s.expectedSetCount, p != e {
             switch s.kind {
             case .increaseWeight, .increaseReps:
                 return "前回は\(p)セットをすべて達成。今回は\(e)セット"
-            case .holdWeight, .holdReps:
+            case .holdWeight, .holdReps, .decreaseWeight, .deload:
                 let keep = s.kind == .holdWeight ? "重量を維持" : "回数を維持"
                 if p < e { return "前回は\(p)セット、今回は\(e)セットのため\(keep)" }
                 if s.previousAchievedEverySet == false {

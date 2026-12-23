@@ -286,6 +286,7 @@
 		F14533D2B90E4226BDD481EA /* LocalBackup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 562E018FC791446C80E2D632 /* LocalBackup.swift */; };
 		A109455058794EAA9BDB9570 /* LocalBackupRestore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1DD94E1430248739B24ABBB /* LocalBackupRestore.swift */; };
 		C99E57F503B048219FEAC304 /* TrainingCSVExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C98525AD11D4F4CB8F39FC3 /* TrainingCSVExport.swift */; };
+		409DF8E8D7CC45899265FE77 /* ProgressionAdvisor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BDAA2455149460FB032D35F /* ProgressionAdvisor.swift */; };
 		4D91C0E15E9142AA83100021 /* ExercisePerformanceInsight.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D91C0E25E9142AA83100022 /* ExercisePerformanceInsight.swift */; };
 		4B71A0C75E9142AA83100007 /* WorkoutStarter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B71A0C85E9142AA83100008 /* WorkoutStarter.swift */; };
 		D17104DB1A8E4001B0DA3301 /* RoutineFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17104DB1A8E4001B0DA3302 /* RoutineFactory.swift */; };
@@ -320,6 +321,7 @@
 		4E01D0F35E9142AA83100033 /* WorkoutProgressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E01D0F45E9142AA83100034 /* WorkoutProgressTests.swift */; };
 		FB444F33D2DA4515A029B91A /* StrengthProgressTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 403F59C7BD264BA58ECFE124 /* StrengthProgressTests.swift */; };
 		E810B44596C5438E89420C26 /* LocalBackupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86E872958D19448BB78F1E79 /* LocalBackupTests.swift */; };
+		612FFD94FEE94D758E4F44A1 /* ProgressionAdvisorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 640577DDA13749BBAF1A2E3A /* ProgressionAdvisorTests.swift */; };
 		4D91C0E35E9142AA83100023 /* ExercisePerformanceInsightTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D91C0E45E9142AA83100024 /* ExercisePerformanceInsightTests.swift */; };
 		4C81B0D55E9142AA83100015 /* ExerciseReplacementApplyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C81B0D65E9142AA83100016 /* ExerciseReplacementApplyTests.swift */; };
 		4C81B0D15E9142AA83100011 /* ExerciseReplacementRankingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C81B0D25E9142AA83100012 /* ExerciseReplacementRankingTests.swift */; };
@@ -724,6 +726,7 @@
 		562E018FC791446C80E2D632 /* LocalBackup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalBackup.swift; sourceTree = "<group>"; };
 		E1DD94E1430248739B24ABBB /* LocalBackupRestore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalBackupRestore.swift; sourceTree = "<group>"; };
 		0C98525AD11D4F4CB8F39FC3 /* TrainingCSVExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingCSVExport.swift; sourceTree = "<group>"; };
+		6BDAA2455149460FB032D35F /* ProgressionAdvisor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressionAdvisor.swift; sourceTree = "<group>"; };
 		4D91C0E25E9142AA83100022 /* ExercisePerformanceInsight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExercisePerformanceInsight.swift; sourceTree = "<group>"; };
 		4B71A0C85E9142AA83100008 /* WorkoutStarter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutStarter.swift; sourceTree = "<group>"; };
 		D17104DB1A8E4001B0DA3302 /* RoutineFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoutineFactory.swift; sourceTree = "<group>"; };
@@ -758,6 +761,7 @@
 		4E01D0F45E9142AA83100034 /* WorkoutProgressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkoutProgressTests.swift; sourceTree = "<group>"; };
 		403F59C7BD264BA58ECFE124 /* StrengthProgressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrengthProgressTests.swift; sourceTree = "<group>"; };
 		86E872958D19448BB78F1E79 /* LocalBackupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalBackupTests.swift; sourceTree = "<group>"; };
+		640577DDA13749BBAF1A2E3A /* ProgressionAdvisorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressionAdvisorTests.swift; sourceTree = "<group>"; };
 		4D91C0E45E9142AA83100024 /* ExercisePerformanceInsightTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExercisePerformanceInsightTests.swift; sourceTree = "<group>"; };
 		4C81B0D65E9142AA83100016 /* ExerciseReplacementApplyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExerciseReplacementApplyTests.swift; sourceTree = "<group>"; };
 		4C81B0D25E9142AA83100012 /* ExerciseReplacementRankingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExerciseReplacementRankingTests.swift; sourceTree = "<group>"; };
@@ -1034,6 +1038,7 @@
 				D17104DB1A8E4001B0DA3202 /* WorkoutPlanGenerator.swift */,
 				4E01D0F25E9142AA83100032 /* WorkoutProgress.swift */,
 				4D91C0E25E9142AA83100022 /* ExercisePerformanceInsight.swift */,
+				6BDAA2455149460FB032D35F /* ProgressionAdvisor.swift */,
 				09DF5DF9EE7D4FEDAC8FEDE8 /* StrengthProgress.swift */,
 				0C98525AD11D4F4CB8F39FC3 /* TrainingCSVExport.swift */,
 				E1DD94E1430248739B24ABBB /* LocalBackupRestore.swift */,
@@ -1314,6 +1319,7 @@
 				4F11E0025E9142AA83100042 /* RoutineOriginTests.swift */,
 				4E01D0F45E9142AA83100034 /* WorkoutProgressTests.swift */,
 				4D91C0E45E9142AA83100024 /* ExercisePerformanceInsightTests.swift */,
+				640577DDA13749BBAF1A2E3A /* ProgressionAdvisorTests.swift */,
 				403F59C7BD264BA58ECFE124 /* StrengthProgressTests.swift */,
 				86E872958D19448BB78F1E79 /* LocalBackupTests.swift */,
 				4C81B0D65E9142AA83100016 /* ExerciseReplacementApplyTests.swift */,
@@ -1801,6 +1807,7 @@
 				D17104DB1A8E4001B0DA3201 /* WorkoutPlanGenerator.swift in Sources */,
 				4E01D0F15E9142AA83100031 /* WorkoutProgress.swift in Sources */,
 				4D91C0E15E9142AA83100021 /* ExercisePerformanceInsight.swift in Sources */,
+				409DF8E8D7CC45899265FE77 /* ProgressionAdvisor.swift in Sources */,
 				6DF16EB4425344E4BD75F3B0 /* StrengthProgress.swift in Sources */,
 				C99E57F503B048219FEAC304 /* TrainingCSVExport.swift in Sources */,
 				A109455058794EAA9BDB9570 /* LocalBackupRestore.swift in Sources */,
@@ -1946,6 +1953,7 @@
 				4F11E0015E9142AA83100041 /* RoutineOriginTests.swift in Sources */,
 				4E01D0F35E9142AA83100033 /* WorkoutProgressTests.swift in Sources */,
 				4D91C0E35E9142AA83100023 /* ExercisePerformanceInsightTests.swift in Sources */,
+				612FFD94FEE94D758E4F44A1 /* ProgressionAdvisorTests.swift in Sources */,
 				FB444F33D2DA4515A029B91A /* StrengthProgressTests.swift in Sources */,
 				E810B44596C5438E89420C26 /* LocalBackupTests.swift in Sources */,
 				4C81B0D55E9142AA83100015 /* ExerciseReplacementApplyTests.swift in Sources */,

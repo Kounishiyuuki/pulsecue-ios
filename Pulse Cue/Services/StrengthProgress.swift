@@ -199,7 +199,8 @@ enum StrengthProgressQuery {
     static func histories(
         steps: [Step],
         sessions: [Session],
-        results: [StepResult]
+        results: [StepResult],
+        onlyExerciseId: String? = nil
     ) -> [ExerciseStrengthHistory] {
         let completed = sessions.filter { $0.status == .completed }
         let startedAt = Dictionary(completed.map { ($0.id, $0.startedAt) }, uniquingKeysWith: { first, _ in first })
@@ -224,6 +225,7 @@ enum StrengthProgressQuery {
         for (record, recordResults) in byRecord {
             let identity = HistoricalExerciseIdentity.resolve(results: recordResults, step: stepById[record.stepId])
             guard let exerciseId = identity.exerciseId,
+                  onlyExerciseId == nil || exerciseId == onlyExerciseId,
                   WorkoutSetSemantics.countsReps(exerciseId: exerciseId) else { continue }
             let evaluation = StrengthEvaluation.of(exerciseId: exerciseId)
             let date = startedAt[record.sessionId] ?? .distantPast

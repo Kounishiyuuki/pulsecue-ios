@@ -54,6 +54,7 @@ struct ExerciseStrengthDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     chartCard
+                    trendCard
                     bestsSection
                     sessionsSection
                     Color.clear.frame(height: 8)
@@ -152,6 +153,60 @@ struct ExerciseStrengthDetailView: View {
         }
         .frame(height: dynamicTypeSize.isAccessibilitySize ? 240 : 190)
         .accessibilityLabel("\(selectedMetric.title)の推移")
+    }
+
+    // MARK: - Trend
+
+    /// Plateau / decline / progress over the recent comparable workouts, worded
+    /// as a possibility. Nothing when there is too little to judge.
+    @ViewBuilder
+    private var trendCard: some View {
+        let trend = StrengthTrendAssessor.assess(history)
+        if let summary = trend.summary(metric: StrengthTrendAssessor.metric(for: history)) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: trendIcon(trend))
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(trendColor(trend))
+                    .frame(width: 28)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(trendTitle(trend)).font(.subheadline.weight(.semibold))
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .pulseCard()
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func trendTitle(_ trend: StrengthTrend) -> String {
+        switch trend {
+        case .progressing: return "伸びています"
+        case .plateau: return "停滞の可能性"
+        case .declining: return "下がり気味"
+        case .insufficientData: return ""
+        }
+    }
+
+    private func trendIcon(_ trend: StrengthTrend) -> String {
+        switch trend {
+        case .progressing: return "arrow.up.right"
+        case .plateau: return "arrow.right"
+        case .declining, .insufficientData: return "arrow.down.right"
+        }
+    }
+
+    private func trendColor(_ trend: StrengthTrend) -> Color {
+        switch trend {
+        case .progressing: return .green
+        case .plateau: return .secondary
+        case .declining, .insufficientData: return .orange
+        }
     }
 
     // MARK: - Bests
