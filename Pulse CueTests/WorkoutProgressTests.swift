@@ -643,5 +643,17 @@ struct WeeklyPlanProgressTests {
         #expect(remembered == [dayA, dayB])
         let p = make([session(dayB, daysAgo: 7), session(dayA, daysAgo: 8)], days: remembered)
         #expect(p.pastWeeks.first?.completedDays == 2)
+        memory.forget(planId: plan)
+        #expect(memory.remember([], for: plan).isEmpty)
+    }
+
+    @Test
+    func anotherScopesWorkoutsNeverCount() {
+        let account = UUID()
+        let mine = session(dayA, daysAgo: 0)
+        let theirs = session(dayB, daysAgo: 0)
+        theirs.ownerAccountID = account
+        let visible = WorkoutDataScope.guest.visible([mine, theirs])
+        #expect(make(visible).thisWeek?.completedDays == 1)
     }
 }

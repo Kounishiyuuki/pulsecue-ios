@@ -541,8 +541,11 @@ enum WeeklyPlanProgressQuery {
 }
 
 /// Remembers which routines have been Days of a plan, so deleting a Day later
-/// does not erase its past workouts from the plan's earlier weeks. Only ever
-/// grows; holds routine IDs, nothing personal.
+/// does not erase its past workouts from the plan's earlier weeks. Grows until
+/// the plan is deleted. Device-scoped like the plan itself (plans carry no
+/// owner and are not synced or backed up as progress): it holds routine IDs
+/// only, and the workouts it counts are filtered by the current data scope,
+/// so it never shows one person's records to another.
 struct WeeklyPlanDayMemory {
     var defaults: UserDefaults = .standard
 
@@ -555,4 +558,6 @@ struct WeeklyPlanDayMemory {
         if union != stored { defaults.set(union.map(\.uuidString).sorted(), forKey: key(planId)) }
         return union
     }
+
+    func forget(planId: UUID) { defaults.removeObject(forKey: key(planId)) }
 }

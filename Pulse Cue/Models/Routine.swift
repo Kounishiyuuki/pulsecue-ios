@@ -267,5 +267,6 @@ enum SavedTrainingPlanStore {
         }
         plans.forEach(work.delete)
         try commit(work)
+        WeeklyPlanDayMemory().forget(planId: targetId)
     }
 }
