@@ -99,13 +99,49 @@ struct ProgressionAdvisorTests {
     @Test
     func aSustainedDeclineOffersAnOptionalDeload() {
         let latest = record(daysAgo: 3, weight: 100, reps: [5, 4, 4])
-        let refined = ProgressionAdvisor.refine(base(latest, baseline: 5), latest: latest, recent: [latest], trend: .declining(sessions: 3))
+        let before = record(daysAgo: 7, weight: 100, reps: [5, 5, 4])
+        let refined = ProgressionAdvisor.refine(base(latest, baseline: 5), latest: latest, recent: [latest, before], trend: .declining(sessions: 3))
         #expect(refined?.kind == .deload)
         #expect(refined?.suggestedWeightKg == 90)
         #expect(ProgressionPresentation.reasonText(refined!)?.contains("任意") == true)
         // A decline never overrides an achieved session.
         let achieved = record(daysAgo: 3, weight: 100, reps: [5, 5, 5])
         #expect(ProgressionAdvisor.refine(base(achieved, baseline: 5), latest: achieved, recent: [achieved], trend: .declining(sessions: 3))?.kind == .increaseWeight)
+    }
+
+    @Test
+    func aDeclineAfterMovingToALighterWeightIsNotReadAsFatigue() {
+        let latest = record(daysAgo: 3, weight: 80, reps: [5, 4, 4])
+        let heavier = record(daysAgo: 7, weight: 100, reps: [5, 5, 5])
+        let refined = ProgressionAdvisor.refine(base(latest, baseline: 5), latest: latest, recent: [latest, heavier], trend: .declining(sessions: 3))
+        #expect(refined?.kind != .deload)
+    }
+
+    @Test
+    func aDeloadFromAnOddWeightStaysCloseToTenPercent() {
+        let latest = record(daysAgo: 3, weight: 21, reps: [5, 4, 4])
+        let before = record(daysAgo: 7, weight: 21, reps: [5, 4, 4])
+        let refined = ProgressionAdvisor.refine(base(latest, baseline: 5), latest: latest, recent: [latest, before], trend: .declining(sessions: 3))
+        #expect(refined?.kind == .deload)
+        #expect(refined?.suggestedWeightKg == 20)
+    }
+
+    @Test
+    func assistedMovementsAreNeverRefined() {
+        // Less assistance is harder: "lighter" advice would be backwards.
+        let latest = record(daysAgo: 3, weight: 20, reps: [6, 5, 5])
+        let before = record(daysAgo: 7, weight: 20, reps: [6, 5, 5])
+        let b = base(latest)
+        #expect(ProgressionAdvisor.refine(b, latest: latest, recent: [latest, before], trend: .declining(sessions: 3), evaluation: .assisted) == b)
+        #expect(ProgressionAdvisor.refine(b, latest: latest, recent: [latest, before], trend: .declining(sessions: 3), evaluation: .bodyweight) == b)
+    }
+
+    @Test
+    func aChangedSetCountKeepsTheBaseReason() {
+        let latest = record(daysAgo: 3, weight: 100, reps: [5, 4])
+        let before = record(daysAgo: 7, weight: 100, reps: [5, 4])
+        let b = base(latest, baseline: 5, sets: 3)
+        #expect(ProgressionAdvisor.refine(b, latest: latest, recent: [latest, before], trend: .declining(sessions: 3)) == b)
     }
 
     @Test

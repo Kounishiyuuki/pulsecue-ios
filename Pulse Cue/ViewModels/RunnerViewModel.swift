@@ -770,7 +770,10 @@ final class RunnerViewModel: ObservableObject {
         let trend = StrengthProgressQuery.histories(
             steps: allSteps, sessions: allSessions, results: allResults, onlyExerciseId: exerciseId
         ).first.map { StrengthTrendAssessor.assess($0) } ?? .insufficientData
-        progression = ProgressionAdvisor.refine(base, latest: previous, recent: recent, trend: trend)
+        progression = ProgressionAdvisor.refine(
+            base, latest: previous, recent: recent, trend: trend,
+            evaluation: StrengthEvaluation.of(exerciseId: exerciseId)
+        )
     }
 
     /// Copies the suggestion into the current set's on-screen reps and, for a

@@ -120,9 +120,15 @@ enum ProgressionAdvisor {
         latest: PreviousPerformance?,
         recent: [PreviousPerformance],
         trend: StrengthTrend,
+        evaluation: StrengthEvaluation = .load,
         policy: ProgressionPolicy = .standard
     ) -> ProgressionSuggestion? {
-        guard var suggestion = base, let weight = suggestion.previousWorkingWeightKg, weight > 0,
+        // Lighter only means easier under external load: for an assisted
+        // movement less assistance is harder, and body-weight load is not the
+        // recorded weight. A changed set count already has its own reason line.
+        guard evaluation == .load,
+              base?.previousSetCount == nil || base?.previousSetCount == base?.expectedSetCount,
+              var suggestion = base, let weight = suggestion.previousWorkingWeightKg, weight > 0,
               // The base rule judged `latest`; refine only when that is also the
               // newest complete record, so the two never speak about different days.
               let latest, latest == recent.first, latest.uniformWeightKg == weight
@@ -139,9 +145,15 @@ enum ProgressionAdvisor {
                 suggestion.basis = .achievedWithReserve
             }
         case .holdWeight:
-            // A deload is offered only on a real decline at this weight.
-            if case .declining = trend {
-                let lighter = (weight * policy.deloadFactor / ProgressionRule.weightIncrementKg).rounded(.down) * ProgressionRule.weightIncrementKg
+            // A deload is offered only on a real decline that the latest
+            // sessions at this weight also show, so a move to lighter,
+            // higher-rep work is not read as fatigue.
+            let atThisWeight = recent.count >= policy.missesBeforeDecrease
+                && recent.prefix(policy.missesBeforeDecrease).allSatisfy { $0.uniformWeightKg == weight }
+            if case .declining = trend, atThisWeight {
+                let step = ProgressionRule.weightIncrementKg
+                var lighter = (weight * policy.deloadFactor / step).rounded() * step
+                if lighter >= weight { lighter -= step }
                 if lighter > 0, lighter < weight {
                     suggestion.kind = .deload
                     suggestion.suggestedWeightKg = lighter
