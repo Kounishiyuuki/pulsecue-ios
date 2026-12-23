@@ -164,7 +164,7 @@ final class TrainingUXPolishUITests: XCTestCase {
             "the last seeded routine is missing"
         )
 
-        let search = app.textFields["ルーティン名を検索"]
+        let search = app.textFields["ルーティン名・種目名で検索"]
         XCTAssertTrue(search.waitForExistence(timeout: 15), "the search field is missing")
         // The 20-card lazy list is still laying out after launch; a tap aimed
         // at the field's old frame has opened the Today card's routine picker
@@ -284,7 +284,7 @@ final class TrainingUXPolishUITests: XCTestCase {
         let app = trainingTab(routines: 20)
 
         XCTAssertTrue(
-            app.textFields["ルーティン名を検索"].waitForExistence(timeout: 15),
+            app.textFields["ルーティン名・種目名で検索"].waitForExistence(timeout: 15),
             "the routine library is not on the Training root"
         )
         let create = app.buttons["新しいルーティンを作成"].firstMatch
@@ -331,7 +331,7 @@ final class TrainingUXPolishUITests: XCTestCase {
         // that it is not the create card.
         let app = trainingTab(routines: 20)
 
-        let search = app.textFields["ルーティン名を検索"]
+        let search = app.textFields["ルーティン名・種目名で検索"]
         XCTAssertTrue(search.waitForExistence(timeout: 15), "the search field is missing")
         search.tap()
         search.typeText("該当なしのはずの検索語")

@@ -69,7 +69,7 @@ final class TrainingRouteUITests: XCTestCase {
         // 「メニューを作る」 is never duplicated, is the contract.
         let app = trainingTab()
 
-        let library = app.textFields["ルーティン名を検索"]
+        let library = app.textFields["ルーティン名・種目名で検索"]
         XCTAssertTrue(library.waitForExistence(timeout: 15), "Training did not finish rendering")
 
         let actions = Self.actionCTALabels.filter { app.buttons[$0].firstMatch.exists }
@@ -122,7 +122,7 @@ final class TrainingRouteUITests: XCTestCase {
         let app = trainingTab()
 
         XCTAssertTrue(
-            app.textFields["ルーティン名を検索"].waitForExistence(timeout: 15),
+            app.textFields["ルーティン名・種目名で検索"].waitForExistence(timeout: 15),
             "the routine library is not on the Training root"
         )
     }
@@ -133,7 +133,7 @@ final class TrainingRouteUITests: XCTestCase {
         // Scrolled to: the root is a LazyVStack, so the button below the fold
         // is genuinely not built until it comes into range.
         XCTAssertTrue(
-            app.textFields["ルーティン名を検索"].waitForExistence(timeout: 15),
+            app.textFields["ルーティン名・種目名で検索"].waitForExistence(timeout: 15),
             "the routine library is not on the Training root"
         )
         for _ in 0..<6 where !app.buttons["新しいルーティンを作成"].firstMatch.exists {
@@ -216,7 +216,7 @@ final class TrainingRouteUITests: XCTestCase {
             "Progress did not open"
         )
         XCTAssertFalse(
-            app.textFields["ルーティン名を検索"].exists,
+            app.textFields["ルーティン名・種目名で検索"].exists,
             "Progress opened the routine library"
         )
     }

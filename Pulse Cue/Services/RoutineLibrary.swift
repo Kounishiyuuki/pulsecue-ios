@@ -24,6 +24,18 @@ import Foundation
 
 enum RoutineLibrary {
 
+    /// Search for the routine library and the Runner picker: the routine's
+    /// name or any of its exercise names, ignoring case, width (ﾍﾞﾝﾁ / ベンチ)
+    /// and hiragana / katakana (べんち / ベンチ). An empty query matches everything.
+    static func matches(_ routine: Routine, steps: [Step], query: String) -> Bool {
+        func fold(_ text: String) -> String { text.applyingTransform(.hiraganaToKatakana, reverse: false) ?? text }
+        let query = fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !query.isEmpty else { return true }
+        let options: String.CompareOptions = [.caseInsensitive, .widthInsensitive]
+        func hit(_ text: String) -> Bool { fold(text).range(of: query, options: options) != nil }
+        return hit(routine.name) || steps.contains { hit($0.title) }
+    }
+
     /// The routines that may be listed and started.
     static func startable(from routines: [Routine]) -> [Routine] {
         routines.filter { $0.origin == .userSaved }
