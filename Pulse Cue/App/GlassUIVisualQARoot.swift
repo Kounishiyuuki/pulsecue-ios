@@ -53,6 +53,11 @@ enum GlassUIVisualQARoute: String, CaseIterable {
     /// #319: two screens with their own background, checked in Light.
     case aiCoach = "ai-coach"
     case machineCandidatePreview = "machine-candidate-preview"
+    /// Progress v2 with twelve weeks of weighted history and recent records.
+    case progressStrength = "progress-strength"
+    case progressStrengthDetail = "progress-strength-detail"
+    /// The latest strength workout's Completion screen, with its records.
+    case workoutCompletionRecords = "workout-completion-records"
 }
 
 /// An isolated root that seeds only its in-memory container. It never reaches
@@ -89,6 +94,9 @@ struct GlassUIVisualQARoot: View {
             do {
                 try GlassUIVisualQAFixture.seed(into: modelContext)
                 try GlassUIVisualQAFixture.seedNutrition(into: modelContext)
+                if [.progressStrength, .progressStrengthDetail, .workoutCompletionRecords].contains(route) {
+                    try GlassUIVisualQAFixture.seedStrengthHistory(into: modelContext)
+                }
             } catch {
                 seedingFailed = true
             }
@@ -101,8 +109,12 @@ struct GlassUIVisualQARoot: View {
             switch route {
             case .home:
                 ScreenshotHomeHost(modelContext: modelContext)
-            case .progress:
+            case .progress, .progressStrength:
                 NavigationStack { WorkoutProgressView() }
+            case .progressStrengthDetail:
+                StrengthDetailQAHost()
+            case .workoutCompletionRecords:
+                CompletionRecordsQAHost()
             case .nutrition:
                 ScreenshotNutritionHost()
             case .myGymActive:
@@ -969,6 +981,92 @@ struct ScreenshotSyncHost: View {
             journals: journals, isEnabled: { true }, debounce: .seconds(3600))
         _ = await coordinator.syncNow()
         return coordinator
+    }
+}
+
+// MARK: - Progress v2 fixture
+
+extension GlassUIVisualQAFixture {
+    static let strengthRoutineID = UUID(uuidString: "C5A1E000-0000-4000-8000-000000000001")!
+    static let strengthBenchStepID = UUID(uuidString: "C5A1E000-0000-4000-8000-000000000002")!
+    static let strengthSquatStepID = UUID(uuidString: "C5A1E000-0000-4000-8000-000000000003")!
+    static let strengthPullUpStepID = UUID(uuidString: "C5A1E000-0000-4000-8000-000000000004")!
+
+    /// Twelve weeks, two workouts a week, of a steadily progressing bench
+    /// press and squat plus a body-weight pull-up, ending today with records.
+    /// Deterministic apart from being anchored to launch day.
+    @MainActor
+    static func seedStrengthHistory(into context: ModelContext, now: Date = Date()) throws {
+        context.insert(Routine(id: strengthRoutineID, name: "BIG3", createdAt: now, updatedAt: now))
+        let steps = [
+            Step(id: strengthBenchStepID, routineId: strengthRoutineID, order: 0, title: "ベンチプレス", sets: 3, repsTarget: 5, restSeconds: 150, exerciseId: "bench_press"),
+            Step(id: strengthSquatStepID, routineId: strengthRoutineID, order: 1, title: "バーベルスクワット", sets: 3, repsTarget: 5, restSeconds: 180, exerciseId: "barbell_back_squat"),
+            Step(id: strengthPullUpStepID, routineId: strengthRoutineID, order: 2, title: "プルアップ", sets: 3, repsTarget: 8, restSeconds: 120, exerciseId: "pull_up"),
+        ]
+        steps.forEach(context.insert)
+        for workout in 0..<24 {
+            let daysAgo = (23 - workout) * 7 / 2 + 1 - (workout == 23 ? 1 : 0)
+            let start = sessionStart(daysAgo: max(0, daysAgo), now: now)
+            let session = Session(routineId: strengthRoutineID, dayDate: DateUtils.startOfDay(start), startedAt: start,
+                                  endedAt: start.addingTimeInterval(3_300), status: .completed, totalSeconds: 3_300)
+            context.insert(session)
+            let bench = 60 + Double(workout / 2) * 2.5
+            let squat = 80 + Double(workout / 2) * 5
+            let pullUps = 5 + workout / 5
+            let plan: [(Step, Double?, [Int])] = [
+                (steps[0], bench, workout % 2 == 0 ? [5, 5, 5] : [6, 5, 4]),
+                (steps[1], squat, [5, 5, 5]),
+                (steps[2], nil, [pullUps, pullUps, max(1, pullUps - 1)]),
+            ]
+            for (step, kg, reps) in plan {
+                if let kg {
+                    context.insert(StepResult(sessionId: session.id, stepId: step.id, setIndex: 0, done: true, actualReps: 10,
+                                              weightKg: kg / 2, exerciseIdAtExecution: step.exerciseId,
+                                              exerciseTitleAtExecution: step.title, setTypeRaw: WorkoutSetType.warmup.storedRawValue))
+                }
+                for (index, count) in reps.enumerated() {
+                    context.insert(StepResult(sessionId: session.id, stepId: step.id, setIndex: index + 1, done: true,
+                                              actualReps: count, weightKg: kg, plannedSetsAtExecution: kg == nil ? 3 : 4,
+                                              exerciseIdAtExecution: step.exerciseId, exerciseTitleAtExecution: step.title))
+                }
+            }
+        }
+        try context.save()
+    }
+}
+
+/// Opens the bench press history directly, as tapping its row would.
+private struct StrengthDetailQAHost: View {
+    @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
+    @Query private var sessions: [Session]
+    @Query private var results: [StepResult]
+    @Query private var steps: [Step]
+
+    var body: some View {
+        let histories = StrengthProgressQuery.histories(steps: steps, sessions: sessions, results: results)
+        if let bench = histories.first(where: { $0.exerciseId == "bench_press" }) {
+            ExerciseStrengthDetailView(history: bench)
+        } else {
+            ProgressView()
+        }
+    }
+}
+/// The Completion screen for the newest strength-fixture workout.
+private struct CompletionRecordsQAHost: View {
+    @Query(sort: [SortDescriptor(\Session.startedAt, order: .reverse)]) private var sessions: [Session]
+    @Query private var results: [StepResult]
+    @Query private var steps: [Step]
+
+    var body: some View {
+        if let latest = sessions.first(where: { $0.routineId == GlassUIVisualQAFixture.strengthRoutineID }) {
+            WorkoutCompletionView(
+                summary: WorkoutCompletionSummary.make(sessionId: latest.id, duration: TimeInterval(latest.totalSeconds),
+                                                       results: results, steps: steps),
+                onDone: {}
+            )
+        } else {
+            ProgressView()
+        }
     }
 }
 #endif

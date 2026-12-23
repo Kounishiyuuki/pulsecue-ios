@@ -2,16 +2,17 @@
 //  WorkoutProgressView.swift
 //  Pulse Cue
 //
-//  The "進捗" detail screen reached from Home. Read-only over History: this
-//  week's volume, and per-exercise recent progress (latest vs previous reps
-//  and a reps-only personal best; for timed exercises, latest / previous /
-//  best workout duration). All figures come from the pure
-//  `WorkoutProgress` derivations, recomputed on appear / History change — not
-//  per body render. No chart, no invented metrics.
+//  The "進捗" screen reached from Home and Training. Read-only over History:
+//  this week's totals and lifted volume, the last eight weeks' volume, recent
+//  personal records, and every exercise trained, each opening its own
+//  strength history (`ExerciseStrengthDetailView`). All figures come from the
+//  pure `WorkoutProgress` / `StrengthProgress` derivations, recomputed on
+//  appear and when History changes — never per body render.
 //
 
 import SwiftUI
 import SwiftData
+import Charts
 
 struct WorkoutProgressView: View {
     @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
@@ -29,19 +30,25 @@ struct WorkoutProgressView: View {
     private var stepResults: [StepResult] { dataScope.scope.visible(allStepResults) }
 
     @State private var summary: HomeProgressSummary = .empty
-    @State private var insights: [ExerciseProgressInsight] = []
+    @State private var histories: [ExerciseStrengthHistory] = []
     @State private var durationInsights: [ExerciseDurationProgressInsight] = []
+    @State private var weeklyVolumes: [WeeklyVolume] = []
+    @State private var recentRecords: [PersonalRecord] = []
+    @State private var searchText = ""
 
     var body: some View {
         ZStack {
             PulseAtmosphericBackground().ignoresSafeArea()
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if summary.hasHistory {
-                        weeklyCard
+                    if !summary.hasHistory {
+                        emptyCard
+                    } else if isSearching {
                         exerciseSection
                     } else {
-                        emptyCard
+                        weeklyCard
+                        if !recentRecords.isEmpty { recordsSection }
+                        exerciseSection
                     }
                     Color.clear.frame(height: 8)
                 }
@@ -51,6 +58,7 @@ struct WorkoutProgressView: View {
         }
         .navigationTitle("進捗")
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "種目を検索")
         .task { recompute() }
         .onChange(of: progressSignature) { _, _ in recompute() }
     }
@@ -65,17 +73,30 @@ struct WorkoutProgressView: View {
             allSessions: allSessions,
             allResults: allStepResults,
             routines: routines,
-            // This screen also renders per-exercise insights, so the reps,
-            // positions and exercise identities they are built from are part
-            // of what "changed" means here.
+            // This screen also renders per-exercise figures, so the reps,
+            // weights, positions and exercise identities they are built from
+            // are part of what "changed" means here.
             allSteps: allSteps
         )
     }
 
     private func recompute() {
         summary = HomeProgressSummary.make(sessions: sessions, results: stepResults, routines: routines)
-        insights = WorkoutProgressQuery.exerciseInsights(steps: allSteps, sessions: sessions, results: stepResults, limit: 8)
-        durationInsights = WorkoutProgressQuery.durationInsights(steps: allSteps, sessions: sessions, results: stepResults, limit: 8)
+        histories = StrengthProgressQuery.histories(steps: allSteps, sessions: sessions, results: stepResults)
+        durationInsights = WorkoutProgressQuery.durationInsights(steps: allSteps, sessions: sessions, results: stepResults, limit: .max)
+        weeklyVolumes = WeeklyVolumeQuery.weeks(steps: allSteps, sessions: sessions, results: stepResults)
+        recentRecords = Array(StrengthProgressQuery.recentRecords(histories: histories).prefix(5))
+    }
+
+    private var isSearching: Bool { !query.isEmpty }
+    private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var visibleHistories: [ExerciseStrengthHistory] {
+        isSearching ? histories.filter { $0.exerciseName.localizedCaseInsensitiveContains(query) } : histories
+    }
+
+    private var visibleDurationInsights: [ExerciseDurationProgressInsight] {
+        isSearching ? durationInsights.filter { $0.exerciseName.localizedCaseInsensitiveContains(query) } : durationInsights
     }
 
     // MARK: - Weekly
@@ -102,6 +123,10 @@ struct WorkoutProgressView: View {
                     }
                     twoByTwo(fixed: true)
                 }
+            }
+            if weeklyVolumes.contains(where: { $0.volumeKg > 0 }) {
+                Divider().opacity(0.4)
+                volumeChart
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -139,55 +164,171 @@ struct WorkoutProgressView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Exercise progress
+    private var thisWeekVolume: Double { weeklyVolumes.last?.volumeKg ?? 0 }
+
+    private var volumeChart: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            // Side by side when it fits; stacked at large sizes, where the
+            // value otherwise broke between the number and "kg".
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    volumeTitle
+                    Spacer(minLength: 8)
+                    volumeValue.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    volumeTitle
+                    volumeValue.lineLimit(1).minimumScaleFactor(0.6)
+                }
+            }
+            .accessibilityElement(children: .combine)
+            Chart(weeklyVolumes) { week in
+                BarMark(
+                    x: .value("週", week.weekStart, unit: .weekOfYear),
+                    y: .value("総ボリューム", week.volumeKg)
+                )
+                .foregroundStyle(week.id == weeklyVolumes.last?.id ? AppTheme.accent : AppTheme.accent.opacity(0.35))
+                .cornerRadius(3)
+                .accessibilityLabel(Self.weekLabel(week.weekStart))
+                .accessibilityValue("\(SetWeight.number(week.volumeKg))キログラム、\(week.workoutCount)回")
+            }
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .weekOfYear, count: 2)) { _ in
+                    AxisValueLabel(format: .dateTime.month(.defaultDigits).day(), centered: true)
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
+                    AxisGridLine().foregroundStyle(.secondary.opacity(0.2))
+                    AxisValueLabel {
+                        if let kg = value.as(Double.self) { Text(Self.compactKg(kg)) }
+                    }
+                }
+            }
+            .frame(height: dynamicTypeSize.isAccessibilitySize ? 180 : 120)
+            .accessibilityLabel("直近8週間の総ボリューム")
+            Text("ウォームアップとドロップを含む、重量 × 回数の合計です。")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var volumeTitle: some View {
+        Text("総ボリューム").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+    }
+
+    private var volumeValue: some View {
+        Text(WorkoutCompletionSummary.volumeText(thisWeekVolume)).font(.headline.monospacedDigit())
+    }
+
+    static func weekLabel(_ start: Date) -> String {
+        "\(start.formatted(.dateTime.month(.defaultDigits).day()))からの週"
+    }
+
+    /// "7.5k" from 1,000 up so the axis stays narrow; exact values are in the
+    /// header and in VoiceOver.
+    static func compactKg(_ kg: Double) -> String {
+        kg >= 1_000 ? "\(SetWeight.number((kg / 100).rounded() / 10))k" : SetWeight.number(kg.rounded())
+    }
+
+    // MARK: - Records
+
+    private var recordsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PulseSectionHeader("最近の自己ベスト", icon: "trophy")
+            VStack(spacing: 10) {
+                ForEach(recentRecords) { record in
+                    PersonalRecordRow(record: record)
+                }
+            }
+        }
+    }
+
+    // MARK: - Exercises
 
     private var exerciseSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             PulseSectionHeader("種目の進捗", icon: "chart.line.uptrend.xyaxis")
+            if visibleHistories.isEmpty && visibleDurationInsights.isEmpty {
+                Text(isSearching ? "「\(query)」に一致する種目はありません。" : "回数を記録した種目がまだありません。")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .pulseCard()
+            }
             VStack(spacing: 12) {
-                ForEach(insights) { insight in
-                    exerciseRow(insight)
+                ForEach(visibleHistories) { history in
+                    NavigationLink {
+                        ExerciseStrengthDetailView(history: history)
+                    } label: {
+                        strengthRow(history)
+                    }
+                    .buttonStyle(.plain)
                 }
-                ForEach(durationInsights) { insight in
+                ForEach(visibleDurationInsights) { insight in
                     durationRow(insight)
                 }
             }
         }
     }
 
-    private func exerciseRow(_ insight: ExerciseProgressInsight) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func strengthRow(_ history: ExerciseStrengthHistory) -> some View {
+        let metric = history.primaryMetric
+        let latest = history.points.last { $0.value(metric) != nil }?.value(metric)
+        let best = history.best(metric)?.value(metric)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Text(insight.exerciseName)
+                Text(history.exerciseName)
                     .font(.headline)
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                trendTag(insight.trend)
+                trendTag(history.trend(metric))
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
-            // Side by side when it fits; stacked otherwise — at accessibility
-            // sizes and on a narrow phone, "10 / 10 / 10 回" broke mid-value
-            // (#318).
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    repsMeta(insight)
+                    strengthMeta(metric: metric, latest: latest, history: history)
                     Spacer(minLength: 8)
-                    bestBadge(insight)
+                    if let best { bestBadge(metric: metric, value: best) }
                 }
-                // The last resort: here a value may wrap rather than run off
-                // the card (a five-set "10 / 10 / 10 / 10 / 10 回" at AX5).
                 VStack(alignment: .leading, spacing: 6) {
-                    repsMeta(insight, wraps: true)
-                    bestBadge(insight).fixedSize(horizontal: false, vertical: true)
+                    strengthMeta(metric: metric, latest: latest, history: history, wraps: true)
+                    if let best { bestBadge(metric: metric, value: best).fixedSize(horizontal: false, vertical: true) }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .pulseCard()
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("推移と自己ベストを表示します")
     }
 
-    /// A timed exercise: per-workout totals instead of rep lists, laid out
-    /// like `exerciseRow`.
+    @ViewBuilder
+    private func strengthMeta(metric: StrengthMetric, latest: Double?, history: ExerciseStrengthHistory, wraps: Bool = false) -> some View {
+        if let latest {
+            metaLabel(metric.title, StrengthFormat.value(latest, metric), wraps: wraps)
+        }
+        metaLabel("最終", history.lastTrained.formatted(.dateTime.month(.defaultDigits).day()), wraps: wraps)
+    }
+
+    private func bestBadge(metric: StrengthMetric, value: Double) -> some View {
+        Text("ベスト \(StrengthFormat.value(value, metric))")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(AppTheme.accent)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Capsule().fill(AppTheme.accentSoft))
+            .fixedSize()
+    }
+
+    /// A timed exercise: per-workout totals instead of strength figures.
     private func durationRow(_ insight: ExerciseDurationProgressInsight) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -197,7 +338,6 @@ struct WorkoutProgressView: View {
                 Spacer(minLength: 8)
                 trendTag(insight.trend)
             }
-            // As the reps row: one line when it fits, stacked otherwise.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     durationMeta(insight)
@@ -215,10 +355,6 @@ struct WorkoutProgressView: View {
         .pulseCard()
     }
 
-    private func repsText(_ reps: [Int]) -> String {
-        reps.map(String.init).joined(separator: " / ") + " 回"
-    }
-
     @ViewBuilder
     private func durationMeta(_ insight: ExerciseDurationProgressInsight, wraps: Bool = false) -> some View {
         metaLabel("最新", SetDuration.text(insight.latestSeconds), wraps: wraps)
@@ -234,23 +370,6 @@ struct WorkoutProgressView: View {
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background(Capsule().fill(AppTheme.accentSoft))
             .fixedSize()
-    }
-
-    private func bestBadge(_ insight: ExerciseProgressInsight) -> some View {
-        Text("最多 \(insight.personalBestReps) 回")
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(AppTheme.accent)
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(Capsule().fill(AppTheme.accentSoft))
-            .fixedSize()
-    }
-
-    @ViewBuilder
-    private func repsMeta(_ insight: ExerciseProgressInsight, wraps: Bool = false) -> some View {
-        metaLabel("最新", repsText(insight.latestReps), wraps: wraps)
-        if let previous = insight.previousReps {
-            metaLabel("前回", repsText(previous), wraps: wraps)
-        }
     }
 
     /// Unwrapped so the layouts above can tell when a row does not fit;
@@ -296,5 +415,82 @@ struct WorkoutProgressView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
         .pulseCard()
+    }
+}
+
+// MARK: - Shared formatting and rows
+
+enum StrengthFormat {
+    /// "93.3 kg", "6,420 kg", "12 回".
+    static func value(_ value: Double, _ metric: StrengthMetric) -> String {
+        switch metric {
+        case .estimatedOneRepMax, .topWeight: return SetWeight.display(value)
+        case .volume: return WorkoutCompletionSummary.volumeText(value)
+        case .bestReps: return "\(Int(value)) 回"
+        }
+    }
+
+    /// What VoiceOver reads for a value.
+    static func spoken(_ value: Double, _ metric: StrengthMetric) -> String {
+        metric == .bestReps ? "\(Int(value))回" : "\(SetWeight.number(value))キログラム"
+    }
+
+    /// "80 kg × 5" for a top-weight record, the plain value otherwise.
+    static func recordValue(_ record: PersonalRecord) -> String {
+        if record.metric == .topWeight, let reps = record.reps {
+            return "\(SetWeight.display(record.value)) × \(reps)"
+        }
+        return value(record.value, record.metric)
+    }
+}
+
+/// One personal record: exercise, metric, new value and the best it beat.
+struct PersonalRecordRow: View {
+    let record: PersonalRecord
+    var showsDate = true
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "trophy.fill")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(AppTheme.accent)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(AppTheme.accentSoft))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(record.exerciseName)
+                    .font(.subheadline.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Text(StrengthFormat.recordValue(record))
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(.primary)
+                .multilineTextAlignment(.trailing)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .pulseCard()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(record.exerciseName)、\(record.metric.title)の自己ベスト")
+        .accessibilityValue(spokenValue)
+    }
+
+    private var detail: String {
+        var parts = ["\(record.metric.title)", "前回ベスト \(StrengthFormat.value(record.previousBest, record.metric))"]
+        if showsDate { parts.append(record.date.formatted(.dateTime.month(.defaultDigits).day())) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var spokenValue: String {
+        var text = StrengthFormat.spoken(record.value, record.metric)
+        if record.metric == .topWeight, let reps = record.reps { text += "、\(reps)回" }
+        text += "。前回ベストは\(StrengthFormat.spoken(record.previousBest, record.metric))"
+        if showsDate { text += "、\(record.date.formatted(.dateTime.month(.defaultDigits).day()))" }
+        return text
     }
 }

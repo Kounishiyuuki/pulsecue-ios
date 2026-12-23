@@ -8,8 +8,9 @@
 //  callers fetch the snapshots once (on screen appear / History change) and
 //  hand them to these functions — never per body render.
 //
-//  Weight is not tracked anywhere, so every figure here is count / reps /
-//  duration based. Nothing is invented (no calories, no "muscle growth").
+//  Every figure here is count / reps / duration based; strength figures from
+//  recorded weights live in `StrengthProgress`. Nothing is invented (no
+//  calories, no "muscle growth").
 //
 
 import Foundation
@@ -243,6 +244,8 @@ enum WorkoutProgressQuery {
         let done: Bool
         let actualReps: Int?
         let actualDurationSeconds: Int?
+        /// The strength figures on the Progress screen are built from it.
+        let weightKg: Double?
         let sessionId: UUID
         let stepId: UUID
         let setIndex: Int
@@ -273,6 +276,7 @@ enum WorkoutProgressQuery {
                     done: $0.done,
                     actualReps: $0.actualReps,
                     actualDurationSeconds: $0.actualDurationSeconds,
+                    weightKg: $0.weightKg,
                     sessionId: $0.sessionId,
                     stepId: $0.stepId,
                     setIndex: $0.setIndex,

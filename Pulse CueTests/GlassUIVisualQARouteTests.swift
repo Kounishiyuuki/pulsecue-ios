@@ -63,6 +63,9 @@ struct GlassUIVisualQARouteTests {
             "sync-conflict-detail",
             "ai-coach",
             "machine-candidate-preview",
+            "progress-strength",
+            "progress-strength-detail",
+            "workout-completion-records",
         ])
         for route in GlassUIVisualQARoute.allCases {
             let args = ["Pulse Cue", argument, route.rawValue]
