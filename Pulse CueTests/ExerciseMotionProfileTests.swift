@@ -237,3 +237,113 @@ struct ExerciseMotionProfileTests {
         #expect(abs(pos(e, 0, .rightFoot).z - pos(e, 1, .rightFoot).z) < 0.0001)
     }
 }
+
+// MARK: - Body mesh and muscle highlight
+
+@MainActor
+struct MannequinMuscleTests {
+
+    @Test
+    func everyGuidedExerciseNamesItsMusclesAndNothingElseGuesses() {
+        for profile in ExerciseMotionLibrary.all {
+            let map = MuscleMap.forExercise(profile.exerciseId)
+            #expect(map != nil, "\(profile.exerciseId.rawValue) has no muscle map")
+            guard let map else { continue }
+            #expect(!map.primary.isEmpty)
+            #expect(Set(map.primary).isDisjoint(with: map.secondary))
+        }
+        #expect(MuscleMap.forExercise(ExerciseID(rawValue: "barbell_squat")) == nil)
+    }
+
+    @Test
+    func theMapsMatchTheMovements() {
+        #expect(MuscleMap.forExercise(ExerciseID(rawValue: "machine_chest_press"))?.primary == [.pectorals])
+        #expect(MuscleMap.forExercise(ExerciseID(rawValue: "lat_pulldown"))?.primary == [.lats])
+        #expect(MuscleMap.forExercise(ExerciseID(rawValue: "leg_curl"))?.primary == [.hamstrings])
+        #expect(MuscleMap.forExercise(ExerciseID(rawValue: "machine_lateral_raise"))?.primary == [.sideDelts])
+        #expect(MuscleMap.forExercise(ExerciseID(rawValue: "cable_triceps_pushdown"))?.primary == [.triceps])
+    }
+
+    @Test
+    func aPrimaryRoleWinsOverASecondaryOne() {
+        let map = MuscleMap(primary: [.lats], secondary: [.lats, .biceps])
+        #expect(map.roles[.lats] == .primary)
+        #expect(map.roles[.biceps] == .secondary)
+    }
+
+    @Test
+    func everyBodySegmentIsAClosedOutwardFacingSurface() {
+        for segment in MannequinFactory.segments {
+            let mesh = MannequinFactory.loft(segment.rings)
+            #expect(mesh.positions.count == segment.rings.count * MannequinFactory.ringSides)
+            #expect(mesh.indices.count == (segment.rings.count - 1) * MannequinFactory.ringSides * 6)
+            #expect(mesh.indices.allSatisfy { Int($0) < mesh.positions.count })
+            #expect(mesh.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite })
+            for (i, (p, n)) in zip(mesh.positions, mesh.normals).enumerated() {
+                // Away from the ring's own centre.
+                let ring = segment.rings[i / MannequinFactory.ringSides]
+                #expect(simd_dot(SIMD2(p.x, p.z - ring.z), SIMD2(n.x, n.z)) >= -0.0001)
+            }
+            // Triangles wind counter-clockwise seen from outside.
+            for t in stride(from: 0, to: mesh.indices.count, by: 3) {
+                let a = mesh.positions[Int(mesh.indices[t])], b = mesh.positions[Int(mesh.indices[t + 1])]
+                let c = mesh.positions[Int(mesh.indices[t + 2])]
+                let face = simd_cross(b - a, c - a)
+                let ring = segment.rings[Int(mesh.indices[t]) / MannequinFactory.ringSides]
+                let centre = (a + b + c) / 3 - SIMD3(0, 0, ring.z)
+                guard simd_length(face) > 1e-9, simd_length(SIMD2(centre.x, centre.z)) > 0.01 else { continue }
+                #expect(simd_dot(SIMD2(face.x, face.z), SIMD2(centre.x, centre.z)) > -1e-7)
+            }
+        }
+    }
+
+    @Test
+    func everyMuscleShellSitsOnItsBoneAndOutsideTheBody() {
+        let bodies = Dictionary(MannequinFactory.segments.map { ($0.joint, $0.rings) }, uniquingKeysWith: { a, _ in a })
+        for region in MuscleRegion.allCases {
+            let shells = MannequinFactory.shells(for: region)
+            #expect(!shells.isEmpty, "\(region) has no shell")
+            for shell in shells {
+                #expect(shell.ranges.count == shell.rings.count)
+                let body = bodies[shell.joint] ?? []
+                for ring in shell.rings {
+                    guard let lower = body.filter({ $0.y <= ring.y }).max(by: { $0.y < $1.y }),
+                          let upper = body.filter({ $0.y >= ring.y }).min(by: { $0.y < $1.y }) else { continue }
+                    #expect(ring.rx >= min(lower.rx, upper.rx))
+                    #expect(ring.rz >= min(lower.rz, upper.rz))
+                }
+            }
+        }
+    }
+
+    @Test
+    func rightSideShellsMirrorTheLeft() {
+        let left = MannequinFactory.outline(center: 0.31, halfWidths: [0.1, 0.2], count: 2)
+        let right = MannequinFactory.mirrorAngles(left)
+        for (l, r) in zip(left, right) {
+            #expect(abs(cos(l.lowerBound) + cos(r.upperBound)) < 1e-5)
+            #expect(abs(sin(l.lowerBound) - sin(r.upperBound)) < 1e-5)
+        }
+        let biceps = MannequinFactory.shells(for: .biceps)
+        #expect(Set(biceps.map(\.joint)) == [.leftUpperArm, .rightUpperArm])
+    }
+
+    @Test
+    func buildingTheMannequinIsCheap() {
+        let triangles = MannequinFactory.segments.reduce(0) { $0 + MannequinFactory.loft($1.rings).indices.count / 3 }
+        let clock = ContinuousClock()
+        var built: MannequinFactory.Mannequin?
+        let elapsed = clock.measure {
+            built = MannequinFactory.makeMannequin(muscles: MuscleMap.forExercise(ExerciseID(rawValue: "lat_pulldown")) ?? .none)
+        }
+        print("MannequinMuscleTests: body triangles \(triangles), build \(elapsed)")
+        #expect(built?.joints.count == MannequinSkeleton.bones.count)
+        #expect(triangles < 10_000)
+        #expect(elapsed < .seconds(2))
+    }
+
+    @Test
+    func theLegendNamesMusclesByRole() {
+        #expect(MuscleLegend.names([.upperBack, .biceps]) == "僧帽筋・菱形筋、上腕二頭筋")
+    }
+}

@@ -113,6 +113,9 @@ struct ExerciseGuideView: View {
                             if failed { instructionsExpanded = true }
                         }
                     )
+                    if let muscles = MuscleMap.forExercise(motionProfile.exerciseId) {
+                        MuscleLegend(map: muscles)
+                    }
                 }
 
                 instructionsDisclosure(guide)
@@ -349,5 +352,43 @@ private struct FlowChips: View {
                     .foregroundStyle(AppTheme.accent)
             }
         }
+    }
+}
+
+/// Names the highlighted muscles by role. The marks differ in shape (filled
+/// vs. outlined) as well as tint, and every name is spelled out, so the
+/// highlight never has to be read from color alone.
+struct MuscleLegend: View {
+    let map: MuscleMap
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            row(title: "主働筋", regions: map.primary, mark: "circle.fill", tint: AppTheme.accent)
+            if !map.secondary.isEmpty {
+                row(title: "補助筋", regions: map.secondary, mark: "circle.dashed", tint: AppTheme.accent.opacity(0.7))
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pulseCard(padding: 14)
+    }
+
+    private func row(title: String, regions: [MuscleRegion], mark: String, tint: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: mark)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+            Text(Self.names(regions))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    static func names(_ regions: [MuscleRegion]) -> String {
+        regions.map(\.displayName).joined(separator: "、")
     }
 }

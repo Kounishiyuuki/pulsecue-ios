@@ -70,7 +70,15 @@ final class Exercise3DSceneController: ObservableObject {
         self.reduceMotion = reduceMotion
         self.simulateFailure = simulateFailure
         self.camera = profile.preferredCamera
-        let state = OrbitCameraState.default(for: profile.preferredCamera)
+        var state = OrbitCameraState.default(for: profile.preferredCamera)
+        #if DEBUG
+        // Screenshot review only: `-pulsecue-ui-test-azimuth <degrees>` sets
+        // the same angle for every exercise (e.g. 180 = from behind).
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-pulsecue-ui-test-azimuth"), i + 1 < args.count, let degrees = Float(args[i + 1]) {
+            state.azimuth = degrees * .pi / 180
+        }
+        #endif
         self.cameraState = state
         if let staticProgress {
             // DEBUG screenshot mode: freeze at a fixed progress, paused.
@@ -102,7 +110,7 @@ final class Exercise3DSceneController: ObservableObject {
         let anchor = AnchorEntity(world: .zero)
 
         // Mannequin.
-        let mannequin = MannequinFactory.makeMannequin()
+        let mannequin = MannequinFactory.makeMannequin(muscles: MuscleMap.forExercise(profile.exerciseId) ?? .none)
         joints = mannequin.joints
         anchor.addChild(mannequin.root)
 
