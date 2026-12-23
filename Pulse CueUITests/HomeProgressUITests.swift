@@ -34,9 +34,24 @@ final class HomeProgressUITests: XCTestCase {
         let app = launch(route: "progress")
         XCTAssertTrue(app.staticTexts["今週"].waitForExistence(timeout: 12), "weekly summary not shown")
         XCTAssertTrue(app.staticTexts["種目の進捗"].waitForExistence(timeout: 6), "exercise progress section not shown")
-        // At least one exercise row with a personal-best chip.
-        let pb = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "最多")).firstMatch
-        XCTAssertTrue(pb.waitForExistence(timeout: 6), "no exercise progress row shown")
+        // An exercise row opens that exercise's history.
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "チェストプレス")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 6), "no exercise progress row shown")
+        row.tap()
+        XCTAssertTrue(app.navigationBars["チェストプレス"].waitForExistence(timeout: 6), "exercise history did not open")
+        XCTAssertTrue(app.staticTexts["自己ベスト"].waitForExistence(timeout: 6), "personal bests not shown")
+    }
+
+    @MainActor
+    func testProgressWithWeightsShowsVolumeRecordsAndStrengthHistory() throws {
+        let app = launch(route: "progress-strength")
+        XCTAssertTrue(app.staticTexts["総ボリューム"].waitForExistence(timeout: 12), "weekly volume not shown")
+        XCTAssertTrue(app.staticTexts["最近の自己ベスト"].waitForExistence(timeout: 6), "recent records not shown")
+        let bench = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "ベンチプレス")).firstMatch
+        XCTAssertTrue(bench.waitForExistence(timeout: 6), "bench press row not shown")
+        bench.tap()
+        XCTAssertTrue(app.navigationBars["ベンチプレス"].waitForExistence(timeout: 6), "bench press history did not open")
+        XCTAssertTrue(app.buttons["最大重量"].waitForExistence(timeout: 6), "metric picker not shown")
     }
 }
 

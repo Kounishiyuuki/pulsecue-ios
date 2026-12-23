@@ -15,6 +15,7 @@
 //
 
 import SwiftUI
+import SwiftData
 
 struct WorkoutCompletionView: View {
     let summary: WorkoutCompletionSummary
@@ -31,6 +32,7 @@ struct WorkoutCompletionView: View {
             VStack(spacing: 24) {
                 headline
                 metrics
+                CompletionRecordsSection(sessionId: summary.sessionId)
                 if let finalSet { finalSetRow(finalSet) }
                 // At accessibility sizes the metrics are taller than the
                 // screen, so a floating CTA would sit on top of a half-cut
@@ -216,4 +218,41 @@ struct WorkoutCompletionView: View {
         )
     }
     .pulsePreferredColorScheme()
+    .environmentObject(WorkoutDataScopeResolver(fixed: .guest))
+    .modelContainer(for: [Session.self, StepResult.self, Step.self], inMemory: true)
+}
+
+/// The personal records this workout set, if any. Reads History itself so
+/// the Runner and Free Workout hand over nothing new; the finished session is
+/// already saved when this appears. Computed in `body` rather than a `.task`:
+/// with no records the section is empty, and an empty view's task may never
+/// run. The screen renders a handful of times, so this is cheap.
+private struct CompletionRecordsSection: View {
+    let sessionId: UUID
+
+    @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
+    @Query private var allSessions: [Session]
+    @Query private var allStepResults: [StepResult]
+    @Query private var allSteps: [Step]
+
+    var body: some View {
+        let histories = StrengthProgressQuery.histories(
+            steps: allSteps,
+            sessions: dataScope.scope.visible(allSessions),
+            results: dataScope.scope.visible(allStepResults)
+        )
+        let records = StrengthProgressQuery.records(in: sessionId, histories: histories)
+        if !records.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("自己ベスト更新", systemImage: "trophy.fill")
+                    .font(.headline)
+                    .foregroundStyle(AppTheme.accent)
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(records) { record in
+                    PersonalRecordRow(record: record, showsDate: false)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
 }
