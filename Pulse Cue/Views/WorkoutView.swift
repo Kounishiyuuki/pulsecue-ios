@@ -115,7 +115,7 @@ struct RoutineLibrarySection: View {
     private var searchBar: some View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("ルーティン名を検索", text: $searchText)
+            TextField("ルーティン名・種目名で検索", text: $searchText)
                 .submitLabel(.search)
             if !searchText.isEmpty {
                 Button { searchText = "" } label: {
@@ -398,9 +398,9 @@ struct RoutineLibrarySection: View {
     private var savedRoutines: [Routine] { RoutineLibrary.startable(from: routines) }
 
     private var filteredRoutines: [Routine] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return savedRoutines }
-        return savedRoutines.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        guard !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return savedRoutines }
+        let steps = stepsByRoutine
+        return savedRoutines.filter { RoutineLibrary.matches($0, steps: steps[$0.id] ?? [], query: searchText) }
     }
     private var pinnedRoutines: [Routine] { orderStore.ordered(routines: filteredRoutines.filter(\.isPinned), pinned: true) }
     private var regularRoutines: [Routine] { orderStore.ordered(routines: filteredRoutines.filter { !$0.isPinned }, pinned: false) }

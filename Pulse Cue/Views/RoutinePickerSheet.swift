@@ -103,7 +103,7 @@ struct RoutinePickerSheet: View {
         HStack(spacing: 10) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField("ルーティン名を検索", text: $searchText)
+            TextField("ルーティン名・種目名で検索", text: $searchText)
                 .submitLabel(.search)
             if !searchText.isEmpty {
                 Button { searchText = "" } label: {
@@ -325,7 +325,8 @@ struct RoutinePickerSheet: View {
 
     private var filteredRoutines: [Routine] {
         guard !trimmedSearch.isEmpty else { return savedRoutines }
-        return savedRoutines.filter { $0.name.localizedCaseInsensitiveContains(trimmedSearch) }
+        let steps = stepsByRoutine
+        return savedRoutines.filter { RoutineLibrary.matches($0, steps: steps[$0.id] ?? [], query: trimmedSearch) }
     }
     private var pinnedRoutines: [Routine] { orderStore.ordered(routines: filteredRoutines.filter(\.isPinned), pinned: true) }
     private var otherRoutines: [Routine] { orderStore.ordered(routines: filteredRoutines.filter { !$0.isPinned }, pinned: false) }
