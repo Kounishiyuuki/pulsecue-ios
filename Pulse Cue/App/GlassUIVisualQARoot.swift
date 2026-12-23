@@ -58,6 +58,10 @@ enum GlassUIVisualQARoute: String, CaseIterable {
     case progressStrengthDetail = "progress-strength-detail"
     /// The latest strength workout's Completion screen, with its records.
     case workoutCompletionRecords = "workout-completion-records"
+    /// マイページ → データの管理.
+    case dataManagement = "data-management"
+    /// The restore preview for a backup of the fixture with two new workouts.
+    case restorePreview = "restore-preview"
 }
 
 /// An isolated root that seeds only its in-memory container. It never reaches
@@ -109,6 +113,10 @@ struct GlassUIVisualQARoot: View {
             switch route {
             case .home:
                 ScreenshotHomeHost(modelContext: modelContext)
+            case .dataManagement:
+                DataManagementView()
+            case .restorePreview:
+                RestorePreviewQAHost()
             case .progress, .progressStrength:
                 NavigationStack { WorkoutProgressView() }
             case .progressStrengthDetail:
@@ -1066,6 +1074,37 @@ private struct CompletionRecordsQAHost: View {
             )
         } else {
             ProgressView()
+        }
+    }
+}
+
+/// A restore preview built from the fixture's own backup, with two workouts
+/// given new ids so the preview has something to add.
+private struct RestorePreviewQAHost: View {
+    @Environment(\.modelContext) private var modelContext
+    @State private var plan: LocalBackupRestorePlan?
+
+    var body: some View {
+        NavigationStack {
+            if let plan {
+                RestorePreviewView(plan: plan, onCancel: {}, onRestore: {})
+            } else {
+                ProgressView()
+            }
+        }
+        .task {
+            guard var payload = try? LocalBackupExporter.payload(context: modelContext, scope: .guest) else { return }
+            for index in payload.sessions.indices.prefix(2) {
+                let old = payload.sessions[index].id, new = UUID()
+                payload.sessions[index].id = new
+                for r in payload.setResults.indices where payload.setResults[r].sessionId == old {
+                    payload.setResults[r].sessionId = new
+                    payload.setResults[r].id = UUID()
+                }
+            }
+            guard let data = try? LocalBackupCodec.encode(payload, owner: .guest, createdAt: .now, appVersion: "1.2 (QA)"),
+                  let envelope = try? LocalBackupCodec.decode(data) else { return }
+            plan = try? LocalBackupRestore.plan(envelope, context: modelContext, scope: .guest)
         }
     }
 }
