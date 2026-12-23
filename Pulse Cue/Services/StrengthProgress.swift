@@ -77,7 +77,12 @@ enum StrengthMetric: String, CaseIterable, Identifiable {
 
     /// What can be shown for an exercise judged this way.
     static func available(for evaluation: StrengthEvaluation) -> [StrengthMetric] {
-        evaluation.judgesLoad ? [.estimatedOneRepMax, .topWeight, .volume, .bestReps] : [.bestReps, .volume]
+        switch evaluation {
+        case .load: return [.estimatedOneRepMax, .topWeight, .volume, .bestReps]
+        case .bodyweight: return [.bestReps, .volume]
+        // Assistance never counts toward volume, so the tab would always be empty.
+        case .assisted: return [.bestReps]
+        }
     }
 }
 
@@ -340,18 +345,23 @@ enum WeeklyVolumeQuery {
         guard let first = starts.first else { return [] }
         let completed = sessions.filter { $0.status == .completed && $0.startedAt >= first && $0.startedAt < current.end }
         let resultsBySession = Dictionary(grouping: results.filter { $0.done }, by: \.sessionId)
+        // Built once: `WorkoutCompletionSummary.make` would rebuild it per session.
+        let stepById = Dictionary(steps.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var volume: [Date: Double] = [:]
         var workouts: [Date: Int] = [:]
         for session in completed {
             guard let week = calendar.dateInterval(of: .weekOfYear, for: session.startedAt)?.start else { continue }
-            let summary = WorkoutCompletionSummary.make(
-                sessionId: session.id,
-                duration: TimeInterval(session.totalSeconds),
-                results: resultsBySession[session.id] ?? [],
-                steps: steps
-            )
-            volume[week, default: 0] += summary.totalVolumeKg
+            // The Completion screen's rule (`WorkoutCompletionSummary.make`).
+            var sessionVolume = 0.0
+            for result in resultsBySession[session.id] ?? [] {
+                let exerciseId = result.exerciseIdAtExecution ?? stepById[result.stepId]?.exerciseId
+                guard WorkoutSetSemantics.countsReps(exerciseId: exerciseId), let reps = result.actualReps,
+                      let weight = WorkoutSetSemantics.volumeWeight(exerciseId: exerciseId, weightKg: result.weightKg)
+                else { continue }
+                sessionVolume += weight * Double(max(0, reps))
+            }
+            volume[week, default: 0] += (sessionVolume * 100).rounded() / 100
             workouts[week, default: 0] += 1
         }
         return starts.map { start in

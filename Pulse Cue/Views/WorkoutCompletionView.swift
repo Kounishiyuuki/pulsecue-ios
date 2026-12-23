@@ -224,9 +224,10 @@ struct WorkoutCompletionView: View {
 
 /// The personal records this workout set, if any. Reads History itself so
 /// the Runner and Free Workout hand over nothing new; the finished session is
-/// already saved when this appears. Computed in `body` rather than a `.task`:
-/// with no records the section is empty, and an empty view's task may never
-/// run. The screen renders a handful of times, so this is cheap.
+/// already saved when this appears. Computed once per session in a `.task` on
+/// a `VStack`, which exists even when empty (a task on an empty `Group` may
+/// never run), so later store changes such as a sync do not recompute all of
+/// History while the screen is up.
 private struct CompletionRecordsSection: View {
     let sessionId: UUID
 
@@ -234,16 +235,11 @@ private struct CompletionRecordsSection: View {
     @Query private var allSessions: [Session]
     @Query private var allStepResults: [StepResult]
     @Query private var allSteps: [Step]
+    @State private var records: [PersonalRecord] = []
 
     var body: some View {
-        let histories = StrengthProgressQuery.histories(
-            steps: allSteps,
-            sessions: dataScope.scope.visible(allSessions),
-            results: dataScope.scope.visible(allStepResults)
-        )
-        let records = StrengthProgressQuery.records(in: sessionId, histories: histories)
-        if !records.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
+            if !records.isEmpty {
                 Label("自己ベスト更新", systemImage: "trophy.fill")
                     .font(.headline)
                     .foregroundStyle(AppTheme.accent)
@@ -252,7 +248,15 @@ private struct CompletionRecordsSection: View {
                     PersonalRecordRow(record: record, showsDate: false)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: sessionId) {
+            let histories = StrengthProgressQuery.histories(
+                steps: allSteps,
+                sessions: dataScope.scope.visible(allSessions),
+                results: dataScope.scope.visible(allStepResults)
+            )
+            records = StrengthProgressQuery.records(in: sessionId, histories: histories)
         }
     }
 }

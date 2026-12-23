@@ -93,6 +93,7 @@ struct StrengthProgressTests {
         #expect(assist.evaluation == .assisted)
         #expect(assist.latest?.volumeKg == 0)
         #expect(assist.primaryMetric == .bestReps)
+        #expect(assist.metrics == [.bestReps])
     }
 
     @Test

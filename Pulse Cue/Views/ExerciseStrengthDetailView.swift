@@ -113,7 +113,11 @@ struct ExerciseStrengthDetailView: View {
 
     private var chart: some View {
         let points = chartPoints
-        let bestId = points.max { $0.value(selectedMetric)! < $1.value(selectedMetric)! }?.id
+        // Earliest wins a tie, as on the best cards and in the records.
+        let bestId = points.max { lhs, rhs in
+            let l = lhs.value(selectedMetric)!, r = rhs.value(selectedMetric)!
+            return l != r ? l < r : lhs.date > rhs.date
+        }?.id
         let values = points.compactMap { $0.value(selectedMetric) }
         let lower = values.min() ?? 0, upper = values.max() ?? 1
         let pad = max((upper - lower) * 0.15, selectedMetric == .bestReps ? 1 : 2.5)
@@ -123,8 +127,9 @@ struct ExerciseStrengthDetailView: View {
                 .foregroundStyle(AppTheme.accent)
                 .interpolationMethod(.monotone)
             PointMark(x: .value("日付", point.date), y: .value(selectedMetric.title, value))
-                .foregroundStyle(point.id == bestId ? Color.yellow : AppTheme.accent)
-                .symbolSize(point.id == bestId ? 80 : 30)
+                // Primary reads in both appearances; size, not color alone, marks the best.
+                .foregroundStyle(point.id == bestId ? Color.primary : AppTheme.accent)
+                .symbolSize(point.id == bestId ? 110 : 30)
                 .accessibilityLabel(point.date.formatted(.dateTime.year().month(.defaultDigits).day()))
                 .accessibilityValue(StrengthFormat.spoken(value, selectedMetric) + (point.id == bestId ? "、ベスト" : ""))
         }
