@@ -33,6 +33,22 @@ enum FormGuideBody {
         let entity: ModelEntity
         /// `entity.jointTransforms` index for each driven joint.
         let jointIndex: [(ExerciseJoint, Int)]
+        /// Finger joints: index, name and rest offset. Posed once per grip;
+        /// `apply` leaves them as they are.
+        let fingers: [(index: Int, name: String, rest: SIMD3<Float>)]
+
+        func setGrip(_ grip: HandGrip) {
+            let pose = FormGuideHandRig.pose(grip)
+            var transforms = entity.jointTransforms
+            for finger in fingers {
+                transforms[finger.index] = Transform(
+                    scale: .one,
+                    rotation: FormGuideBody.fingerRotation(finger.name, pose: pose),
+                    translation: finger.rest
+                )
+            }
+            entity.jointTransforms = transforms
+        }
 
         func apply(_ pose: ExercisePose) {
             var transforms = entity.jointTransforms
@@ -58,17 +74,40 @@ enum FormGuideBody {
 
     private static var template: ModelEntity?
 
-    static func makeInstance(muscles: MuscleMap, dark: Bool) throws -> Instance {
+    static func makeInstance(muscles: MuscleMap, dark: Bool, grip: HandGrip = .handle) throws -> Instance {
         let base = try loadTemplate()
         let entity = base.clone(recursive: true)
         var index: [(ExerciseJoint, Int)] = []
+        var fingers: [(index: Int, name: String, rest: SIMD3<Float>)] = []
+        let rest = entity.jointTransforms
         for (i, name) in entity.jointNames.enumerated() {
             let leaf = name.split(separator: "/").last.map(String.init) ?? name
-            guard let joint = ExerciseJoint(rawValue: leaf) else { throw LoadError.unknownJoint(name) }
-            index.append((joint, i))
+            if let joint = ExerciseJoint(rawValue: leaf) {
+                index.append((joint, i))
+            } else if FormGuideHandRig.axes[leaf] != nil {
+                fingers.append((i, leaf, rest[i].translation))
+            } else {
+                throw LoadError.unknownJoint(name)
+            }
         }
         entity.model?.materials = [try material(muscles: muscles, dark: dark)]
-        return Instance(entity: entity, jointIndex: index)
+        let instance = Instance(entity: entity, jointIndex: index, fingers: fingers)
+        instance.setGrip(grip)
+        return instance
+    }
+
+    /// Local rotation of a finger joint ("leftIndex2") for a grip: flexion
+    /// about the joint's own axis, plus the thumb's spread at its base.
+    static func fingerRotation(_ name: String, pose: FormGuideHandRig.Pose) -> simd_quatf {
+        guard let axes = FormGuideHandRig.axes[name], let segment = Int(String(name.last ?? "0")),
+              (1...3).contains(segment) else { return simd_quatf(ix: 0, iy: 0, iz: 0, r: 1) }
+        let finger = name.drop { $0.isLowercase }.dropLast().lowercased()
+        let flex = pose.flex[finger]?[segment - 1] ?? 0
+        var q = simd_quatf(angle: flex, axis: simd_normalize(axes.flex))
+        if finger == "thumb", segment == 1 {
+            q = simd_quatf(angle: pose.thumbSpread, axis: simd_normalize(axes.spread)) * q
+        }
+        return q
     }
 
     static func setAppearance(of instance: Instance, muscles: MuscleMap, dark: Bool) throws {

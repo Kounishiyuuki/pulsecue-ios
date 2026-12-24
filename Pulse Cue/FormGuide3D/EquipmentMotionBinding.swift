@@ -54,7 +54,7 @@ enum EquipmentMotionBinding {
             case .gripAtHand(let joint):
                 // The handle runs through the closed fist (hand-local Z).
                 contact.entity.position = MannequinSkeleton.gripPosition(of: joint, pose: pose)
-                contact.entity.orientation = MannequinSkeleton.worldOrientation(of: joint, pose: pose)
+                contact.entity.orientation = MannequinSkeleton.gripOrientation(of: joint, pose: pose)
 
             case .cable(let top):
                 // A cable from the pulley to the midpoint between the grips.
@@ -75,7 +75,7 @@ enum EquipmentMotionBinding {
                 let w = MannequinSkeleton.worldPosition(of: hand, pose: pose)
                 let q = MannequinSkeleton.worldOrientation(of: forearm, pose: pose)
                 let side: Float = forearm == .rightForearm ? -1 : 1
-                contact.entity.position = (e + w) * 0.5 + q.act(SIMD3(side * 0.055, 0, 0))
+                contact.entity.position = (e + w) * 0.5 + q.act(SIMD3(side * 0.034, 0, 0))
                 contact.entity.orientation = q
 
             case .footPlate:

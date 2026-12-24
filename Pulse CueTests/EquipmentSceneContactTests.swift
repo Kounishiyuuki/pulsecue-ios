@@ -185,6 +185,24 @@ struct EquipmentSceneContactTests {
         }
     }
 
+    /// A bar runs through both fists, not across them.
+    @Test func barsRunAlongTheFistsGripAxis() throws {
+        for id in barExercises {
+            let profile = try #require(ExerciseMotionLibrary.profile(for: id))
+            let engine = ExerciseMotionEngine(profile: profile)
+            for p in phases {
+                let pose = engine.pose(atProgress: p)
+                let bar = simd_normalize(MannequinSkeleton.gripPosition(of: .leftHand, pose: pose)
+                                         - MannequinSkeleton.gripPosition(of: .rightHand, pose: pose))
+                for hand in [ExerciseJoint.leftHand, .rightHand] {
+                    let axis = MannequinSkeleton.gripOrientation(of: hand, pose: pose).act(SIMD3(0, 0, 1))
+                    let degrees = acos(min(1, abs(simd_dot(axis, bar)))) * 180 / .pi
+                    #expect(degrees < 20, "\(id) \(hand) at \(p): fist axis \(Int(degrees))° off the bar")
+                }
+            }
+        }
+    }
+
     @Test func everyHandleSitsInItsFistAndFollowsTheHandFrame() {
         for id in handleExercises {
             let rig = makeRig(id)
@@ -195,8 +213,8 @@ struct EquipmentSceneContactTests {
                     guard case .gripAtHand(let j) = g.kind else { continue }
                     let d = simd_distance(g.entity.position(relativeTo: nil), gripWorld(rig, j))
                     #expect(d < 0.01, "\(id) handle off the grip at \(p): \(d)")
-                    // The handle's long axis (local Z) is the hand's local Z.
-                    let handZ = rig.mannequin.joints[j]!.convert(direction: SIMD3(0, 0, 1), to: nil)
+                    // The handle's long axis (local Z) runs along the fist's grip axis.
+                    let handZ = rig.mannequin.joints[j]!.convert(direction: MannequinSkeleton.gripAxis(of: j), to: nil)
                     let handleZ = g.entity.convert(direction: SIMD3(0, 0, 1), to: nil)
                     #expect(abs(simd_dot(simd_normalize(handZ), simd_normalize(handleZ))) > 0.99, "\(id) handle misaligned at \(p)")
                 }

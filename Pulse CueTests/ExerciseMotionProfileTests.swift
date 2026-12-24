@@ -389,6 +389,36 @@ struct MannequinMuscleTests {
 /// secondary regions distinctly in both appearances.
 @MainActor
 struct FormGuideBodyTests {
+    @Test func fingersAreSeparateJointsThatEachGripShapes() throws {
+        let body = try FormGuideBody.makeInstance(muscles: .none, dark: true, grip: .open)
+        #expect(body.fingers.count == 30)
+        let open = body.fingers.map { body.entity.jointTransforms[$0.index].rotation }
+        for grip in [HandGrip.bar, .handle, .dumbbell] {
+            body.setGrip(grip)
+            let closed = body.fingers.map { body.entity.jointTransforms[$0.index].rotation }
+            // Every non-thumb base joint flexes well past the open hand.
+            // Every finger joint (thumb included) turns away from the open hand,
+            // the non-thumb bases by more than a radian.
+            for (i, finger) in body.fingers.enumerated() {
+                let turn = (closed[i] * open[i].inverse).angle
+                let limit: Float = finger.name.hasSuffix("1") && !finger.name.contains("Thumb") ? 1.0 : 0.05
+                #expect(min(turn, 2 * .pi - turn) > limit, "\(grip) \(finger.name)")
+            }
+        }
+    }
+
+    @Test func eachExerciseUsesTheGripOfItsEquipment() throws {
+        let expected: [ExerciseID: HandGrip] = [
+            "lat_pulldown": .bar, "machine_arm_curl": .bar, "machine_lateral_raise": .open,
+            "machine_chest_press": .handle, "machine_seated_row": .handle, "machine_shoulder_press": .handle,
+            "leg_press": .handle, "leg_extension": .handle, "leg_curl": .handle, "cable_triceps_pushdown": .handle,
+        ]
+        for (id, grip) in expected {
+            let profile = try #require(ExerciseMotionLibrary.profile(for: id))
+            #expect(EquipmentSceneFactory.handGrip(for: profile) == grip, "\(id)")
+        }
+    }
+
     @Test func bodyLoadsAndBindsAllSkeletonJoints() throws {
         let body = try FormGuideBody.makeInstance(muscles: .none, dark: true)
         let joints = Set(body.jointIndex.map(\.0))

@@ -86,6 +86,15 @@ enum EquipmentSceneFactory {
         add(handle(), .gripAtHand(.rightHand))
     }
 
+    /// The hand shape that fits what the hands hold in this scene.
+    static func handGrip(for profile: ExerciseMotionProfile) -> HandGrip {
+        switch profile.equipmentScene {
+        case .latPulldown, .armCurl: return .bar
+        case .lateralRaise, .none: return .open
+        case .chestPress, .seatedRow, .shoulderPress, .legPress, .legExtension, .legCurl, .tricepsPushdown: return .handle
+        }
+    }
+
     /// Builds the equipment scene for a profile: static structural parts plus
     /// dynamic contact parts (positioned initially via the binding at the
     /// start pose).
@@ -122,10 +131,10 @@ enum EquipmentSceneFactory {
         case .armCurl:
             addStructural("seat", box(SIMD3(0.42, 0.08, 0.42), SIMD3(0, 0.86, -0.02), padMaterial))
             addStructural("backrest", box(SIMD3(0.42, 0.5, 0.08), SIMD3(0, 1.12, -0.22), padMaterial))
-            // Sloped pad under the upper arms (upper arm ≈54° forward); its
+            // Sloped pad under the upper arms (upper arm ≈43° forward); its
             // top face meets the back of the upper arm near the elbow.
-            let pad = box(SIMD3(0.46, 0.05, 0.13), SIMD3(0, 1.155, 0.155), padMaterial)
-            pad.orientation = simd_quatf(angle: 0.62, axis: SIMD3(1, 0, 0))
+            let pad = box(SIMD3(0.46, 0.05, 0.15), SIMD3(0, 1.16, 0.12), padMaterial)
+            pad.orientation = simd_quatf(angle: 0.82, axis: SIMD3(1, 0, 0))
             addStructural("armpad", pad)
             addContact(barMesh(), .barBetweenHands)
 

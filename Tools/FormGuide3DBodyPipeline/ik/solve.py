@@ -3,7 +3,7 @@
 import numpy as np, math, sys
 sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else ".")
 from fk import euler
-UA, FA, HAND = 0.28, 0.25, 0.085   # grip centre ~8.5 cm past the wrist
+UA, FA, HAND = 0.28, 0.25, 0.078   # grip centre ~7.8 cm past the wrist (FormGuideHandRig)
 def nrm(v): return v / np.linalg.norm(v)
 def decompose(Rm):
     b = math.asin(max(-1, min(1, Rm[0, 2])))
@@ -12,7 +12,9 @@ def decompose(Rm):
     return a, b, c
 def shoulder(torso_x):
     return np.array([0, 1.07, 0]) + euler(torso_x) @ np.array([.185, .28, 0])
-def solve(grip, pole, palm, torso_x=0.0):
+# Fist (handle) axis in the left hand frame: FormGuideHandRig.gripAxis.
+GRIP_AXIS = np.array([0.4319, 0.0608, -0.8999])
+def solve(grip, pole, palm, torso_x=0.0, bar=None):
     Rc = euler(torso_x); S = shoulder(torso_x)
     wrist = grip - np.array([0, 0, 0.0])
     fdir = nrm(grip - S)
@@ -39,8 +41,11 @@ def solve(grip, pole, palm, torso_x=0.0):
     best = None
     for k in range(-180, 181):
         psi = math.radians(k)
-        n = Rf @ euler(0, psi) @ np.array([-1, 0, 0])
-        s = n @ nrm(palm)
+        if bar is not None:  # a bar runs through the fist: align the fist axis with it
+            s = abs((Rf @ euler(0, psi) @ GRIP_AXIS) @ nrm(bar)) + 0.05 * ((Rf @ euler(0, psi) @ np.array([-1, 0, 0])) @ nrm(palm))
+        else:
+            n = Rf @ euler(0, psi) @ np.array([-1, 0, 0])
+            s = n @ nrm(palm)
         if best is None or s > best[0] + 1e-9: best = (s, psi)
     twist = best[1]
     gripw = H + HAND * fdir

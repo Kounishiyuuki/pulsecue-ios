@@ -120,7 +120,8 @@ final class Exercise3DSceneController: ObservableObject {
         isDarkAppearance = dark
         let muscles = MuscleMap.forExercise(profile.exerciseId) ?? .none
         do {
-            let instance = try FormGuideBody.makeInstance(muscles: muscles, dark: dark)
+            let instance = try FormGuideBody.makeInstance(muscles: muscles, dark: dark,
+                                                          grip: EquipmentSceneFactory.handGrip(for: profile))
             body = instance
             anchor.addChild(instance.entity)
         } catch {

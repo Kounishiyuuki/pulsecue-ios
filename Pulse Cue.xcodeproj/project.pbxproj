@@ -250,6 +250,8 @@
 		D17104DB1A8E4001B0DAA061 /* EquipmentSceneFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17104DB1A8E4001B0DAA062 /* EquipmentSceneFactory.swift */; };
 		D17104DB1A8E4001B0DAA051 /* MannequinFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17104DB1A8E4001B0DAA052 /* MannequinFactory.swift */; };
 		FB3D00000000000000006301 /* FormGuideBody.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3D00000000000000006302 /* FormGuideBody.swift */; };
+		FB3D00000000000000006305 /* FormGuideHandPoses.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3D00000000000000006306 /* FormGuideHandPoses.swift */; };
+		FB3D00000000000000006303 /* FormGuideHandRig.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB3D00000000000000006304 /* FormGuideHandRig.swift */; };
 		D17104DB1A8E4001B0DAA041 /* ExerciseMotionLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17104DB1A8E4001B0DAA042 /* ExerciseMotionLibrary.swift */; };
 		D17104DB1A8E4001B0DAA031 /* ExerciseMotionProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17104DB1A8E4001B0DAA032 /* ExerciseMotionProfile.swift */; };
 		D17104DB1A8E4001B0DAA021 /* MannequinSkeleton.swift in Sources */ = {isa = PBXBuildFile; fileRef = D17104DB1A8E4001B0DAA022 /* MannequinSkeleton.swift */; };
@@ -697,6 +699,8 @@
 		D17104DB1A8E4001B0DAA062 /* EquipmentSceneFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EquipmentSceneFactory.swift; sourceTree = "<group>"; };
 		D17104DB1A8E4001B0DAA052 /* MannequinFactory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MannequinFactory.swift; sourceTree = "<group>"; };
 		FB3D00000000000000006302 /* FormGuideBody.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormGuideBody.swift; sourceTree = "<group>"; };
+		FB3D00000000000000006306 /* FormGuideHandPoses.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormGuideHandPoses.swift; sourceTree = "<group>"; };
+		FB3D00000000000000006304 /* FormGuideHandRig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FormGuideHandRig.swift; sourceTree = "<group>"; };
 		D17104DB1A8E4001B0DAA042 /* ExerciseMotionLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExerciseMotionLibrary.swift; sourceTree = "<group>"; };
 		D17104DB1A8E4001B0DAA032 /* ExerciseMotionProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExerciseMotionProfile.swift; sourceTree = "<group>"; };
 		D17104DB1A8E4001B0DAA022 /* MannequinSkeleton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MannequinSkeleton.swift; sourceTree = "<group>"; };
@@ -1173,6 +1177,8 @@
 				D17104DB1A8E4001B0DAA042 /* ExerciseMotionLibrary.swift */,
 				D17104DB1A8E4001B0DAA052 /* MannequinFactory.swift */,
 				FB3D00000000000000006302 /* FormGuideBody.swift */,
+				FB3D00000000000000006306 /* FormGuideHandPoses.swift */,
+				FB3D00000000000000006304 /* FormGuideHandRig.swift */,
 				D17104DB1A8E4001B0DAA062 /* EquipmentSceneFactory.swift */,
 				D17104DB1A8E4001B0DAA072 /* Exercise3DSceneController.swift */,
 				D17104DB1A8E4001B0DAA082 /* Exercise3DViewer.swift */,
@@ -1818,6 +1824,8 @@
 				D17104DB1A8E4001B0DAA061 /* EquipmentSceneFactory.swift in Sources */,
 				D17104DB1A8E4001B0DAA051 /* MannequinFactory.swift in Sources */,
 				FB3D00000000000000006301 /* FormGuideBody.swift in Sources */,
+				FB3D00000000000000006305 /* FormGuideHandPoses.swift in Sources */,
+				FB3D00000000000000006303 /* FormGuideHandRig.swift in Sources */,
 				D17104DB1A8E4001B0DAA041 /* ExerciseMotionLibrary.swift in Sources */,
 				D17104DB1A8E4001B0DAA031 /* ExerciseMotionProfile.swift in Sources */,
 				D17104DB1A8E4001B0DAA021 /* MannequinSkeleton.swift in Sources */,

@@ -1,5 +1,5 @@
 # Builds the PulseCue form-guide body from MakeHuman (MPFB 2.0.18, CC0 core assets)
-# retargeted onto the app's 22-joint MannequinSkeleton rest pose.
+# retargeted onto the app's 22-joint MannequinSkeleton rest pose, plus 15 finger joints per hand.
 # usage: BLENDER_USER_RESOURCES=<dir with MPFB installed> blender --background --python generate_body.py -- <out_dir>
 import bpy, bmesh, sys, json, math, os
 import numpy as np
@@ -29,7 +29,7 @@ for n, par, off in BONES:
 for o in list(bpy.data.objects): bpy.data.objects.remove(o, do_unlink=True)
 macro = TargetService.get_default_macro_info_dict()
 macro.update({"gender": 0.9, "age": 0.5, "muscle": 0.72, "weight": 0.5, "proportions": 0.9, "height": 0.5})
-body = HumanService.create_human(mask_helpers=True, detailed_helpers=False, extra_vertex_groups=True,
+body = HumanService.create_human(mask_helpers=True, detailed_helpers=True, extra_vertex_groups=True,
                                  feet_on_ground=False, scale=0.1, macro_detail_dict=macro)
 rig = HumanService.add_builtin_rig(body, "game_engine", import_weights=True)
 bpy.context.view_layer.update()
@@ -38,21 +38,7 @@ if body.data.shape_keys:
     coords = [p.co.copy() for p in mix.data]
     body.shape_key_clear()
     for v, c in zip(body.data.vertices, coords): v.co = c
-# Grip pose: flex the finger bones about their own (roll-defined) axes and
-# bake the armature result, so the hand closes around a ~32 mm handle.
-FLEX = float(os.environ.get("FLEX_SIGN", "1"))
-CURL = {"index": (1.15, 1.55, 1.0), "middle": (1.2, 1.6, 1.0), "ring": (1.25, 1.6, 1.0),
-        "pinky": (1.3, 1.55, 1.0), "thumb": (0.25, 0.6, 0.5)}
-for pb in rig.pose.bones:
-    base = pb.name.rsplit("_", 2)
-    if len(base) == 3 and base[0] in CURL and base[2] in ("l", "r"):
-        k = int(base[1]) - 1
-        pb.rotation_mode = 'XYZ'
-        ang = CURL[base[0]][k] * FLEX
-        if base[0] == "thumb":
-            pb.rotation_euler = (ang, 0, 0)
-        else:
-            pb.rotation_euler = (ang, 0, 0)
+# The mesh keeps MakeHuman's open hand; the app poses the finger joints.
 for m in body.modifiers:
     if m.type == 'MASK': m.show_viewport = False; m.show_render = False
 bpy.context.view_layer.update()
@@ -97,6 +83,7 @@ for v in me.vertices:
 s = W.sum(1); print("UNWEIGHTED", int((s == 0).sum()))
 W[s == 0, col["head"]] = 1; W /= W.sum(1, keepdims=True)
 
+FINGERS = ("thumb", "index", "middle", "ring", "pinky")
 def side_base(n):
     if n.endswith("_l"): return n[:-2], "left"
     if n.endswith("_r"): return n[:-2], "right"
@@ -111,7 +98,8 @@ def our_joint(n):
     if b == "clavicle": return sd + "Shoulder"
     if b.startswith("upperarm"): return sd + "UpperArm"
     if b.startswith("lowerarm"): return sd + "Forearm"
-    if b == "hand" or b.split("_")[0] in ("thumb", "index", "middle", "ring", "pinky"): return sd + "Hand"
+    if b == "hand": return sd + "Hand"
+    if b.split("_")[0] in FINGERS: return sd + b.split("_")[0].capitalize() + str(int(b.split("_")[1]))
     if b.startswith("thigh"): return sd + "Thigh"
     if b.startswith("calf"): return sd + "Shin"
     if b in ("foot", "ball"): return sd + "Foot"
@@ -148,7 +136,7 @@ for n in deform:
     L = (lambda k: MH[k + "_" + s][0]) if sd else None
     if j.endswith("UpperArm"): maps[n] = lim(L("lowerarm"), L("upperarm"), P[sd + "UpperArm"], P[sd + "Forearm"])
     elif j.endswith("Forearm"): maps[n] = lim(L("hand"), L("lowerarm"), P[sd + "Forearm"], P[sd + "Hand"])
-    elif j.endswith("Hand"):
+    elif j.endswith("Hand") or sd and any(j[len(sd):].lower().startswith(f) for f in FINGERS):
         h0, d = L("hand"), L("hand") - L("lowerarm")
         maps[n] = seg(h0, h0 + d, P[sd + "Hand"], P[sd + "Hand"] + np.array([0, -1.0, 0]), 1.0)
     elif j.endswith("Thigh"): maps[n] = lim(L("calf"), L("thigh"), P[sd + "Thigh"], P[sd + "Shin"])
@@ -162,6 +150,22 @@ for n in deform:
         q = Quaternion((0, 0, 1), ang); R = np.array(q.to_matrix())
         maps[n] = ((lambda p: (lambda q: np.stack([q[:, 0] * SHX, q[:, 1], q[:, 2]], 1))(trunk_map(p))), (q, c - R @ c))
     else: maps[n] = (trunk_map, IDQ)
+# Finger joints: rest positions and local axes (x = flexion, z = spread) from
+# the MakeHuman rig, carried by the hand's rigid retarget.
+FJ = []  # (name, parent, world position, x axis, z axis)
+def ours_dir(v): v = np.array([v[0], v[2], -v[1]]); return v / np.linalg.norm(v)
+for sd in ("left", "right"):
+    s_ = sd[0]
+    q, t = maps["hand_" + s_][1]; Rh = np.array(q.to_matrix())
+    for f in FINGERS:
+        for k in (1, 2, 3):
+            b = rig.data.bones["%s_%02d_%s" % (f, k, s_)]
+            m = b.matrix_local
+            name = sd + f.capitalize() + str(k)
+            parent = sd + "Hand" if k == 1 else sd + f.capitalize() + str(k - 1)
+            FJ.append((name, parent, Rh @ MH[b.name][0] + t,
+                       Rh @ ours_dir([m[0][0], m[1][0], m[2][0]]), Rh @ ours_dir([m[0][2], m[1][2], m[2][2]])))
+for name, parent, pos, _, _ in FJ: P[name] = pos
 # Bake-only weights: the deltoid cap rides the scapula, not the humerus, so
 # hand part of its upper-arm weight to the clavicle before rotating.
 WB = W.copy()
@@ -216,7 +220,7 @@ for _ in range(14):
 print("NEW height", Y[:, 1].max(), "min", Y[:, 1].min())
 
 # ---- our joint weights (top 4) -------------------------------------------
-JN = [b[0] for b in BONES]
+JN = [b[0] for b in BONES] + [f[0] for f in FJ]
 OW = np.zeros((N, len(JN)))
 for n in deform: OW[:, JN.index(our_joint(n))] += W[:, col[n]]
 # Forearm pronation/supination is driven by the hand joint's Y rotation;
@@ -250,15 +254,24 @@ for n, par, off in BONES:
     b.head = h; b.tail = h + Vector((0, 0, 0.05)); b.roll = 0
     if par: b.parent = eb[par]
     eb[n] = b
+for n, par, pos, _, _ in FJ:
+    b = arm.edit_bones.new(n); h = Vector(blender(pos[None])[0])
+    b.head = h; b.tail = h + Vector((0, 0, 0.01)); b.parent = eb[par]; eb[n] = b
 bpy.ops.object.mode_set(mode='OBJECT')
 body.parent = ao
 mod = body.modifiers.new("Armature", 'ARMATURE'); mod.object = ao
 polys = [list(p.vertices) for p in me.polygons]
 uvl = me.uv_layers["UVMap"].data
 luv = np.array([uvl[li].uv[:] for p in me.polygons for li in p.loop_indices])
+def coarse(j):  # finger joints count as the hand for muscle classification
+    for sd in ("left", "right"):
+        if j.startswith(sd) and any(j[len(sd):].lower().startswith(f) for f in FINGERS): return sd + "Hand"
+    return j
 np.savez(os.path.join(OUT, "body.npz"), Y=Y, top=top, w4=OW4, joints=np.array(JN),
          counts=np.array([len(p) for p in polys]), index=np.array([i for p in polys for i in p]),
-         dom=np.array([JN[k] for k in top[:, 0]]), luv=luv)
+         dom=np.array([coarse(JN[k]) for k in top[:, 0]]), luv=luv,
+         fname=np.array([f[0] for f in FJ]), fparent=np.array([f[1] for f in FJ]),
+         fpos=np.array([f[2] for f in FJ]), fx=np.array([f[3] for f in FJ]), fz=np.array([f[4] for f in FJ]))
 json.dump({"joints": JN, "height": float(Y[:, 1].max())}, open(os.path.join(OUT, "meta.json"), "w"))
 for p in me.polygons: p.use_smooth = True
 body.name = "Body"

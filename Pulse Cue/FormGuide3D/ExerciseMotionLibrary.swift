@@ -166,11 +166,13 @@ enum ExerciseMotionLibrary {
     private static let armCurl = ExerciseMotionProfile(
         exerciseId: "machine_arm_curl", duration: 2.4,
         preferredCamera: .threeQuarter, equipmentScene: .armCurl,
-        // Upper arms rest on the sloped pad (≈54° forward); palms supinated
-        // (twist 90°); elbows flex from nearly straight to ~90° (bar ends near shoulder height, well in front of the face).
+        // Upper arms rest on a 45° preacher pad; palms supinated, twisted so the bar runs
+        // through the fists (solved like the IK tables);
+        // elbows flex ~80° from nearly straight, so the bar finishes at
+        // shoulder height, below the chin and well in front of the face.
         keyframes: loop(
-            start: pose(seatedLegs(), arms(ArmKey(upper: R(x: -0.95, z: 0.06), fore: -0.35, twist: 1.571))),
-            peak: pose(seatedLegs(), arms(ArmKey(upper: R(x: -0.95, z: 0.06), fore: -1.6, twist: 1.571)))
+            start: pose(seatedLegs(), arms(ArmKey(upper: R(x: -0.75, z: 0.06), fore: -0.2, twist: 2.025))),
+            peak: pose(seatedLegs(), arms(ArmKey(upper: R(x: -0.75, z: 0.06), fore: -1.6, twist: 2.077)))
         )
     )
 
@@ -204,35 +206,35 @@ enum ExerciseMotionLibrary {
 
     // chestPress: IK-solved from grip targets (Tools/FormGuide3DBodyPipeline/ik/gen_profiles.py).
     private static let chestPressArms: [ArmKey] = [
-        ArmKey(upper: R(x: 0.182, y: 0.106, z: 1.025), fore: -2.025, twist: 0), // grip err 0.000 m
-        ArmKey(upper: R(x: 0.017, y: -0.163, z: 1.029), fore: -1.807, twist: 0), // grip err 0.000 m
-        ArmKey(upper: R(x: -0.148, y: -0.416, z: 0.99), fore: -1.527, twist: 0), // grip err 0.000 m
-        ArmKey(upper: R(x: -0.355, y: -0.664, z: 0.891), fore: -1.166, twist: 0), // grip err 0.000 m
-        ArmKey(upper: R(x: -0.749, y: -0.932, z: 0.612), fore: -0.613, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: 0.168, y: 0.083, z: 1.026), fore: -2.007, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: 0.004, y: -0.185, z: 1.027), fore: -1.786, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.163, y: -0.437, z: 0.984), fore: -1.501, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.377, y: -0.685, z: 0.877), fore: -1.129, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.814, y: -0.957, z: 0.559), fore: -0.535, twist: 0), // grip err 0.000 m
     ]
     // latPulldown: IK-solved from grip targets (Tools/FormGuide3DBodyPipeline/ik/gen_profiles.py).
     private static let latPulldownArms: [ArmKey] = [
-        ArmKey(upper: R(x: -1.262, y: -0.871, z: 1.437), fore: -0.677, twist: -0.087), // grip err 0.000 m
-        ArmKey(upper: R(x: -1.108, y: -0.444, z: 1.412), fore: -1.365, twist: -0.244), // grip err 0.000 m
-        ArmKey(upper: R(x: -0.917, y: -0.147, z: 1.305), fore: -1.773, twist: -0.454), // grip err 0.000 m
-        ArmKey(upper: R(x: -0.621, y: 0.065, z: 1.117), fore: -2.021, twist: -0.716), // grip err 0.000 m
-        ArmKey(upper: R(x: -0.244, y: 0.132, z: 0.889), fore: -2.093, twist: -1.012), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.271, y: -0.912, z: 1.43), fore: -0.607, twist: 0.349), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.112, y: -0.469, z: 1.41), fore: -1.335, twist: 0.279), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.924, y: -0.172, z: 1.304), fore: -1.751, twist: 0.14), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.633, y: 0.04, z: 1.118), fore: -2.003, twist: -0.07), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.263, y: 0.109, z: 0.891), fore: -2.076, twist: -0.279), // grip err 0.000 m
     ]
     // seatedRow: IK-solved from grip targets (Tools/FormGuide3DBodyPipeline/ik/gen_profiles.py).
     private static let seatedRowArms: [ArmKey] = [
-        ArmKey(upper: R(x: -0.988, y: -0.283, z: 0.03), fore: -0.352, twist: 0), // grip err 0.000 m
-        ArmKey(upper: R(x: -0.521, y: -0.261, z: 0.136), fore: -1.031, twist: 0), // grip err 0.000 m
-        ArmKey(upper: R(x: -0.202, y: -0.229, z: 0.185), fore: -1.407, twist: 0), // grip err 0.000 m
-        ArmKey(upper: R(x: 0.094, y: -0.194, z: 0.208), fore: -1.684, twist: 0), // grip err 0.000 m
-        ArmKey(upper: R(x: 0.393, y: -0.16, z: 0.209), fore: -1.891, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.05, y: -0.284, z: 0.013), fore: -0.246, twist: 0), // grip err 0.002 m
+        ArmKey(upper: R(x: -0.551, y: -0.265, z: 0.128), fore: -0.988, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.227, y: -0.234, z: 0.179), fore: -1.377, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: 0.069, y: -0.199, z: 0.203), fore: -1.661, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: 0.367, y: -0.166, z: 0.205), fore: -1.872, twist: 0), // grip err 0.000 m
     ]
     // shoulderPress: IK-solved from grip targets (Tools/FormGuide3DBodyPipeline/ik/gen_profiles.py).
     private static let shoulderPressArms: [ArmKey] = [
-        ArmKey(upper: R(x: -1.304, y: 0.331, z: 1.517), fore: -2.05, twist: -0.087), // grip err 0.000 m
-        ArmKey(upper: R(x: -1.385, y: -0.013, z: 1.543), fore: -1.853, twist: -0.087), // grip err 0.000 m
-        ArmKey(upper: R(x: -1.438, y: -0.343, z: 1.549), fore: -1.573, twist: -0.07), // grip err 0.000 m
-        ArmKey(upper: R(x: -1.483, y: -0.679, z: 1.542), fore: -1.195, twist: -0.052), // grip err 0.000 m
-        ArmKey(upper: R(x: -1.553, y: -1.101, z: 1.499), fore: -0.594, twist: -0.035), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.305, y: 0.303, z: 1.517), fore: -2.033, twist: -0.087), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.386, y: -0.039, z: 1.543), fore: -1.833, twist: -0.087), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.439, y: -0.368, z: 1.549), fore: -1.548, twist: -0.07), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.484, y: -0.706, z: 1.541), fore: -1.16, twist: -0.052), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.562, y: -1.148, z: 1.492), fore: -0.512, twist: -0.035), // grip err 0.000 m
     ]
 
     /// Builds a seamless 3-keyframe loop: start(0) → peak(0.5) → start(1).
