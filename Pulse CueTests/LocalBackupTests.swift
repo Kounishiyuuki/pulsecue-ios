@@ -335,6 +335,31 @@ struct LocalBackupTests {
     }
 
     @Test
+    func aRestoreThatOnlyLacksTheDayMemoryCanStillRun() throws {
+        // As if the app stopped after the save but before the memory was written.
+        let source = try container(), d = defaults()
+        let seeded = try seedPlanWithDeletedDay(source, defaults: d)
+        let envelope = try LocalBackupCodec.decode(try backupData(source, scope: .account(Self.account), defaults: d))
+        WeeklyPlanDayMemory(defaults: d).forget(planId: seeded.plan)
+        let plan = try LocalBackupRestore.plan(envelope, context: ModelContext(source), scope: .account(Self.account), defaults: d)
+        #expect(plan.canRestore)
+        _ = try LocalBackupRestore.apply(envelope, container: source, scope: .account(Self.account),
+                                         defaults: d, safetyDirectory: safetyDirectory())
+        #expect(WeeklyPlanDayMemory(defaults: d).remembered(for: seeded.plan) == [seeded.deletedDay, seeded.keptDay])
+    }
+
+    @Test
+    func dayMemoryOfAPlanThatIsNotRestoredIsIgnored() throws {
+        let source = try container(), target = try container(), d = defaults(), targetDefaults = defaults()
+        let seeded = try seedPlanWithDeletedDay(source, defaults: d)
+        var envelope = try LocalBackupCodec.decode(try backupData(source, scope: .account(Self.account), defaults: d))
+        envelope.payload.trainingPlans = []  // e.g. not inserted; plan() is fed directly, past validation
+        let plan = try LocalBackupRestore.plan(envelope, context: ModelContext(target), scope: .account(Self.account), defaults: targetDefaults)
+        #expect(plan.insert.planDayMemory == nil)
+        #expect(WeeklyPlanDayMemory(defaults: targetDefaults).remembered(for: seeded.plan).isEmpty)
+    }
+
+    @Test
     func restoredDayMemoryIsMergedNotReplaced() throws {
         let source = try container(), target = try container(), d = defaults(), targetDefaults = defaults()
         let seeded = try seedPlanWithDeletedDay(source, defaults: d)

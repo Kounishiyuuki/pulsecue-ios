@@ -152,7 +152,11 @@ struct LocalBackupRestorePlan {
     /// Exactly what would be inserted.
     var insert = BackupPayload()
 
-    var addsAnything: Bool { counts.values.contains { $0.added > 0 } || !settingsToApply.isEmpty }
+    /// Remembered weekly-plan Days count too, so a restore interrupted after
+    /// the save can be finished by restoring the same file again.
+    var addsAnything: Bool {
+        counts.values.contains { $0.added > 0 } || !settingsToApply.isEmpty || !(insert.planDayMemory ?? []).isEmpty
+    }
     var conflictCount: Int { counts.values.reduce(0) { $0 + $1.conflicting } }
     var canRestore: Bool { ownerCheck != .mismatch && addsAnything }
 }
@@ -266,7 +270,9 @@ enum LocalBackupRestore {
         // Remembered Days are merged, never replaced: only IDs this device
         // does not know yet are added.
         let dayMemory = WeeklyPlanDayMemory(defaults: defaults)
-        let newDays = (p.planDayMemory ?? []).compactMap { entry -> BackupPlanDayMemory? in
+        // Only for plans that exist once this restore is done.
+        let restoredPlanIds = Set(localPlans.keys).union(plan.insert.trainingPlans.map(\.id))
+        let newDays = (p.planDayMemory ?? []).filter { restoredPlanIds.contains($0.planId) }.compactMap { entry -> BackupPlanDayMemory? in
             let added = Set(entry.routineIds).subtracting(dayMemory.remembered(for: entry.planId))
             return added.isEmpty ? nil : BackupPlanDayMemory(planId: entry.planId, routineIds: added.sorted { $0.uuidString < $1.uuidString })
         }
