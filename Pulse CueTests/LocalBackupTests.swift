@@ -621,7 +621,7 @@ struct LocalBackupTests {
         let context0 = ModelContext(original)
         let routineId = routine.id
         for step in try context0.fetch(FetchDescriptor<Step>(predicate: #Predicate { $0.routineId == routineId })) {
-            step.updatedAt = Date(timeIntervalSince1970: 1_790_000_123)   // as stamping sets it in the app
+            step.updatedAt = Date(timeIntervalSince1970: 1_790_000_123.375)   // as stamping sets it in the app
         }
         try context0.save()
         let engine = WorkoutSyncEngine(accountID: Self.account)
@@ -629,9 +629,20 @@ struct LocalBackupTests {
         let envelope = try LocalBackupCodec.decode(try backupData(original, scope: .account(Self.account), defaults: defaults()))
 
         let target = try container()
+        // Stamping is live for this store, as the app's install makes it for
+        // the app's (the host app's install already owns the shared observer,
+        // so this test wires the same `stamp` to its own store): the restore
+        // must not let it overwrite the restored edit times.
+        let observer = NotificationCenter.default.addObserver(forName: ModelContext.willSave, object: nil, queue: nil) { note in
+            guard let saving = note.object as? ModelContext, saving.container === target, Thread.isMainThread else { return }
+            MainActor.assumeIsolated { RoutineStamping.stamp(saving, scope: .account(Self.account), now: .now) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
         _ = try LocalBackupRestore.apply(envelope, container: target, scope: .account(Self.account),
                                          defaults: defaults(), safetyDirectory: safetyDirectory())
         let context = ModelContext(target)
+        let restored = try context.fetch(FetchDescriptor<Step>(predicate: #Predicate { $0.routineId == routineId }))
+        #expect(!restored.isEmpty && restored.allSatisfy { $0.updatedAt == Date(timeIntervalSince1970: 1_790_000_123.375) })
         var journal = WorkoutSyncJournal(accountID: Self.account)
         _ = try engine.applyRoutinePull(RoutineSyncTests.page(seq: 4, server.routines.map(\.record)), journal: &journal, in: context)
         #expect(journal.conflictCount == 0)
