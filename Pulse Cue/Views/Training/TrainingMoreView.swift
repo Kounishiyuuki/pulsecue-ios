@@ -47,9 +47,32 @@ struct TrainingMoreView: View {
 // Kept in this file only because a new file would need a project.pbxproj
 // change; these belong in their own FreeWorkout*.swift files.
 
+extension View {
+    /// Presents the free workout's screen for `launcher`. Attach it to the
+    /// screen's root, outside any ScrollView: a cover hosted by a view inside
+    /// a scroll view (as `FreeWorkoutEntryCard` is) remounts its content when
+    /// a sheet is presented over it, which tears that sheet down at once —
+    /// the plate calculator and the Form Guide never stayed up.
+    func freeWorkoutScreen(_ launcher: FreeWorkoutLauncher) -> some View {
+        modifier(FreeWorkoutScreenPresenter(launcher: launcher))
+    }
+}
+
+private struct FreeWorkoutScreenPresenter: ViewModifier {
+    @ObservedObject var launcher: FreeWorkoutLauncher
+
+    func body(content: Content) -> some View {
+        content.fullScreenCover(item: $launcher.presented) { model in
+            FreeWorkoutView(model: model, onClose: { launcher.workoutScreenClosed(model) })
+        }
+    }
+}
+
 /// Start a Free Workout, or resume / discard one already in progress. Shown
 /// on Home and Training; all state lives in `FreeWorkoutLauncher`, owned by
 /// the screen so Home's rest pill opens the workout through this same card.
+/// The workout's screen itself is presented by `.freeWorkoutScreen(_:)` on
+/// the hosting screen's root.
 struct FreeWorkoutEntryCard: View {
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
@@ -64,8 +87,7 @@ struct FreeWorkoutEntryCard: View {
                 if showsStartButton {
                     startButton
                 } else {
-                    // Keeps the card in the tree: it hosts the workout's
-                    // screen and configures the launcher.
+                    // Keeps the card in the tree: it configures the launcher.
                     Color.clear.frame(height: 0).accessibilityHidden(true)
                 }
             } else {
@@ -76,9 +98,6 @@ struct FreeWorkoutEntryCard: View {
         }
         .onAppear { launcher.configure(context: modelContext, scope: dataScope.scope, authority: dataScope.authority) }
         .onChange(of: dataScope.scope) { _, scope in launcher.configure(context: modelContext, scope: scope, authority: dataScope.authority) }
-        .fullScreenCover(item: $launcher.presented) { model in
-            FreeWorkoutView(model: model, onClose: { launcher.workoutScreenClosed(model) })
-        }
         .confirmationDialog(
             "このフリーワークアウトを破棄しますか？",
             isPresented: Binding(get: { pendingDiscard != nil }, set: { if !$0 { pendingDiscard = nil } }),

@@ -112,6 +112,7 @@ struct TrainingView: View {
                 .accessibilityLabel("履歴")
             }
         }
+        .freeWorkoutScreen(freeWorkout)
         .sheet(isPresented: $showRoutinePicker, onDismiss: startPendingRoutine) {
             RoutinePickerSheet(onSelect: { pendingRoutine = $0 })
         }

@@ -921,3 +921,181 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         return parts.reduce(0) { $0 * 60 + $1 }
     }
 }
+
+/// The free workout's own modal screens must actually appear and stay up,
+/// not just be tapped: its screen was once presented from a card inside a
+/// ScrollView, and every sheet over it was torn down as soon as it showed.
+final class FreeWorkoutModalUITests: XCTestCase {
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    private func element(_ app: XCUIApplication, labelBeginsWith prefix: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+    }
+
+    private func waitHittable(_ element: XCUIElement, timeout: TimeInterval = 10) -> Bool {
+        let hittable = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: element)
+        return XCTWaiter.wait(for: [hittable], timeout: timeout) == .completed
+    }
+
+    /// Discards any in-progress free workout an earlier run left: the
+    /// simulator keeps it across launches, and it replaces the start button.
+    private func discardLeftovers(_ app: XCUIApplication) {
+        let prompt = app.staticTexts["このフリーワークアウトを破棄しますか？"]
+        for _ in 0..<3 {
+            let discard = app.buttons["破棄"].firstMatch
+            guard discard.waitForExistence(timeout: 3) else { return }
+            for _ in 0..<6 where !discard.isHittable { app.swipeUp() }
+            XCTAssertTrue(waitHittable(discard), "破棄 out of reach")
+            let cardFrame = discard.frame
+            discard.tap()
+            XCTAssertTrue(prompt.waitForExistence(timeout: 5), "no discard confirmation")
+            // The dialog's 破棄, not the card's own button behind it.
+            let confirm = app.buttons.matching(NSPredicate(format: "label == %@", "破棄"))
+                .allElementsBoundByIndex.first { $0.frame != cardFrame && $0.isHittable }
+            XCTAssertNotNil(confirm, "no tappable 破棄 in the discard confirmation")
+            confirm?.tap()
+            _ = prompt.waitForNonExistence(timeout: 5)
+        }
+    }
+
+    /// Opens a free workout from `tab` with ベンチプレス added.
+    private func openBench(from tab: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-pulsecue-ui-test-completion-flow"]
+        app.launchFresh()
+        let tabButton = app.tabBars.buttons[tab]
+        XCTAssertTrue(tabButton.waitForExistence(timeout: 20), "\(tab) tab not found")
+        tabButton.tap()
+        discardLeftovers(app)
+        let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "フリーワークアウトを開始")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 15), "Free Workout start not found on \(tab)")
+        for _ in 0..<8 where !start.isHittable { app.swipeUp() }
+        XCTAssertTrue(waitHittable(start), "Free Workout start out of reach")
+        start.tap()
+        let add = app.buttons["種目を追加"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15), "Free Workout screen did not open")
+        add.tap()
+        let field = app.textFields["種目を検索"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "exercise search not found")
+        field.tap()
+        field.typeText("ベンチ")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "ベンチプレス")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "ベンチプレス not in picker")
+        row.tap()
+        return app
+    }
+
+    /// Leaves the workout screen and discards it, so nothing leaks into the
+    /// next test.
+    private func closeAndDiscard(_ app: XCUIApplication) {
+        let close = app.buttons["閉じる"].firstMatch
+        XCTAssertTrue(waitHittable(close), "workout 閉じる out of reach")
+        close.tap()
+        discardLeftovers(app)
+    }
+
+    /// A control of the calculator's target row, not the workout's own
+    /// stepper behind the sheet (they share labels).
+    private func plateButton(_ app: XCUIApplication, labelBeginsWith prefix: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@", "plateCalculator.target", prefix)).firstMatch
+    }
+
+    /// "1分45秒" → 105.
+    private func seconds(_ text: String?) -> Int? {
+        guard let text, !text.isEmpty else { return nil }
+        var total = 0, number = 0, sawUnit = false
+        for ch in text {
+            if let d = ch.wholeNumberValue { number = number * 10 + d; continue }
+            switch ch {
+            case "時": total += number * 3600
+            case "分": total += number * 60
+            case "秒": total += number
+            default: continue
+            }
+            number = 0; sawUnit = true
+        }
+        return sawUnit ? total : nil
+    }
+
+    /// Opens the plate calculator for the selected set, proves it is on
+    /// screen and usable, and closes it with キャンセル.
+    private func openAndCancelPlateCalculator(_ app: XCUIApplication, round: Int) {
+        let plate = app.buttons["freeWorkout.plateCalculator"]
+        for _ in 0..<4 where !plate.isHittable { app.swipeDown() }
+        XCTAssertTrue(waitHittable(plate), "プレート計算 out of reach (round \(round))")
+        plate.tap()
+        let sheet = app.navigationBars["プレート計算"]
+        let target = plateButton(app, labelBeginsWith: "目標重量")
+        XCTAssertTrue(sheet.waitForExistence(timeout: 8), "plate calculator did not open (round \(round))")
+        // Still up and usable a moment later: the sheet used to vanish right
+        // after showing.
+        sleep(2)
+        XCTAssertTrue(sheet.exists, "plate calculator closed by itself (round \(round))")
+        XCTAssertTrue(target.exists && target.isHittable, "plate calculator not usable (round \(round))")
+        sheet.buttons["キャンセル"].tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8), "plate calculator did not close (round \(round))")
+        XCTAssertTrue(app.buttons["種目を追加"].waitForExistence(timeout: 8), "workout screen did not come back (round \(round))")
+    }
+
+    @MainActor
+    func testThePlateCalculatorOpensRepeatedlyWithoutTouchingTheWorkout() throws {
+        let app = openBench(from: "トレーニング")
+        let plus = app.buttons["2.5キログラム増やす"].firstMatch
+        XCTAssertTrue(plus.waitForExistence(timeout: 10), "weight stepper not found")
+        for _ in 0..<12 where !element(app, labelBeginsWith: "セット 1、15キログラム").exists { plus.tap() }
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 1、15キログラム").exists, "set 1 is not 15 kg")
+        app.buttons["セットを追加"].firstMatch.tap()
+        let done = app.buttons["セット1を完了"].firstMatch
+        XCTAssertTrue(waitHittable(done), "セット1を完了 out of reach")
+        done.tap()
+        let rest = app.descendants(matching: .any)["freeWorkout.restTime"]
+        XCTAssertTrue(rest.waitForExistence(timeout: 5), "no rest after set 1")
+        let restBefore = try XCTUnwrap(seconds(rest.value as? String), "rest value unreadable: \(String(describing: rest.value))")
+
+        for round in 0..<3 { openAndCancelPlateCalculator(app, round: round) }
+
+        // Set 1 is still logged at 15 kg, set 2 still open, the rest still
+        // running down rather than reset or ended.
+        XCTAssertTrue(app.buttons["セット1は完了済み"].firstMatch.exists, "set 1 lost its done state")
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 1、15キログラム").exists, "set 1 lost its weight")
+        XCTAssertTrue(app.buttons["セット2を完了"].firstMatch.exists, "set 2 changed")
+        XCTAssertTrue(rest.exists, "the rest ended while the calculator was open")
+        let restAfter = try XCTUnwrap(seconds(rest.value as? String))
+        XCTAssertLessThan(restAfter, restBefore, "the rest did not keep counting down")
+        XCTAssertGreaterThan(restAfter, 0)
+
+        // And the calculator works: a new target applied to the selected set.
+        let plate = app.buttons["freeWorkout.plateCalculator"]
+        XCTAssertTrue(waitHittable(plate))
+        plate.tap()
+        let sheet = app.navigationBars["プレート計算"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 8), "plate calculator did not open to apply")
+        XCTAssertTrue(plateButton(app, labelBeginsWith: "目標重量 15キログラム").waitForExistence(timeout: 5),
+                      "the calculator did not start from set 2's 15 kg")
+        let up = plateButton(app, labelBeginsWith: "2.5キログラム増やす")
+        XCTAssertTrue(waitHittable(up), "the calculator's +2.5 out of reach")
+        // 25 kg: the 20 kg bar and 2.5 kg a side, so the loadout is exact
+        // (what is applied is the loadout's total, not the target).
+        for _ in 0..<4 { up.tap() }
+        XCTAssertTrue(plateButton(app, labelBeginsWith: "目標重量 25キログラム").waitForExistence(timeout: 5), "+2.5 ×4 did not reach 25 kg")
+        let apply = app.descendants(matching: .any)["plateCalculator.apply"]
+        XCTAssertTrue(waitHittable(apply), "apply out of reach")
+        apply.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8), "plate calculator did not close after applying")
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 2、25キログラム").waitForExistence(timeout: 5), "set 2 did not take the calculator's 25 kg")
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 1、15キログラム").exists, "set 1 changed when set 2 was set")
+
+        closeAndDiscard(app)
+    }
+
+    /// Home hosts the same screen through its own launcher.
+    @MainActor
+    func testThePlateCalculatorOpensFromAWorkoutStartedOnHome() throws {
+        let app = openBench(from: "ホーム")
+        openAndCancelPlateCalculator(app, round: 0)
+        closeAndDiscard(app)
+    }
+}
