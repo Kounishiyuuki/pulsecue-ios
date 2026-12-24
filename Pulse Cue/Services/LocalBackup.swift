@@ -47,6 +47,10 @@ struct BackupStep: Codable, Equatable {
     var isWarmup: Bool
     var exerciseId: String?
     var supersetGroupId: UUID?
+    /// Last edit, as routine sync sends it. Kept so a restored routine equals
+    /// the server's copy instead of conflicting with it. Omitted when nil, so
+    /// files without it decode (and digest) as before.
+    var updatedAt: Date? = nil
 }
 
 struct BackupSession: Codable, Equatable {

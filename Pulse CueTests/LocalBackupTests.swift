@@ -527,4 +527,138 @@ struct LocalBackupTests {
         #expect(CSVTable.quote("\tcmd") == "'\tcmd")
         #expect(CSVTable.quote("@me") == "'@me")
     }
+
+    // MARK: - Restore × workout sync (#334)
+
+    /// Restoring into a reinstalled device of a synced account: the restored
+    /// rows go up once on a fresh journal, a repeat restore adds nothing, and
+    /// nothing is left to send.
+    @Test
+    func restoredWorkoutsAreSentOnceAndARepeatRestoreSendsNothing() throws {
+        let source = try container(), target = try container()
+        try seed(ModelContext(source), owner: Self.account)
+        let envelope = try LocalBackupCodec.decode(try backupData(source, scope: .account(Self.account), defaults: defaults()))
+        let d = defaults()
+        _ = try LocalBackupRestore.apply(envelope, container: target, scope: .account(Self.account),
+                                         defaults: d, safetyDirectory: safetyDirectory())
+
+        let context = ModelContext(target)
+        let engine = WorkoutSyncEngine(accountID: Self.account)
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        let plan = try engine.pushPlan(journal: journal, in: context)
+        #expect(plan.sessions.count == 1 && plan.stepResults.count == 3)
+        #expect(plan.sessions.allSatisfy { $0.baseChangeSeq == nil })
+        try engine.applyUpload(WorkoutSyncTests.accept(plan, seq: 1), sent: WorkoutSyncTests.request(plan), journal: &journal, in: context)
+
+        let again = try LocalBackupRestore.apply(envelope, container: target, scope: .account(Self.account),
+                                                 defaults: d, safetyDirectory: safetyDirectory())
+        #expect(again.counts.values.allSatisfy { $0 == 0 })
+        #expect(try engine.pushPlan(journal: journal, in: ModelContext(target)).isEmpty)
+        #expect(try count(Session.self, target) == 1 && count(StepResult.self, target) == 3)
+    }
+
+    /// A reinstalled device restores its backup, then its first pull brings
+    /// the same rows from the server: they are acknowledged, not duplicated
+    /// and not reported as conflicts.
+    @Test
+    func aRestoreThenTheFirstPullOfTheSameRowsAgrees() throws {
+        let original = try container()
+        try seed(ModelContext(original), owner: Self.account)
+        let engine = WorkoutSyncEngine(accountID: Self.account)
+        let server = try engine.pushPlan(journal: WorkoutSyncJournal(accountID: Self.account), in: ModelContext(original))
+        let envelope = try LocalBackupCodec.decode(try backupData(original, scope: .account(Self.account), defaults: defaults()))
+
+        let target = try container()
+        _ = try LocalBackupRestore.apply(envelope, container: target, scope: .account(Self.account),
+                                         defaults: defaults(), safetyDirectory: safetyDirectory())
+        let context = ModelContext(target)
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        _ = try engine.applyPull(WorkoutSyncTests.page(seq: 3, sessions: server.sessions.map(\.record),
+                                                       results: server.stepResults.map(\.record)),
+                                 journal: &journal, in: context)
+        #expect(journal.conflictCount == 0)
+        #expect(try engine.pushPlan(journal: journal, in: context).isEmpty)
+        #expect(try count(Session.self, target) == 1 && count(StepResult.self, target) == 3)
+    }
+
+    /// A workout another device deleted, whose tombstone this device has not
+    /// pulled yet, may come back from a restore. Sync must not revive it on
+    /// the server: the upload conflicts, the row is kept locally for the
+    /// user to resolve, and it is not sent again.
+    @Test
+    func aRestoredWorkoutTheServerAlreadyDeletedIsNotRevived() throws {
+        let source = try container(), target = try container()
+        let (session, _) = try seed(ModelContext(source), owner: Self.account)
+        let envelope = try LocalBackupCodec.decode(try backupData(source, scope: .account(Self.account), defaults: defaults()))
+        _ = try LocalBackupRestore.apply(envelope, container: target, scope: .account(Self.account),
+                                         defaults: defaults(), safetyDirectory: safetyDirectory())
+        let context = ModelContext(target)
+        let engine = WorkoutSyncEngine(accountID: Self.account)
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        let plan = try engine.pushPlan(journal: journal, in: context)
+        var deleted = try #require(plan.sessions.first?.record)
+        deleted.deleted = true
+        let answer = WorkoutSyncUploadResponse(
+            changeSeq: 9, setMetadataVersion: 1, revisionVersion: 1,
+            accepted: .init(sessions: [], stepResults: []),
+            conflicts: .init(sessions: [.init(id: session.id.uuidString, server: .init(record: deleted, changeSeq: 8))],
+                             stepResults: plan.stepResults.map { .init(id: $0.record.id, server: nil) }))
+        try engine.applyUpload(answer, sent: WorkoutSyncTests.request(plan), journal: &journal, in: context)
+
+        #expect(journal.sessions[session.id.uuidString]?.conflict?.server?.deleted == true)
+        #expect(try count(Session.self, target) == 1 && count(StepResult.self, target) == 3)
+        #expect(try engine.pushPlan(journal: journal, in: context).isEmpty)
+    }
+
+    /// A reinstalled device of a synced account restores its backup, then
+    /// pulls its routines: the restored routine must equal the server's copy
+    /// (steps' `updatedAt` included) so it is acknowledged, not a conflict
+    /// the user has to resolve by hand for every routine.
+    @Test
+    func aRestoredRoutineMatchesTheServersCopyAfterAReinstall() throws {
+        let original = try container()
+        let (_, routine) = try seed(ModelContext(original), owner: Self.account)
+        let context0 = ModelContext(original)
+        let routineId = routine.id
+        for step in try context0.fetch(FetchDescriptor<Step>(predicate: #Predicate { $0.routineId == routineId })) {
+            step.updatedAt = Date(timeIntervalSince1970: 1_790_000_123.375)   // as stamping sets it in the app
+        }
+        try context0.save()
+        let engine = WorkoutSyncEngine(accountID: Self.account)
+        let server = try engine.routinePushPlan(journal: WorkoutSyncJournal(accountID: Self.account), in: ModelContext(original))
+        let envelope = try LocalBackupCodec.decode(try backupData(original, scope: .account(Self.account), defaults: defaults()))
+
+        let target = try container()
+        // Stamping is live for this store, as the app's install makes it for
+        // the app's (the host app's install already owns the shared observer,
+        // so this test wires the same `stamp` to its own store): the restore
+        // must not let it overwrite the restored edit times.
+        let observer = NotificationCenter.default.addObserver(forName: ModelContext.willSave, object: nil, queue: nil) { note in
+            guard let saving = note.object as? ModelContext, saving.container === target, Thread.isMainThread else { return }
+            MainActor.assumeIsolated { RoutineStamping.stamp(saving, scope: .account(Self.account), now: .now) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        _ = try LocalBackupRestore.apply(envelope, container: target, scope: .account(Self.account),
+                                         defaults: defaults(), safetyDirectory: safetyDirectory())
+        let context = ModelContext(target)
+        let restored = try context.fetch(FetchDescriptor<Step>(predicate: #Predicate { $0.routineId == routineId }))
+        #expect(!restored.isEmpty && restored.allSatisfy { $0.updatedAt == Date(timeIntervalSince1970: 1_790_000_123.375) })
+        var journal = WorkoutSyncJournal(accountID: Self.account)
+        _ = try engine.applyRoutinePull(RoutineSyncTests.page(seq: 4, server.routines.map(\.record)), journal: &journal, in: context)
+        #expect(journal.conflictCount == 0)
+        #expect(try engine.routinePushPlan(journal: journal, in: context).routines.isEmpty)
+    }
+
+    /// Files written before steps carried `updatedAt` stay byte-compatible:
+    /// a nil value is omitted, so their digest is unchanged.
+    @Test
+    func aStepWithoutAnEditTimeIsEncodedWithoutTheKey() throws {
+        let step = BackupStep(id: UUID(), routineId: UUID(), order: 0, title: "ベンチ", sets: 3, repsTarget: 8,
+                              restSeconds: 90, note: "", isWarmup: false, exerciseId: nil, supersetGroupId: nil)
+        let json = try #require(String(data: try JSONEncoder().encode(step), encoding: .utf8))
+        #expect(!json.contains("updatedAt"))
+        var stamped = step
+        stamped.updatedAt = Date(timeIntervalSinceReferenceDate: 5)
+        #expect(try JSONDecoder().decode(BackupStep.self, from: try JSONEncoder().encode(stamped)) == stamped)
+    }
 }
