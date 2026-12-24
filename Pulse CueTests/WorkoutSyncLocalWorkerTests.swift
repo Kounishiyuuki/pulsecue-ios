@@ -37,6 +37,30 @@ private enum LocalWorker {
     static let pauseTokenOther = env["WORKOUT_SYNC_PAUSE_TOKEN_OTHER"]
     /// A second Worker on the same local D1 with `SYNC_PAUSED=true`.
     static let pausedURL = env["WORKOUT_SYNC_LOCAL_PAUSED_URL"].flatMap(URL.init(string:))
+    // Recovery scenarios (`WorkoutSyncLocalRecoveryTests`).
+    static let recoveryTokenA = env["WORKOUT_SYNC_RECOVERY_TOKEN_A"]
+    static let recoveryTokenB = env["WORKOUT_SYNC_RECOVERY_TOKEN_B"]
+    static let restoreTokenA = env["WORKOUT_SYNC_RESTORE_TOKEN_A"]
+    static let restoreTokenB = env["WORKOUT_SYNC_RESTORE_TOKEN_B"]
+    static let restoreTokenOther = env["WORKOUT_SYNC_RESTORE_TOKEN_OTHER"]
+    static let oldBackupTokenA = env["WORKOUT_SYNC_OLD_BACKUP_TOKEN_A"]
+    static let oldBackupTokenB = env["WORKOUT_SYNC_OLD_BACKUP_TOKEN_B"]
+    static let deleteTokenA = env["WORKOUT_SYNC_DELETE_TOKEN_A"]
+    static let deleteTokenB = env["WORKOUT_SYNC_DELETE_TOKEN_B"]
+    static let deleteTokenOther = env["WORKOUT_SYNC_DELETE_TOKEN_OTHER"]
+    /// A loopback port nothing listens on: what a stopped Worker looks like.
+    static let downURL = env["WORKOUT_SYNC_LOCAL_DOWN_URL"].flatMap(URL.init(string:))
+    /// `write` before the Worker is stopped and restarted, `read` after.
+    static let restartPhase = env["WORKOUT_SYNC_RESTART_PHASE"]
+    static let restartSessionID = env["WORKOUT_SYNC_RESTART_SESSION_ID"].flatMap(UUID.init(uuidString:))
+    static var isRecoveryAvailable: Bool {
+        isAvailable && [recoveryTokenA, recoveryTokenB, restoreTokenA, restoreTokenB, restoreTokenOther,
+                        oldBackupTokenA, oldBackupTokenB, deleteTokenA, deleteTokenB, deleteTokenOther].allSatisfy { $0 != nil }
+    }
+    static var isDownAvailable: Bool {
+        guard isRecoveryAvailable, let host = downURL?.host, ["127.0.0.1", "localhost"].contains(host) else { return false }
+        return downURL?.port != url?.port
+    }
     static var isPausedAvailable: Bool {
         guard isAvailable, let host = pausedURL?.host, ["127.0.0.1", "localhost"].contains(host) else { return false }
         return [pauseTokenA, pauseTokenB, pauseTokenOther].allSatisfy { $0 != nil }
@@ -544,5 +568,268 @@ struct WorkoutSyncLocalWorkerTests {
         #expect(await otherDevice.coordinator.syncNow() == .completed)
         let received = try otherDevice.context.fetch(FetchDescriptor<Session>()).map(\.id.uuidString)
         #expect(received.count == 1 && Set(received).isDisjoint(with: firstSessions))
+    }
+}
+
+/// What the app must survive on the way to a real server: an unreachable
+/// Worker, a refused session, a Worker restart, a reinstall restored from a
+/// backup (new or old), and an account being deleted. Same local Worker as
+/// above; each scenario has accounts of its own.
+@MainActor
+@Suite(.enabled(if: LocalWorker.isRecoveryAvailable, "local Worker recovery accounts not configured"), .serialized)
+struct WorkoutSyncLocalRecoveryTests {
+
+    typealias Device = WorkoutSyncLocalWorkerTests.Device
+
+    static func device(account: UUID, token: String, url: URL = LocalWorker.url!,
+                       container: ModelContainer? = nil, journals: WorkoutSyncJournalStore? = nil) throws -> Device {
+        let container = try container ?? WorkoutSyncTests.makeContainer()
+        let journals = journals ?? WorkoutSyncTests.journalStore()
+        let coordinator = WorkoutSyncCoordinator(
+            container: container, api: WorkoutSyncAPIClient(unvalidatedBaseURL: url), token: { token },
+            authority: WorkoutScopeAuthority(scope: .account(account)),
+            journals: journals, isEnabled: { true }, debounce: .seconds(3600))
+        return Device(container: container, coordinator: coordinator, journals: journals)
+    }
+
+    /// A routine with two steps (edit times set as the app's stamping does)
+    /// and a finished workout on it, all the account's.
+    @discardableResult
+    static func seedTraining(_ context: ModelContext, account: UUID, sessionID: UUID = UUID()) throws -> (routine: Routine, session: Session) {
+        let routine = Routine(name: "復元テスト \(UUID().uuidString.prefix(4))")
+        routine.ownership = .account
+        routine.ownerAccountID = account
+        context.insert(routine)
+        let edited = Date(timeIntervalSince1970: 1_800_000_123.375)
+        let bench = Step(routineId: routine.id, order: 0, title: "ベンチプレス", sets: 3, repsTarget: 8, restSeconds: 120, exerciseId: "bench_press")
+        let row = Step(routineId: routine.id, order: 1, title: "ロウ", sets: 3, repsTarget: 10, restSeconds: 90, exerciseId: "seated_row")
+        for step in [bench, row] { step.ownerAccountID = account; step.updatedAt = edited; context.insert(step) }
+        let session = Session(routineId: routine.id, dayDate: Date(timeIntervalSince1970: 1_799_971_200),
+                              startedAt: Date(timeIntervalSince1970: 1_800_000_000), endedAt: Date(timeIntervalSince1970: 1_800_001_800),
+                              status: .completed, totalSeconds: 1800, ownerAccountID: account)
+        session.id = sessionID
+        context.insert(session)
+        for (index, step) in [bench, bench, row].enumerated() {
+            context.insert(StepResult(sessionId: session.id, stepId: step.id, setIndex: index, done: true, actualReps: 8,
+                                      ownerAccountID: account, weightKg: 60 + Double(index) * 2.5, plannedSetsAtExecution: step.sets,
+                                      exerciseIdAtExecution: step.exerciseId, exerciseTitleAtExecution: step.title))
+        }
+        try context.save()
+        return (routine, session)
+    }
+
+    private static func count<T: PersistentModel>(_ type: T.Type, _ context: ModelContext) throws -> Int {
+        try context.fetchCount(FetchDescriptor<T>())
+    }
+
+    // MARK: Worker unreachable, then back
+
+    /// The Worker is down (nothing listens): every pass fails as offline,
+    /// nothing is lost or marked synced, and the first pass once it is
+    /// reachable again delivers everything exactly once.
+    @Test(.enabled(if: LocalWorker.isDownAvailable, "no unreachable loopback URL configured"))
+    func anUnreachableWorkerKeepsEverythingAndTheNextPassDeliversItOnce() async throws {
+        let account = UUID()
+        let container = try WorkoutSyncTests.makeContainer()
+        let journals = WorkoutSyncTests.journalStore()
+        let down = try Self.device(account: account, token: LocalWorker.recoveryTokenA!, url: LocalWorker.downURL!,
+                                   container: container, journals: journals)
+        let (_, session) = try Self.seedTraining(down.context, account: account)
+
+        #expect(await down.coordinator.syncNow() == .failed(.offline))
+        // Recording goes on while the Worker is down.
+        let logged = try #require(try down.context.fetch(FetchDescriptor<StepResult>()).first)
+        down.context.insert(StepResult(sessionId: session.id, stepId: logged.stepId, setIndex: 3, done: true, actualReps: 5,
+                                       ownerAccountID: account, weightKg: 40, plannedSetsAtExecution: logged.plannedSetsAtExecution,
+                                       exerciseIdAtExecution: logged.exerciseIdAtExecution,
+                                       exerciseTitleAtExecution: logged.exerciseTitleAtExecution))
+        try down.context.save()
+        #expect(await down.coordinator.syncNow() == .failed(.offline))
+        #expect(!down.coordinator.status.isFullySynced && down.coordinator.status.lastSyncedAt == nil)
+        #expect(down.coordinator.status.pending.unsynced > 0)
+        #expect(try Self.count(StepResult.self, down.context) == 4)
+        switch journals.load(for: account) {
+        case .missing: break
+        case let .loaded(journal): #expect(journal.cursor == 0 && journal.sessions.isEmpty && journal.stepResults.isEmpty)
+        case .unreadable: Issue.record("journal unreadable")
+        }
+
+        // Same store and journal, the Worker reachable again.
+        let up = try Self.device(account: account, token: LocalWorker.recoveryTokenA!, container: container, journals: journals)
+        #expect(await up.coordinator.syncNow() == .completed)
+        #expect(up.coordinator.status.isFullySynced)
+        let other = try Self.device(account: account, token: LocalWorker.recoveryTokenB!)
+        #expect(await other.coordinator.syncNow() == .completed)
+        let sid = session.id
+        #expect(try other.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 4)
+        #expect(try other.context.fetch(FetchDescriptor<Routine>()).count == 1)
+        // A second pass sends and duplicates nothing.
+        #expect(await up.coordinator.syncNow() == .completed)
+        #expect(await other.coordinator.syncNow() == .completed)
+        #expect(try other.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 4)
+    }
+
+    /// A session the server no longer honours (signed out elsewhere,
+    /// expired): nothing is sent, nothing local is touched, nothing reads as
+    /// synced.
+    @Test func aRefusedSessionKeepsEverythingLocal() async throws {
+        let account = UUID()
+        let refused = try Self.device(account: account, token: "not-a-session-\(UUID().uuidString)")
+        try Self.seedTraining(refused.context, account: account)
+        #expect(await refused.coordinator.syncNow() == .failed(.unauthorized))
+        #expect(!refused.coordinator.status.isFullySynced && refused.coordinator.status.lastSyncedAt == nil)
+        #expect(try Self.count(StepResult.self, refused.context) == 3)
+        #expect(try Self.count(Routine.self, refused.context) == 1)
+    }
+
+    // MARK: Worker stopped and restarted
+
+    /// Run with `WORKOUT_SYNC_RESTART_PHASE=write`, stop and restart the
+    /// Worker on the same D1, then run with `read`: a reinstalled device
+    /// still receives exactly what was acknowledged before the restart.
+    @Test(.enabled(if: LocalWorker.restartPhase == "write" && LocalWorker.restartSessionID != nil, "restart phase write not requested"))
+    func beforeARestartTheWorkerAcknowledgesAWorkout() async throws {
+        let account = UUID()
+        let a = try Self.device(account: account, token: LocalWorker.recoveryTokenA!)
+        try Self.seedTraining(a.context, account: account, sessionID: LocalWorker.restartSessionID!)
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(a.coordinator.status.isFullySynced)
+    }
+
+    @Test(.enabled(if: LocalWorker.restartPhase == "read" && LocalWorker.restartSessionID != nil, "restart phase read not requested"))
+    func afterARestartAReinstalledDeviceReceivesTheWorkout() async throws {
+        let sid = LocalWorker.restartSessionID!
+        let fresh = try Self.device(account: UUID(), token: LocalWorker.recoveryTokenB!)
+        #expect(await fresh.coordinator.syncNow() == .completed)
+        let session = try #require(try fresh.context.fetch(FetchDescriptor<Session>()).first { $0.id == sid })
+        #expect(session.totalSeconds == 1800 && session.status == .completed)
+        let results = try fresh.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }
+        #expect(results.map(\.weightKg).sorted { ($0 ?? 0) < ($1 ?? 0) } == [60, 62.5, 65])
+        #expect(try fresh.context.fetch(FetchDescriptor<Routine>()).contains { $0.id == session.routineId })
+    }
+
+    // MARK: Reinstall, restore a backup, first sync
+
+    private static func backup(_ container: ModelContainer, account: UUID) throws -> Data {
+        let defaults = UserDefaults(suiteName: "WorkoutSyncLocalRecoveryTests-\(UUID().uuidString)")!
+        return try LocalBackupExporter.data(context: ModelContext(container), scope: .account(account), defaults: defaults, now: .now)
+    }
+
+    /// Restores into `target` as the app does, with the app's stamping live
+    /// for that store (the host app's own observer covers only its store).
+    private static func restore(_ envelope: BackupEnvelope, into target: ModelContainer, account: UUID) throws {
+        let observer = NotificationCenter.default.addObserver(forName: ModelContext.willSave, object: nil, queue: nil) { note in
+            guard let saving = note.object as? ModelContext, saving.container === target, Thread.isMainThread else { return }
+            MainActor.assumeIsolated { RoutineStamping.stamp(saving, scope: .account(account), now: .now) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let defaults = UserDefaults(suiteName: "WorkoutSyncLocalRecoveryTests-\(UUID().uuidString)")!
+        let safety = URL.temporaryDirectory.appending(path: "WorkoutSyncLocalRecoveryTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        _ = try LocalBackupRestore.apply(envelope, container: target, scope: .account(account), defaults: defaults, safetyDirectory: safety)
+    }
+
+    /// A synced device is backed up; the app is reinstalled (an empty store,
+    /// no journal) and the file restored; the first sync agrees with the
+    /// server — no conflict, nothing re-sent, nothing duplicated — and the
+    /// other device sees no change.
+    @Test func aReinstallRestoredFromABackupSyncsWithoutConflictOrDuplicates() async throws {
+        let account = UUID()
+        let a = try Self.device(account: account, token: LocalWorker.restoreTokenA!)
+        let (_, session) = try Self.seedTraining(a.context, account: account)
+        #expect(await a.coordinator.syncNow() == .completed)
+        let file = try Self.backup(a.container, account: account)
+
+        let reinstalled = try WorkoutSyncTests.makeContainer()
+        try Self.restore(try LocalBackupCodec.decode(file), into: reinstalled, account: account)
+        let c = try Self.device(account: account, token: LocalWorker.restoreTokenB!, container: reinstalled)
+        #expect(await c.coordinator.syncNow() == .completed)
+        #expect(c.coordinator.status.pending.conflicts == 0)
+        #expect(c.coordinator.status.isFullySynced)
+        let sid = session.id
+        #expect(try c.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 3)
+        #expect(try Self.count(Routine.self, c.context) == 1)
+        #expect(try Self.count(Step.self, c.context) == 2)
+
+        // The first device: nothing new, nothing in conflict.
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(a.coordinator.status.isFullySynced && a.coordinator.status.pending.conflicts == 0)
+        #expect(try a.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 3)
+
+        // Another account sees none of it.
+        let other = try Self.device(account: UUID(), token: LocalWorker.restoreTokenOther!)
+        #expect(await other.coordinator.syncNow() == .completed)
+        #expect(try other.context.fetch(FetchDescriptor<Session>()).contains { $0.id == sid } == false)
+    }
+
+    /// A file from a build before steps carried edit times. Its routine
+    /// disagrees with the server's copy once (Docs/workout-sync-design.md
+    /// §10); the user resolves it and nothing else is affected.
+    @Test func aRestoreFromAnOldBackupConflictsAtMostOnceAndResolves() async throws {
+        let account = UUID()
+        let a = try Self.device(account: account, token: LocalWorker.oldBackupTokenA!)
+        let (routine, session) = try Self.seedTraining(a.context, account: account)
+        #expect(await a.coordinator.syncNow() == .completed)
+        var envelope = try LocalBackupCodec.decode(try Self.backup(a.container, account: account))
+        var payload = envelope.payload
+        for index in payload.steps.indices { payload.steps[index].updatedAt = nil }
+        let old = try LocalBackupCodec.encode(payload, owner: envelope.owner, createdAt: envelope.createdAt, appVersion: "1.1")
+        envelope = try LocalBackupCodec.decode(old)
+
+        let reinstalled = try WorkoutSyncTests.makeContainer()
+        try Self.restore(envelope, into: reinstalled, account: account)
+        let c = try Self.device(account: account, token: LocalWorker.oldBackupTokenB!, container: reinstalled)
+        #expect(await c.coordinator.syncNow() == .completed)
+        let conflicts = c.coordinator.status.pending.conflicts
+        // Exactly the routine: its steps came back without edit times.
+        #expect(conflicts == 1, "\(c.coordinator.status)")
+        // The workouts agree regardless.
+        let sid = session.id
+        #expect(try c.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == sid }.count == 3)
+
+        // Keeping the server's copy settles it, with no second conflict.
+        #expect(c.coordinator.resolveAllConflicts(.useServer) == 0)
+        #expect(await c.coordinator.syncNow() == .completed)
+        #expect(c.coordinator.status.isFullySynced && c.coordinator.status.pending.conflicts == 0)
+        #expect(await a.coordinator.syncNow() == .completed)
+        #expect(a.coordinator.status.isFullySynced && a.coordinator.status.pending.conflicts == 0)
+        let rid = routine.id
+        let steps = try c.context.fetch(FetchDescriptor<Step>(predicate: #Predicate { $0.routineId == rid }))
+        #expect(steps.map(\.title).sorted() == ["ベンチプレス", "ロウ"])
+        #expect(try Self.count(Routine.self, c.context) == 1)
+    }
+
+    // MARK: Account deletion
+
+    /// The account is deleted on the server: its sessions stop working at
+    /// once, a pass after that is refused and changes nothing on the device,
+    /// and another account's data is untouched. (That the D1 keeps no row of
+    /// the deleted user is checked by the runner with SQL afterwards.)
+    @Test func aDeletedAccountIsRefusedAndAnotherAccountIsUntouched() async throws {
+        let account = UUID(), otherAccount = UUID()
+        let a = try Self.device(account: account, token: LocalWorker.deleteTokenA!)
+        let (_, session) = try Self.seedTraining(a.context, account: account)
+        #expect(await a.coordinator.syncNow() == .completed)
+        let other = try Self.device(account: otherAccount, token: LocalWorker.deleteTokenOther!)
+        let (_, otherSession) = try Self.seedTraining(other.context, account: otherAccount)
+        #expect(await other.coordinator.syncNow() == .completed)
+
+        let accountAPI = PulseCueAccountAPIClient(configuration: PulseCueAPIConfiguration(baseURL: LocalWorker.url))
+        let outcome = try await accountAPI.deleteAccount(sessionToken: LocalWorker.deleteTokenA!)
+        #expect(outcome == .deleted)
+
+        // Every session of the account is gone, the other device's too.
+        #expect(await a.coordinator.syncNow() == .failed(.unauthorized))
+        let b = try Self.device(account: account, token: LocalWorker.deleteTokenB!)
+        #expect(await b.coordinator.syncNow() == .failed(.unauthorized))
+        #expect(try Self.count(Session.self, b.context) == 0)
+        // What the device holds is the device's: a refused pass deletes nothing.
+        #expect(try a.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == session.id }.count == 3)
+
+        // The other account still syncs and still has its own workout.
+        let otherAgain = try Self.device(account: otherAccount, token: LocalWorker.deleteTokenOther!)
+        #expect(await otherAgain.coordinator.syncNow() == .completed)
+        let osid = otherSession.id
+        #expect(try otherAgain.context.fetch(FetchDescriptor<StepResult>()).filter { $0.sessionId == osid }.count == 3)
+        #expect(try otherAgain.context.fetch(FetchDescriptor<Session>()).contains { $0.id == session.id } == false)
     }
 }
