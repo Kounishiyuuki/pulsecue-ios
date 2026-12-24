@@ -423,7 +423,10 @@ enum LocalBackupRestore {
         for item in insert.profiles { work.insert(BackupMapping.makeProfile(item, owner: owner)) }
 
         do {
-            try work.save()
+            // Owners are set above. Stamping would overwrite the restored
+            // steps' `updatedAt` with now and make every restored routine
+            // differ from the server's copy, as sync's own writes avoid too.
+            try RoutineStamping.withoutStamping { try work.save() }
         } catch {
             work.rollback()
             throw LocalBackupRestoreError.saveFailed
@@ -600,11 +603,14 @@ enum BackupMapping {
 
     static func step(_ m: Step) -> BackupStep {
         BackupStep(id: m.id, routineId: m.routineId, order: m.order, title: m.title, sets: m.sets, repsTarget: m.repsTarget,
-                   restSeconds: m.restSeconds, note: m.note, isWarmup: m.isWarmup, exerciseId: m.exerciseId, supersetGroupId: m.supersetGroupId)
+                   restSeconds: m.restSeconds, note: m.note, isWarmup: m.isWarmup, exerciseId: m.exerciseId, supersetGroupId: m.supersetGroupId,
+                   updatedAt: m.updatedAt)
     }
     static func makeStep(_ b: BackupStep) -> Step {
-        Step(id: b.id, routineId: b.routineId, order: b.order, title: b.title, sets: b.sets, repsTarget: b.repsTarget,
-             restSeconds: b.restSeconds, note: b.note, isWarmup: b.isWarmup, exerciseId: b.exerciseId, supersetGroupId: b.supersetGroupId)
+        let step = Step(id: b.id, routineId: b.routineId, order: b.order, title: b.title, sets: b.sets, repsTarget: b.repsTarget,
+                        restSeconds: b.restSeconds, note: b.note, isWarmup: b.isWarmup, exerciseId: b.exerciseId, supersetGroupId: b.supersetGroupId)
+        step.updatedAt = b.updatedAt
+        return step
     }
 
     static func session(_ m: Session) -> BackupSession {

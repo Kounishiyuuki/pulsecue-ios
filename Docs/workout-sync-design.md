@@ -209,3 +209,21 @@ iOS client: `feature/workout-sync-client`（Draft PR）
 - `undetermined` の Routine は、利用者が 設定 →「所有者が未確定のルーティン」で 1 件ずつ確認して「このアカウントのルーティンにする」を選んだときだけ、サインイン中の account のものになる（`RoutineOwnershipClaim`）。自動では決めない。変わるのは Routine と Step の owner だけで、Routine / Step の id、Step の `updatedAt`、その Routine を使った session（他 account・guest のものを含む）は変えない。他 account の session は引き続き送らない。選ばない限り、従来どおり同期しない。
 - account を削除して痕跡がすべて消えた端末では、その account が使っていなかった Routine は guest と判定されうる。V20 以前から Routine は端末内で共有されていたため、新たに見えるようになる情報はない。
 - 進行中の Routine の判定は `endedAt == nil` の session に絞ってから status を見る。進行中なのに `endedAt` が入っている session（server の異常データ）は、使用中とみなされない。
+
+## 10. v1.2 の機能との整合性（2026-12-24、`main` = `6fc0f4e` で確認）
+
+ローカルの Worker・D1（`server/scripts/local-sync-it-accounts.sh`）と単体テストで確認した。本番には触れていない。
+
+- **バックアップ・復元**（`LocalBackupRestore`）:
+  - 復元は追加だけで、現在の scope の記録として入れる。この account の `SyncTombstone`・outbox の delete にある id は戻さない（`aWorkoutThisAccountDeletedIsNotBroughtBack`）。
+  - 復元した記録は新規として 1 回だけ送られ、同じファイルの再復元では何も追加・送信されない（`restoredWorkoutsAreSentOnceAndARepeatRestoreSendsNothing`）。
+  - 入れ直した端末で復元してから初回 pull で同じ行が届いても、ack になり重複も競合も起きない（`aRestoreThenTheFirstPullOfTheSameRowsAgrees`）。
+  - 他の端末で削除され、この端末がまだ tombstone を pull していない記録が復元で戻っても、server では復活しない。upload は conflict になり、ローカルの行は利用者が選ぶまで残り、再送しない（`aRestoredWorkoutTheServerAlreadyDeletedIsNotRevived`）。
+  - 復元の `apply` と同期の適用はどちらも main actor 上の同期処理なので、途中で入れ替わらない。
+  - **修正**: Step の `updatedAt` はバックアップに含まれず、復元時の保存で stamping が現在時刻を入れていた。routine 同期はこの値も比べるため、入れ直した端末で復元すると、すべての Routine が初回同期で競合になっていた。`BackupStep.updatedAt`（nil のときは書かない。既存ファイルの digest は変わらない）を追加し、復元の保存は sync の書き込みと同じく stamping を止めて行う（`aRestoredRoutineMatchesTheServersCopyAfterAReinstall`）。
+- **週間プランと削除済み Day の記録**: `SavedTrainingPlan`・`savedTrainingPlanId`/`planDayIndex`・`WeeklyPlanDayMemory` は端末内だけで、同期しない。Day の routine id は作成時と表示時に記録されるので、別の端末で Routine が削除され tombstone で消えても、過去の達成は残る。プランの削除は送信対象の項目を変えないので、再送は起きない。
+- **履歴の編集・削除**: v1.2 の範囲に、終了済みの記録を削除する UI はない（§1 のまま）。今後追加する場合は、§3 のとおり同じ save で `SyncOutboxItem(.delete)` を積むこと。
+- **自己ベスト・成長分析・Progressive Overload v2**: 記録を読んで計算するだけで、同期対象の model に書き込まない。同期で届いた記録は次の表示で再計算される。
+- **アカウント間の分離**: バックアップは現在の scope の記録だけを書き出し、別 account のファイルは拒否する。account 削除の cleanup は復元前の自動コピーも消す（`LocalBackupSafetyCopies.removeAll`）。
+- **既存の同期**（対象・対象外・競合・tombstone・オフライン・一時停止）: server 807 件、iOS の同期・account・バックアップ関連 11 suite と、ローカル Worker との E2E（一時停止中の server を含む）で確認した。
+
