@@ -448,3 +448,122 @@ enum WorkoutProgressQuery {
         .map { $0 }
     }
 }
+
+// MARK: - Saved weekly plan progress
+
+/// How a saved weekly plan has been followed, week by week.
+///
+/// The target is the plan's `daysPerWeek`, which never changes after saving,
+/// so editing or renaming a Day never rewrites an earlier week. A week counts
+/// the calendar days with a completed workout of one of the plan's Days —
+/// doing a Day twice on two days counts twice (the plan is a frequency), two
+/// workouts on one day count once, and nothing beyond the target counts, so
+/// the rate never rewards training more than planned. Abandoned workouts are
+/// not counted; workouts outside the plan (other routines, free workouts) are
+/// shown on their own and never change the rate.
+struct WeeklyPlanProgress: Equatable {
+    struct Week: Equatable, Identifiable {
+        let weekStart: Date
+        let target: Int
+        /// Capped at `target`.
+        let completedDays: Int
+        let outsidePlanWorkouts: Int
+        var id: Date { weekStart }
+        var isAchieved: Bool { target > 0 && completedDays >= target }
+        var rate: Double { target > 0 ? Double(completedDays) / Double(target) : 0 }
+    }
+
+    /// Newest first; the first is the current week.
+    let weeks: [Week]
+    /// Day routines done this week (completed), for the per-Day checkmarks.
+    let doneThisWeek: Set<UUID>
+    /// Consecutive achieved weeks ending last week — plus this week once it
+    /// is achieved. An unfinished current week never breaks the streak.
+    let streakWeeks: Int
+
+    var thisWeek: Week? { weeks.first }
+    var pastWeeks: [Week] { Array(weeks.dropFirst()) }
+}
+
+enum WeeklyPlanProgressQuery {
+
+    /// `dayRoutineIds` should include Days that have since been deleted
+    /// (`WeeklyPlanDayMemory`) so their past workouts keep counting.
+    /// Weeks before the plan was saved are not included; at most `maxWeeks`
+    /// (long enough for the streak — screens show only the newest few).
+    static func make(
+        planCreatedAt: Date,
+        target: Int,
+        dayRoutineIds: Set<UUID>,
+        sessions: [Session],
+        now: Date = .now,
+        calendar: Calendar = .current,
+        maxWeeks: Int = 104
+    ) -> WeeklyPlanProgress {
+        guard let current = calendar.dateInterval(of: .weekOfYear, for: now)?.start,
+              let first = calendar.dateInterval(of: .weekOfYear, for: min(planCreatedAt, now))?.start
+        else { return WeeklyPlanProgress(weeks: [], doneThisWeek: [], streakWeeks: 0) }
+
+        var starts: [Date] = []
+        var cursor = current
+        while cursor >= first, starts.count < maxWeeks {
+            starts.append(cursor)
+            guard let previous = calendar.date(byAdding: .weekOfYear, value: -1, to: cursor) else { break }
+            cursor = previous
+        }
+
+        var planDays: [Date: Set<Date>] = [:]
+        var outside: [Date: Int] = [:]
+        var doneThisWeek = Set<UUID>()
+        for session in sessions where session.status == .completed {
+            guard let week = calendar.dateInterval(of: .weekOfYear, for: session.startedAt)?.start else { continue }
+            if dayRoutineIds.contains(session.routineId) {
+                planDays[week, default: []].insert(calendar.startOfDay(for: session.startedAt))
+                if week == current { doneThisWeek.insert(session.routineId) }
+            } else {
+                outside[week, default: 0] += 1
+            }
+        }
+
+        let weeks = starts.map { start in
+            WeeklyPlanProgress.Week(
+                weekStart: start, target: target,
+                completedDays: min(planDays[start]?.count ?? 0, target),
+                outsidePlanWorkouts: outside[start] ?? 0
+            )
+        }
+        var streak = 0
+        for (index, week) in weeks.enumerated() {
+            if week.isAchieved { streak += 1 } else if index > 0 { break }
+        }
+        return WeeklyPlanProgress(weeks: weeks, doneThisWeek: doneThisWeek, streakWeeks: streak)
+    }
+}
+
+/// Remembers which routines have been Days of a plan, so deleting a Day later
+/// does not erase its past workouts from the plan's earlier weeks. Grows until
+/// the plan is deleted. Device-scoped like the plan itself (plans carry no
+/// owner and are not synced); local backups carry it with the plan and a
+/// restore merges it in. It holds routine IDs only, and the workouts it
+/// counts are filtered by the current data scope, so it never shows one
+/// person's records to another.
+struct WeeklyPlanDayMemory {
+    var defaults: UserDefaults = .standard
+
+    private func key(_ planId: UUID) -> String { "weeklyPlanProgress.dayRoutineIds.\(planId.uuidString)" }
+
+    /// Every routine remembered as a Day of the plan.
+    func remembered(for planId: UUID) -> Set<UUID> {
+        Set((defaults.stringArray(forKey: key(planId)) ?? []).compactMap(UUID.init(uuidString:)))
+    }
+
+    /// Adds `current` to what was remembered and returns the union.
+    func remember(_ current: Set<UUID>, for planId: UUID) -> Set<UUID> {
+        let stored = remembered(for: planId)
+        let union = stored.union(current)
+        if union != stored { defaults.set(union.map(\.uuidString).sorted(), forKey: key(planId)) }
+        return union
+    }
+
+    func forget(planId: UUID) { defaults.removeObject(forKey: key(planId)) }
+}

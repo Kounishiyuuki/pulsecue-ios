@@ -47,6 +47,10 @@ struct BackupStep: Codable, Equatable {
     var isWarmup: Bool
     var exerciseId: String?
     var supersetGroupId: UUID?
+    /// Last edit, as routine sync sends it. Kept so a restored routine equals
+    /// the server's copy instead of conflicting with it. Omitted when nil, so
+    /// files without it decode (and digest) as before.
+    var updatedAt: Date? = nil
 }
 
 struct BackupSession: Codable, Equatable {
@@ -87,6 +91,14 @@ struct BackupTrainingPlan: Codable, Equatable {
     var daysPerWeek: Int
     var createdAt: Date
     var updatedAt: Date
+}
+
+/// The routines that have been Days of a plan (`WeeklyPlanDayMemory`), so a
+/// Day deleted before the backup still counts toward the plan's past weeks
+/// after a restore. Routine IDs only, like the device-side memory.
+struct BackupPlanDayMemory: Codable, Equatable {
+    var planId: UUID
+    var routineIds: [UUID]
 }
 
 struct BackupGym: Codable, Equatable {
@@ -190,6 +202,9 @@ struct BackupPayload: Codable, Equatable {
     var dayLogs: [BackupDayLog] = []
     var profiles: [BackupProfile] = []
     var settings = BackupSettings()
+    /// Optional and nil when empty, so it is left out of the encoding and a
+    /// file written before it existed keeps the same digest.
+    var planDayMemory: [BackupPlanDayMemory]?
 
     init() {}
 
@@ -209,6 +224,7 @@ struct BackupPayload: Codable, Equatable {
         dayLogs = try c.decodeIfPresent([BackupDayLog].self, forKey: .dayLogs) ?? []
         profiles = try c.decodeIfPresent([BackupProfile].self, forKey: .profiles) ?? []
         settings = try c.decodeIfPresent(BackupSettings.self, forKey: .settings) ?? BackupSettings()
+        planDayMemory = try c.decodeIfPresent([BackupPlanDayMemory].self, forKey: .planDayMemory)
     }
 }
 
@@ -370,13 +386,18 @@ enum LocalBackupCodec {
         _ = try unique(payload.steps, \.id, "種目")
         let sessionIds = try unique(payload.sessions, \.id, "ワークアウト")
         _ = try unique(payload.setResults, \.id, "セット")
-        _ = try unique(payload.trainingPlans, \.id, "週間プラン")
+        let planIds = try unique(payload.trainingPlans, \.id, "週間プラン")
         let gymIds = try unique(payload.gyms, \.id, "ジム")
         _ = try unique(payload.gymMachines, \.id, "マシン")
         _ = try unique(payload.customMachines, \.id, "自作マシン")
         _ = try unique(payload.meals, \.id, "食事")
         _ = try unique(payload.profiles, \.id, "プロフィール")
 
+        let memory = payload.planDayMemory ?? []
+        _ = try unique(memory, \.planId, "週間プランのDay履歴")
+        guard memory.allSatisfy({ planIds.contains($0.planId) }) else {
+            throw LocalBackupError.corrupted("週間プランのないDay履歴があります")
+        }
         guard payload.steps.allSatisfy({ routineIds.contains($0.routineId) }) else {
             throw LocalBackupError.corrupted("ルーティンのない種目があります")
         }

@@ -235,3 +235,19 @@ struct TrainingHierarchyTests {
         #expect(summary(routines: []).currentSet == nil)
     }
 }
+
+@MainActor
+struct RoutineSearchTests {
+    @Test
+    func matchesRoutineNameOrExerciseNameIgnoringCaseAndWidth() {
+        let routine = Routine(name: "Push Day")
+        let steps = [Step(routineId: routine.id, order: 0, title: "ベンチプレス", sets: 3, repsTarget: 8, restSeconds: 90)]
+        #expect(RoutineLibrary.matches(routine, steps: steps, query: "push"))
+        #expect(RoutineLibrary.matches(routine, steps: steps, query: "ﾍﾞﾝﾁ"))
+        #expect(RoutineLibrary.matches(routine, steps: steps, query: "  ベンチ "))
+        #expect(RoutineLibrary.matches(routine, steps: steps, query: "べんち"))
+        #expect(RoutineLibrary.matches(routine, steps: steps, query: ""))
+        #expect(!RoutineLibrary.matches(routine, steps: steps, query: "スクワット"))
+        #expect(!RoutineLibrary.matches(routine, steps: [], query: "ベンチ"))
+    }
+}

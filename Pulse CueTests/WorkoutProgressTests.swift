@@ -576,3 +576,84 @@ struct WorkoutDurationProgressTests {
         #expect(SetDuration.text(progress.bestSeconds) == "12分30秒")
     }
 }
+
+@MainActor
+struct WeeklyPlanProgressTests {
+    private var calendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        c.firstWeekday = 2
+        return c
+    }
+    // Wednesday 2026-12-23 12:00 JST.
+    private let now = Date(timeIntervalSince1970: 1_798_513_200)
+    private let dayA = UUID(), dayB = UUID(), other = UUID()
+
+    private func session(_ routine: UUID, daysAgo: Double, _ status: SessionStatus = .completed) -> Session {
+        let start = now.addingTimeInterval(-daysAgo * 86_400)
+        return Session(routineId: routine, dayDate: start, startedAt: start, status: status)
+    }
+
+    private func make(_ sessions: [Session], target: Int = 2, createdDaysAgo: Double = 60, days: Set<UUID>? = nil) -> WeeklyPlanProgress {
+        WeeklyPlanProgressQuery.make(planCreatedAt: now.addingTimeInterval(-createdDaysAgo * 86_400), target: target,
+                                     dayRoutineIds: days ?? [dayA, dayB], sessions: sessions, now: now, calendar: calendar)
+    }
+
+    @Test
+    func countsPlanDaysOnDistinctDaysCappedAtTarget() {
+        let p = make([session(dayA, daysAgo: 1), session(dayA, daysAgo: 1.1), session(dayB, daysAgo: 0),
+                      session(dayA, daysAgo: 0.2)])
+        #expect(p.thisWeek?.completedDays == 2)
+        #expect(p.thisWeek?.isAchieved == true)
+        #expect(p.thisWeek?.rate == 1)
+        #expect(p.doneThisWeek == [dayA, dayB])
+    }
+
+    @Test
+    func abandonedAndOutsidePlanWorkoutsDoNotChangeTheRate() {
+        let p = make([session(dayA, daysAgo: 0, .abandoned), session(other, daysAgo: 1), session(dayB, daysAgo: 0)])
+        #expect(p.thisWeek?.completedDays == 1)
+        #expect(p.thisWeek?.outsidePlanWorkouts == 1)
+        #expect(p.doneThisWeek == [dayB])
+    }
+
+    @Test
+    func anUnfinishedCurrentWeekDoesNotBreakTheStreak() {
+        let p = make([session(dayA, daysAgo: 7), session(dayB, daysAgo: 8), session(dayA, daysAgo: 14), session(dayB, daysAgo: 15),
+                      session(dayA, daysAgo: 21)])
+        #expect(p.thisWeek?.completedDays == 0)
+        #expect(p.streakWeeks == 2)
+    }
+
+    @Test
+    func weeksBeforeThePlanWasSavedAreNotShown() {
+        #expect(make([], createdDaysAgo: 0).weeks.count == 1)
+        #expect((52...54).contains(make([], createdDaysAgo: 365).weeks.count))
+    }
+
+    @Test
+    func aDeletedDayStillCountsInEarlierWeeksThroughMemory() {
+        let suite = "WeeklyPlanDayMemoryTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let memory = WeeklyPlanDayMemory(defaults: defaults)
+        let plan = UUID()
+        _ = memory.remember([dayA, dayB], for: plan)
+        let remembered = memory.remember([dayA], for: plan)  // dayB deleted later
+        #expect(remembered == [dayA, dayB])
+        let p = make([session(dayB, daysAgo: 7), session(dayA, daysAgo: 8)], days: remembered)
+        #expect(p.pastWeeks.first?.completedDays == 2)
+        memory.forget(planId: plan)
+        #expect(memory.remember([], for: plan).isEmpty)
+    }
+
+    @Test
+    func anotherScopesWorkoutsNeverCount() {
+        let account = UUID()
+        let mine = session(dayA, daysAgo: 0)
+        let theirs = session(dayB, daysAgo: 0)
+        theirs.ownerAccountID = account
+        let visible = WorkoutDataScope.guest.visible([mine, theirs])
+        #expect(make(visible).thisWeek?.completedDays == 1)
+    }
+}
