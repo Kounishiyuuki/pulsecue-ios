@@ -64,6 +64,12 @@ enum LocalBackupExporter {
             .map(BackupMapping.setResult).sorted { $0.id.uuidString < $1.id.uuidString }
 
         payload.trainingPlans = try context.fetch(FetchDescriptor<SavedTrainingPlan>()).map(BackupMapping.plan).sorted { $0.id.uuidString < $1.id.uuidString }
+        let dayMemory = WeeklyPlanDayMemory(defaults: defaults)
+        let remembered = payload.trainingPlans.compactMap { plan -> BackupPlanDayMemory? in
+            let ids = dayMemory.remembered(for: plan.id)
+            return ids.isEmpty ? nil : BackupPlanDayMemory(planId: plan.id, routineIds: ids.sorted { $0.uuidString < $1.uuidString })
+        }
+        payload.planDayMemory = remembered.isEmpty ? nil : remembered
         payload.gyms = try context.fetch(FetchDescriptor<Gym>()).map(BackupMapping.gym).sorted { $0.id.uuidString < $1.id.uuidString }
         payload.gymMachines = try context.fetch(FetchDescriptor<GymMachine>()).map(BackupMapping.gymMachine).sorted { $0.id.uuidString < $1.id.uuidString }
         payload.customMachines = try context.fetch(FetchDescriptor<CustomMachine>()).map(BackupMapping.customMachine).sorted { $0.id.uuidString < $1.id.uuidString }
@@ -257,6 +263,14 @@ enum LocalBackupRestore {
             }
         }
         plan.counts[.trainingPlans] = planCounts
+        // Remembered Days are merged, never replaced: only IDs this device
+        // does not know yet are added.
+        let dayMemory = WeeklyPlanDayMemory(defaults: defaults)
+        let newDays = (p.planDayMemory ?? []).compactMap { entry -> BackupPlanDayMemory? in
+            let added = Set(entry.routineIds).subtracting(dayMemory.remembered(for: entry.planId))
+            return added.isEmpty ? nil : BackupPlanDayMemory(planId: entry.planId, routineIds: added.sorted { $0.uuidString < $1.uuidString })
+        }
+        plan.insert.planDayMemory = newDays.isEmpty ? nil : newDays
 
         // Gyms with their machines (device-wide).
         let localGyms = byId(try context.fetch(FetchDescriptor<Gym>()), \.id)
@@ -409,6 +423,8 @@ enum LocalBackupRestore {
             throw LocalBackupRestoreError.saveFailed
         }
         BackupSettingsStore.apply(insert.settings, scope: scope, defaults: defaults)
+        let dayMemory = WeeklyPlanDayMemory(defaults: defaults)
+        for entry in insert.planDayMemory ?? [] { _ = dayMemory.remember(Set(entry.routineIds), for: entry.planId) }
 
         var counts: [LocalBackupRestorePlan.Category: Int] = [:]
         for (category, value) in plan.counts { counts[category] = value.added }
