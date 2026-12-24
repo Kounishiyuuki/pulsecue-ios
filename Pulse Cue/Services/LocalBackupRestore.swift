@@ -64,6 +64,12 @@ enum LocalBackupExporter {
             .map(BackupMapping.setResult).sorted { $0.id.uuidString < $1.id.uuidString }
 
         payload.trainingPlans = try context.fetch(FetchDescriptor<SavedTrainingPlan>()).map(BackupMapping.plan).sorted { $0.id.uuidString < $1.id.uuidString }
+        let dayMemory = WeeklyPlanDayMemory(defaults: defaults)
+        let remembered = payload.trainingPlans.compactMap { plan -> BackupPlanDayMemory? in
+            let ids = dayMemory.remembered(for: plan.id)
+            return ids.isEmpty ? nil : BackupPlanDayMemory(planId: plan.id, routineIds: ids.sorted { $0.uuidString < $1.uuidString })
+        }
+        payload.planDayMemory = remembered.isEmpty ? nil : remembered
         payload.gyms = try context.fetch(FetchDescriptor<Gym>()).map(BackupMapping.gym).sorted { $0.id.uuidString < $1.id.uuidString }
         payload.gymMachines = try context.fetch(FetchDescriptor<GymMachine>()).map(BackupMapping.gymMachine).sorted { $0.id.uuidString < $1.id.uuidString }
         payload.customMachines = try context.fetch(FetchDescriptor<CustomMachine>()).map(BackupMapping.customMachine).sorted { $0.id.uuidString < $1.id.uuidString }
@@ -146,7 +152,11 @@ struct LocalBackupRestorePlan {
     /// Exactly what would be inserted.
     var insert = BackupPayload()
 
-    var addsAnything: Bool { counts.values.contains { $0.added > 0 } || !settingsToApply.isEmpty }
+    /// Remembered weekly-plan Days count too, so a restore interrupted after
+    /// the save can be finished by restoring the same file again.
+    var addsAnything: Bool {
+        counts.values.contains { $0.added > 0 } || !settingsToApply.isEmpty || !(insert.planDayMemory ?? []).isEmpty
+    }
     var conflictCount: Int { counts.values.reduce(0) { $0 + $1.conflicting } }
     var canRestore: Bool { ownerCheck != .mismatch && addsAnything }
 }
@@ -257,6 +267,16 @@ enum LocalBackupRestore {
             }
         }
         plan.counts[.trainingPlans] = planCounts
+        // Remembered Days are merged, never replaced: only IDs this device
+        // does not know yet are added.
+        let dayMemory = WeeklyPlanDayMemory(defaults: defaults)
+        // Only for plans that exist once this restore is done.
+        let restoredPlanIds = Set(localPlans.keys).union(plan.insert.trainingPlans.map(\.id))
+        let newDays = (p.planDayMemory ?? []).filter { restoredPlanIds.contains($0.planId) }.compactMap { entry -> BackupPlanDayMemory? in
+            let added = Set(entry.routineIds).subtracting(dayMemory.remembered(for: entry.planId))
+            return added.isEmpty ? nil : BackupPlanDayMemory(planId: entry.planId, routineIds: added.sorted { $0.uuidString < $1.uuidString })
+        }
+        plan.insert.planDayMemory = newDays.isEmpty ? nil : newDays
 
         // Gyms with their machines (device-wide).
         let localGyms = byId(try context.fetch(FetchDescriptor<Gym>()), \.id)
@@ -409,6 +429,8 @@ enum LocalBackupRestore {
             throw LocalBackupRestoreError.saveFailed
         }
         BackupSettingsStore.apply(insert.settings, scope: scope, defaults: defaults)
+        let dayMemory = WeeklyPlanDayMemory(defaults: defaults)
+        for entry in insert.planDayMemory ?? [] { _ = dayMemory.remember(Set(entry.routineIds), for: entry.planId) }
 
         var counts: [LocalBackupRestorePlan.Category: Int] = [:]
         for (category, value) in plan.counts { counts[category] = value.added }

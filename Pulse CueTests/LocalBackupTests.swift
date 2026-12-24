@@ -290,6 +290,123 @@ struct LocalBackupTests {
         #expect(throws: LocalBackupError.integrityMismatch) { try LocalBackupCodec.decode(Data(text.utf8)) }
     }
 
+    // MARK: - Weekly plan Day memory
+
+    /// A plan whose Days were the seeded routine and a routine deleted since,
+    /// with a completed workout of the deleted Day last week.
+    private func seedPlanWithDeletedDay(_ store: ModelContainer, defaults: UserDefaults) throws -> (plan: UUID, deletedDay: UUID, keptDay: UUID) {
+        let (_, routine) = try seed(ModelContext(store), owner: Self.account)
+        let context = ModelContext(store)
+        let planId = try #require(try context.fetch(FetchDescriptor<SavedTrainingPlan>()).first).id
+        let deleted = UUID()
+        let lastWeek = Calendar.current.date(byAdding: .day, value: -7, to: .now)!
+        context.insert(Session(routineId: deleted, dayDate: Calendar.current.startOfDay(for: lastWeek), startedAt: lastWeek,
+                               endedAt: lastWeek.addingTimeInterval(1800), status: .completed, totalSeconds: 1800, ownerAccountID: Self.account))
+        try context.save()
+        _ = WeeklyPlanDayMemory(defaults: defaults).remember([routine.id, deleted], for: planId)
+        return (planId, deleted, routine.id)
+    }
+
+    private func lastWeekDays(_ store: ModelContainer, plan: UUID, defaults: UserDefaults) throws -> Int? {
+        let sessions = WorkoutDataScope.account(Self.account).visible(try ModelContext(store).fetch(FetchDescriptor<Session>()))
+        return WeeklyPlanProgressQuery.make(
+            planCreatedAt: Calendar.current.date(byAdding: .day, value: -30, to: .now)!, target: 3,
+            dayRoutineIds: WeeklyPlanDayMemory(defaults: defaults).remembered(for: plan), sessions: sessions
+        ).pastWeeks.first?.completedDays
+    }
+
+    @Test
+    func aDeletedDayStillCountsAfterRestoringOnAnotherDevice() throws {
+        let source = try container(), target = try container(), d = defaults(), targetDefaults = defaults()
+        let seeded = try seedPlanWithDeletedDay(source, defaults: d)
+        let envelope = try LocalBackupCodec.decode(try backupData(source, scope: .account(Self.account), defaults: d))
+        #expect(envelope.payload.planDayMemory?.first?.routineIds.contains(seeded.deletedDay) == true)
+
+        _ = try LocalBackupRestore.apply(envelope, container: target, scope: .account(Self.account),
+                                         defaults: targetDefaults, safetyDirectory: safetyDirectory())
+        #expect(WeeklyPlanDayMemory(defaults: targetDefaults).remembered(for: seeded.plan) == [seeded.deletedDay, seeded.keptDay])
+        let before = try lastWeekDays(source, plan: seeded.plan, defaults: d)
+        #expect(before == 1)
+        #expect(try lastWeekDays(target, plan: seeded.plan, defaults: targetDefaults) == before)
+
+        // Restoring again has nothing new to remember.
+        let again = try LocalBackupRestore.plan(envelope, context: ModelContext(target), scope: .account(Self.account), defaults: targetDefaults)
+        #expect(again.insert.planDayMemory == nil)
+    }
+
+    @Test
+    func aRestoreThatOnlyLacksTheDayMemoryCanStillRun() throws {
+        // As if the app stopped after the save but before the memory was written.
+        let source = try container(), d = defaults()
+        let seeded = try seedPlanWithDeletedDay(source, defaults: d)
+        let envelope = try LocalBackupCodec.decode(try backupData(source, scope: .account(Self.account), defaults: d))
+        WeeklyPlanDayMemory(defaults: d).forget(planId: seeded.plan)
+        let plan = try LocalBackupRestore.plan(envelope, context: ModelContext(source), scope: .account(Self.account), defaults: d)
+        #expect(plan.canRestore)
+        _ = try LocalBackupRestore.apply(envelope, container: source, scope: .account(Self.account),
+                                         defaults: d, safetyDirectory: safetyDirectory())
+        #expect(WeeklyPlanDayMemory(defaults: d).remembered(for: seeded.plan) == [seeded.deletedDay, seeded.keptDay])
+    }
+
+    @Test
+    func dayMemoryOfAPlanThatIsNotRestoredIsIgnored() throws {
+        let source = try container(), target = try container(), d = defaults(), targetDefaults = defaults()
+        let seeded = try seedPlanWithDeletedDay(source, defaults: d)
+        var envelope = try LocalBackupCodec.decode(try backupData(source, scope: .account(Self.account), defaults: d))
+        envelope.payload.trainingPlans = []  // e.g. not inserted; plan() is fed directly, past validation
+        let plan = try LocalBackupRestore.plan(envelope, context: ModelContext(target), scope: .account(Self.account), defaults: targetDefaults)
+        #expect(plan.insert.planDayMemory == nil)
+        #expect(WeeklyPlanDayMemory(defaults: targetDefaults).remembered(for: seeded.plan).isEmpty)
+    }
+
+    @Test
+    func restoredDayMemoryIsMergedNotReplaced() throws {
+        let source = try container(), target = try container(), d = defaults(), targetDefaults = defaults()
+        let seeded = try seedPlanWithDeletedDay(source, defaults: d)
+        let localOnly = UUID()
+        _ = WeeklyPlanDayMemory(defaults: targetDefaults).remember([localOnly, seeded.keptDay], for: seeded.plan)
+        let envelope = try LocalBackupCodec.decode(try backupData(source, scope: .account(Self.account), defaults: d))
+        let plan = try LocalBackupRestore.plan(envelope, context: ModelContext(target), scope: .account(Self.account), defaults: targetDefaults)
+        #expect(plan.insert.planDayMemory == [BackupPlanDayMemory(planId: seeded.plan, routineIds: [seeded.deletedDay])])
+        _ = try LocalBackupRestore.apply(envelope, container: target, scope: .account(Self.account),
+                                         defaults: targetDefaults, safetyDirectory: safetyDirectory())
+        #expect(WeeklyPlanDayMemory(defaults: targetDefaults).remembered(for: seeded.plan) == [localOnly, seeded.keptDay, seeded.deletedDay])
+    }
+
+    @Test
+    func restoredDayMemoryNeverCountsAnotherAccountsWorkouts() throws {
+        let source = try container(), target = try container(), d = defaults(), targetDefaults = defaults()
+        let seeded = try seedPlanWithDeletedDay(source, defaults: d)
+        // On the target, the deleted Day's id has a workout of another account.
+        let lastWeek = Calendar.current.date(byAdding: .day, value: -6, to: .now)!
+        let context = ModelContext(target)
+        context.insert(Session(routineId: seeded.deletedDay, dayDate: Calendar.current.startOfDay(for: lastWeek), startedAt: lastWeek,
+                               endedAt: lastWeek.addingTimeInterval(600), status: .completed, totalSeconds: 600, ownerAccountID: Self.other))
+        try context.save()
+        let envelope = try LocalBackupCodec.decode(try backupData(source, scope: .account(Self.account), defaults: d))
+        _ = try LocalBackupRestore.apply(envelope, container: target, scope: .account(Self.account),
+                                         defaults: targetDefaults, safetyDirectory: safetyDirectory())
+        // Only this account's own workout counts, as on the source device.
+        #expect(try lastWeekDays(target, plan: seeded.plan, defaults: targetDefaults) == 1)
+    }
+
+    @Test
+    func aBackupWithoutDayMemoryKeepsItsOldShape() throws {
+        let source = try container(), d = defaults()
+        try seed(ModelContext(source), owner: nil)
+        let data = try backupData(source, scope: .guest, defaults: d)
+        #expect(!String(decoding: data, as: UTF8.self).contains("planDayMemory"))
+        #expect(try LocalBackupCodec.decode(data).payload.planDayMemory == nil)
+    }
+
+    @Test
+    func dayMemoryForAPlanNotInTheFileIsRefused() throws {
+        var payload = BackupPayload()
+        payload.planDayMemory = [BackupPlanDayMemory(planId: UUID(), routineIds: [UUID()])]
+        let data = try LocalBackupCodec.encode(payload, owner: .guest, createdAt: .now, appVersion: "test")
+        #expect(throws: LocalBackupError.corrupted("週間プランのないDay履歴があります")) { try LocalBackupCodec.decode(data) }
+    }
+
     @Test
     func aWorkoutThisAccountDeletedIsNotBroughtBack() throws {
         let store = try container(), d = defaults()

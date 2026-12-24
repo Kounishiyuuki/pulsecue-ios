@@ -293,6 +293,9 @@ struct RestorePreviewView: View {
                     if !plan.settingsToApply.isEmpty {
                         LabeledContent("設定（未設定のものだけ）", value: plan.settingsToApply.joined(separator: "、"))
                     }
+                    if let days = plan.insert.planDayMemory, !days.isEmpty {
+                        LabeledContent("週間プランの達成記録に使う過去のDay", value: "\(days.reduce(0) { $0 + $1.routineIds.count })件")
+                    }
                 } header: {
                     Text("復元する内容")
                 } footer: {
