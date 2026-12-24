@@ -397,18 +397,37 @@ struct MannequinMuscleTests {
         #expect(Set(biceps.map(\.joint)) == [.leftUpperArm, .rightUpperArm])
     }
 
+    /// The fallback mannequin's size, independent of how fast the machine
+    /// is: every joint, a bounded triangle count, and one mesh per distinct
+    /// lofted shape (mirrored limbs reuse the left one's mesh).
     @Test
-    func buildingTheMannequinIsCheap() {
+    func theMannequinStaysSmallAndSharesMirroredMeshes() {
+        let muscles = MuscleMap.forExercise(ExerciseID(rawValue: "lat_pulldown")) ?? .none
+        let built = MannequinFactory.makeMannequin(muscles: muscles)
+        #expect(built.joints.count == MannequinSkeleton.bones.count)
+
         let triangles = MannequinFactory.segments.reduce(0) { $0 + MannequinFactory.loft($1.rings).indices.count / 3 }
-        let clock = ContinuousClock()
-        var built: MannequinFactory.Mannequin?
-        let elapsed = clock.measure {
-            built = MannequinFactory.makeMannequin(muscles: MuscleMap.forExercise(ExerciseID(rawValue: "lat_pulldown")) ?? .none)
-        }
-        print("MannequinMuscleTests: body triangles \(triangles), build \(elapsed)")
-        #expect(built?.joints.count == MannequinSkeleton.bones.count)
         #expect(triangles < 10_000)
-        #expect(elapsed < .seconds(2))
+
+        // Keep the meshes alive while comparing: an ObjectIdentifier of a
+        // released temporary can be reused and would merge distinct meshes.
+        var bodyMeshes: [MeshResource] = [], bodyEntities = 0, models = 0
+        var stack: [Entity] = [built.root]
+        while let e = stack.popLast() {
+            stack.append(contentsOf: e.children)
+            guard let model = e as? ModelEntity, let mesh = model.model?.mesh else { continue }
+            models += 1
+            if e.name.hasPrefix("body.") {
+                bodyEntities += 1
+                if !bodyMeshes.contains(where: { $0 === mesh }) { bodyMeshes.append(mesh) }
+            }
+        }
+        let distinctShapes = Set(MannequinFactory.segments.map(\.rings)).count
+        #expect(bodyEntities == MannequinFactory.segments.count)
+        #expect(bodyMeshes.count == distinctShapes, "mirrored limbs should reuse one mesh: \(bodyMeshes.count) meshes, \(distinctShapes) shapes, \(bodyEntities) segments")
+        #expect(distinctShapes < MannequinFactory.segments.count)
+        let shells = muscles.roles.keys.reduce(0) { $0 + MannequinFactory.shells(for: $1).count }
+        #expect(models == MannequinFactory.segments.count + MannequinFactory.jointFill.count + shells)
     }
 
     @Test
@@ -517,3 +536,50 @@ struct FormGuideBodyCostTests {
         #expect(reopen < 0.1, "reopen \(reopen)s")
     }
 }
+
+/// Wall-clock cost of building the fallback mannequin, separated from the
+/// structural checks above. CI simulators run 10–20× slower than a Mac and
+/// share their cores with parallel tests, so an absolute budget there fails
+/// on the machine, not the code. This compares the build with the same
+/// process generating a fixed reference mesh, so machine speed cancels out;
+/// a regression (many more meshes, uncached limbs, per-build heavy work)
+/// still moves the ratio. Warm-up first; best of several runs.
+@Suite(.serialized)
+@MainActor
+struct MannequinBuildPerformanceTests {
+
+    private func best(of runs: Int, _ body: () -> Void) -> Duration {
+        let clock = ContinuousClock()
+        return (0..<runs).map { _ in clock.measure(body) }.min() ?? .zero
+    }
+
+    /// A 28 × 24 lofted-cylinder-sized grid (≈1300 triangles), close to one
+    /// mannequin segment.
+    private func referenceMesh() -> MeshResource? {
+        let cols = 28, rows = 24
+        var positions: [SIMD3<Float>] = []
+        for r in 0...rows { for c in 0...cols { positions.append(SIMD3(Float(c) * 0.01, Float(r) * 0.01, 0)) } }
+        var indices: [UInt32] = []
+        for r in 0..<rows { for c in 0..<cols {
+            let a = UInt32(r * (cols + 1) + c), b = a + 1, d = a + UInt32(cols + 1), e = d + 1
+            indices += [a, d, b, b, d, e]
+        } }
+        var descriptor = MeshDescriptor(name: "reference")
+        descriptor.positions = MeshBuffers.Positions(positions)
+        descriptor.primitives = .triangles(indices)
+        return try? MeshResource.generate(from: [descriptor])
+    }
+
+    @Test
+    func buildingTheMannequinIsCheap() throws {
+        let muscles = MuscleMap.forExercise(ExerciseID(rawValue: "lat_pulldown")) ?? .none
+        _ = MannequinFactory.makeMannequin(muscles: muscles)
+        _ = try #require(referenceMesh())
+        let build = best(of: 5) { _ = MannequinFactory.makeMannequin(muscles: muscles) }
+        let reference = best(of: 5) { _ = referenceMesh() }
+        let ratio = build / reference
+        print("MannequinBuildPerformanceTests: build \(build), reference mesh \(reference), ratio \(ratio)")
+        #expect(ratio < 150, "build \(build) vs reference \(reference)")
+    }
+}
+
