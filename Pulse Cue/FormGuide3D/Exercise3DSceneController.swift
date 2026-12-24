@@ -193,7 +193,7 @@ final class Exercise3DSceneController: ObservableObject {
             entity.orientation = pose[joint].quaternion
         }
         // Same frame, same pose, same clock — dynamic equipment follows.
-        EquipmentMotionBinding.update(equipmentContacts, pose: pose)
+        EquipmentMotionBinding.update(equipmentContacts, pose: pose, fittedHands: body != nil)
     }
 
     /// Light/Dark changes recolor the body texture (cached per appearance).

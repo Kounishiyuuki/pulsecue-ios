@@ -33,7 +33,10 @@ enum EquipmentMotionBinding {
         return min(max(target, 0.1), 1.2)
     }
 
-    static func update(_ contacts: [EquipmentContact], pose: ExercisePose) {
+    /// `fittedHands` is false for the procedural fallback mannequin, whose
+    /// primitive fist has no fitted fingers: its handles stay on the hand
+    /// joint's local Z instead of the skinned body's oblique grip axis.
+    static func update(_ contacts: [EquipmentContact], pose: ExercisePose, fittedHands: Bool = true) {
         for contact in contacts {
             switch contact.kind {
             case .barBetweenHands:
@@ -52,9 +55,11 @@ enum EquipmentMotionBinding {
                 contact.entity.scale = SIMD3(scaleX, 1, 1)
 
             case .gripAtHand(let joint):
-                // The handle runs through the closed fist (hand-local Z).
+                // The handle runs through the closed fist along the grip axis.
                 contact.entity.position = MannequinSkeleton.gripPosition(of: joint, pose: pose)
-                contact.entity.orientation = MannequinSkeleton.gripOrientation(of: joint, pose: pose)
+                contact.entity.orientation = fittedHands
+                    ? MannequinSkeleton.gripOrientation(of: joint, pose: pose)
+                    : MannequinSkeleton.worldOrientation(of: joint, pose: pose)
 
             case .cable(let top):
                 // A cable from the pulley to the midpoint between the grips.
@@ -75,7 +80,7 @@ enum EquipmentMotionBinding {
                 let w = MannequinSkeleton.worldPosition(of: hand, pose: pose)
                 let q = MannequinSkeleton.worldOrientation(of: forearm, pose: pose)
                 let side: Float = forearm == .rightForearm ? -1 : 1
-                contact.entity.position = (e + w) * 0.5 + q.act(SIMD3(side * 0.034, 0, 0))
+                contact.entity.position = (e + w) * 0.5 + q.act(SIMD3(side * 0.026, 0, 0))
                 contact.entity.orientation = q
 
             case .footPlate:

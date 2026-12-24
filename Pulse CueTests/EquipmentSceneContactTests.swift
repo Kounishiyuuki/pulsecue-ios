@@ -222,6 +222,26 @@ struct EquipmentSceneContactTests {
         }
     }
 
+    /// The procedural fallback mannequin has a primitive fist with no fitted
+    /// fingers, so its handles run along the hand joint's own Z axis.
+    @Test func fallbackMannequinHandlesFollowTheHandJointAxis() {
+        for id in handleExercises {
+            let rig = makeRig(id)
+            for p in phases {
+                let pose = rig.engine.pose(atProgress: p)
+                for (joint, entity) in rig.mannequin.joints { entity.orientation = pose[joint].quaternion }
+                EquipmentMotionBinding.update(rig.scene.contacts, pose: pose, fittedHands: false)
+                for g in grips(rig) {
+                    guard case .gripAtHand(let j) = g.kind else { continue }
+                    let handZ = rig.mannequin.joints[j]!.convert(direction: SIMD3(0, 0, 1), to: nil)
+                    let handleZ = g.entity.convert(direction: SIMD3(0, 0, 1), to: nil)
+                    #expect(abs(simd_dot(simd_normalize(handZ), simd_normalize(handleZ))) > 0.99, "\(id) fallback handle oblique at \(p)")
+                    #expect(simd_distance(g.entity.position(relativeTo: nil), gripWorld(rig, j)) < 0.01, "\(id) fallback handle off the grip at \(p)")
+                }
+            }
+        }
+    }
+
     // MARK: - Shoulder press: per-hand grips, head clearance
 
     @Test func shoulderPressGripsFollowHandsAndClearHead() {

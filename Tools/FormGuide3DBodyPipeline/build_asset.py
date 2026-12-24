@@ -76,7 +76,10 @@ def classify(p, n, dj):
     gx = (ax - 0.085) / 0.088; gy = (y - 0.925) / 0.115
     put(np.isin(dj, ["pelvis", "torso", "Thigh"]) & (n[:, 2] < -0.1) & (z < -0.02) & ((np.abs(gx) ** 2.4 + np.abs(gy) ** 2.4) <= 1), "glutes")
     u = np.clip(ax / 0.165, 0, 1)
-    put((trunk | (dj == "Shoulder")) & (n[:, 2] > 0.25) & (ax > 0.010) & (ax < 0.165)
+    # Medial edge follows the sternum: the manubrium is wider than the body
+    # of the sternum, so the gap narrows from ~3 cm at the top to ~1 cm low.
+    sternum = 0.016 - 0.010 * np.clip((1.36 - y) / 0.18, 0, 1)
+    put((trunk | (dj == "Shoulder")) & (n[:, 2] > 0.25) & (ax > sternum) & (ax < 0.165)
         & (y > 1.165 + 0.09 * u ** 2) & (y < 1.375 - 0.035 * u), "pectorals")
     put(trunk & (n[:, 2] > 0.3) & ((np.abs(ax / 0.072) ** 3 + np.abs((y - 1.06) / 0.095) ** 3) <= 1), "abs")
     # Trapezius + rhomboids: the classic diamond — narrow at the neck, widest

@@ -238,6 +238,39 @@ struct ExerciseMotionProfileTests {
         #expect(pos(e, 0, .rightFoot).x.isFinite && pos(e, 1, .rightFoot).z.isFinite)
         #expect(abs(pos(e, 0, .rightFoot).z - pos(e, 1, .rightFoot).z) < 0.0001)
     }
+
+    // MARK: - Shoulder girdle share of a raised arm
+
+    @Test func eulerXYZInvertsJointRotationQuaternion() {
+        for x in stride(from: Float(-1.4), through: 1.4, by: 0.35) {
+            for y in stride(from: Float(-1.2), through: 1.2, by: 0.4) {
+                for z in stride(from: Float(-1.6), through: 1.6, by: 0.4) {
+                    let q = JointRotation(x: x, y: y, z: z).quaternion
+                    let back = ExerciseMotionLibrary.eulerXYZ(q).quaternion
+                    #expect(abs(simd_dot(q.vector, back.vector)) > 0.9999, "(\(x), \(y), \(z))")
+                }
+            }
+        }
+    }
+
+    /// The clavicle takes a bounded, mirrored share only when the arm is
+    /// raised; low-arm exercises keep the girdle at rest.
+    @Test func shoulderGirdleRisesOnlyWithRaisedArms() {
+        for profile in ExerciseMotionLibrary.all {
+            let e = ExerciseMotionEngine(profile: profile)
+            for i in 0...20 {
+                let pose = e.pose(atProgress: Float(i) / 20)
+                let l = pose[.leftShoulder], r = pose[.rightShoulder]
+                #expect(l.z >= 0 && l.z <= 0.25 + 1e-4, "\(profile.exerciseId) girdle \(l.z)")
+                #expect(abs(l.z + r.z) < 1e-4 && l.x == 0 && l.y == 0, "\(profile.exerciseId) girdle not mirrored")
+            }
+        }
+        for id: ExerciseID in ["leg_press", "leg_extension", "leg_curl", "cable_triceps_pushdown"] {
+            let pose = engine(id).pose(atProgress: 0.5)
+            #expect(pose[.leftShoulder].z < 0.01, "\(id) arms are low; girdle should stay (near) rest: \(pose[.leftShoulder].z)")
+        }
+        #expect(engine("machine_shoulder_press").pose(atProgress: 0.5)[.leftShoulder].z > 0.15)
+    }
 }
 
 // MARK: - Body mesh and muscle highlight

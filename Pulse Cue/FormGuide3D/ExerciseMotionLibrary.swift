@@ -12,6 +12,7 @@
 //
 
 import Foundation
+import simd
 
 enum ExerciseMotionLibrary {
 
@@ -43,9 +44,41 @@ enum ExerciseMotionLibrary {
     }
 
     private static func arms(_ k: ArmKey) -> [ExerciseJoint: JointRotation] {
-        [.leftUpperArm: k.upper, .rightUpperArm: R(x: k.upper.x, y: -k.upper.y, z: -k.upper.z),
-         .leftForearm: R(x: k.fore), .rightForearm: R(x: k.fore),
-         .leftHand: R(y: k.twist), .rightHand: R(y: -k.twist)]
+        let (girdle, upper) = shrug(k.upper)
+        return [.leftShoulder: R(z: girdle), .rightShoulder: R(z: -girdle),
+                .leftUpperArm: upper, .rightUpperArm: R(x: upper.x, y: -upper.y, z: -upper.z),
+                .leftForearm: R(x: k.fore), .rightForearm: R(x: k.fore),
+                .leftHand: R(y: k.twist), .rightHand: R(y: -k.twist)]
+    }
+
+    /// Shoulder-girdle share of a raised arm. A real shoulder elevates and
+    /// rotates the clavicle/scapula as the arm goes past ~35° (scapulohumeral
+    /// rhythm); putting the whole elevation on the upper-arm joint pinches
+    /// the skinned mesh into a notch above the deltoid. The girdle takes up to
+    /// 0.25 rad and the upper arm is counter-rotated by the same amount, so
+    /// the arm keeps its direction and the hand moves only by the girdle's
+    /// 5 cm lever (≈1 cm).
+    private static func shrug(_ upper: JointRotation) -> (Float, JointRotation) {
+        // Only forward/sideways elevation rotates the scapula upward; an arm
+        // reaching back (hands on the seat handles) leaves the girdle at rest.
+        var down = upper.quaternion.act(SIMD3<Float>(0, -1, 0))
+        down.z = max(down.z, 0)
+        guard simd_length(down) > 1e-4 else { return (0, upper) }
+        let elevation = acos(max(-1, min(1, -simd_normalize(down).y)))
+        let t = max(0, min(1, (elevation - 0.6) / 2.2))
+        let girdle = 0.25 * t * t * (3 - 2 * t)
+        guard girdle > 0 else { return (0, upper) }
+        let local = simd_quatf(angle: -girdle, axis: SIMD3<Float>(0, 0, 1)) * upper.quaternion
+        return (girdle, eulerXYZ(local))
+    }
+
+    /// Inverse of `JointRotation.quaternion` (qx * qy * qz).
+    static func eulerXYZ(_ q: simd_quatf) -> JointRotation {
+        let m = simd_float3x3(q)  // columns
+        let y = asin(max(-1, min(1, m[2][0])))
+        let x = atan2(-m[2][1], m[2][2])
+        let z = atan2(-m[1][0], m[0][0])
+        return JointRotation(x: x, y: y, z: z)
     }
 
     /// Hands resting on the seat's side handles (elbows slightly back).
