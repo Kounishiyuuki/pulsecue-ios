@@ -9,7 +9,9 @@
 //  seamless loop, determinism, and 1:1 mapping to Exercise / ExerciseGuide.
 //
 
+import CoreGraphics
 import Foundation
+import RealityKit
 import simd
 import Testing
 @testable import Pulse_Cue
@@ -240,6 +242,40 @@ struct ExerciseMotionProfileTests {
 
 // MARK: - Body mesh and muscle highlight
 
+/// Elbows only bend toward the biceps side (negative forearm X under the
+/// skeleton's convention) and knees only toward the back (positive shin X):
+/// a sign error here renders as a hyperextended joint.
+struct JointDirectionTests {
+    @Test func elbowsAndKneesNeverHyperextendAcrossAnyCycle() {
+        for profile in ExerciseMotionLibrary.all {
+            let engine = ExerciseMotionEngine(profile: profile)
+            for i in 0...40 {
+                let pose = engine.pose(atProgress: Float(i) / 40)
+                for j: ExerciseJoint in [.leftForearm, .rightForearm] {
+                    #expect(pose[j].x <= 0.001 && pose[j].y == 0 && pose[j].z == 0,
+                            "\(profile.exerciseId) \(j) bends backward at \(i)/40: \(pose[j])")
+                }
+                for j: ExerciseJoint in [.leftShin, .rightShin] {
+                    #expect(pose[j].x >= -0.001, "\(profile.exerciseId) \(j) hyperextends at \(i)/40")
+                }
+            }
+        }
+    }
+
+    @Test func armsStayMirrorSymmetric() {
+        for profile in ExerciseMotionLibrary.all {
+            let engine = ExerciseMotionEngine(profile: profile)
+            for i in 0...20 {
+                let pose = engine.pose(atProgress: Float(i) / 20)
+                let l = MannequinSkeleton.gripPosition(of: .leftHand, pose: pose)
+                let r = MannequinSkeleton.gripPosition(of: .rightHand, pose: pose)
+                #expect(abs(l.x + r.x) < 0.002 && abs(l.y - r.y) < 0.002 && abs(l.z - r.z) < 0.002,
+                        "\(profile.exerciseId) asymmetric grip at \(i)/20")
+            }
+        }
+    }
+}
+
 @MainActor
 struct MannequinMuscleTests {
 
@@ -345,5 +381,76 @@ struct MannequinMuscleTests {
     @Test
     func theLegendNamesMusclesByRole() {
         #expect(MuscleLegend.names([.upperBack, .biceps]) == "僧帽筋・菱形筋、上腕二頭筋")
+    }
+}
+
+/// The bundled skinned body: loads, binds every skeleton joint, follows the
+/// same forward kinematics as the motion tests, and paints primary and
+/// secondary regions distinctly in both appearances.
+@MainActor
+struct FormGuideBodyTests {
+    @Test func bodyLoadsAndBindsAllSkeletonJoints() throws {
+        let body = try FormGuideBody.makeInstance(muscles: .none, dark: true)
+        let joints = Set(body.jointIndex.map(\.0))
+        #expect(joints == Set(MannequinSkeleton.bones.map(\.joint)))
+    }
+
+    @Test func jointTransformsAreTheSkeletonForwardKinematics() throws {
+        let profile = try #require(ExerciseMotionLibrary.profile(for: "machine_chest_press"))
+        let pose = ExerciseMotionEngine(profile: profile).pose(atProgress: 0.3)
+        let body = try FormGuideBody.makeInstance(muscles: .none, dark: true)
+        body.apply(pose)
+        for (joint, index) in body.jointIndex {
+            let t = body.entity.jointTransforms[index]
+            #expect(simd_distance(t.translation, MannequinSkeleton.restOffset(of: joint)) < 1e-5)
+            #expect(abs(simd_dot(t.rotation.vector, pose[joint].quaternion.vector)) > 0.9999, "\(joint)")
+        }
+    }
+
+    @Test func composedTextureSeparatesPrimaryAndSecondary() throws {
+        let map = try #require(MuscleMap.forExercise("machine_chest_press"))
+        for dark in [true, false] {
+            let palette = FormGuideBody.Palette.resolve(dark: dark)
+            let image = try FormGuideBody.composeTexture(muscles: map, palette: palette)
+            let data = try #require(image.dataProvider?.data as Data?)
+            var primary = 0, secondary = 0
+            func near(_ c: SIMD3<Float>, _ r: UInt8, _ g: UInt8, _ b: UInt8) -> Bool {
+                abs(c.x * 255 - Float(r)) < 3 && abs(c.y * 255 - Float(g)) < 3 && abs(c.z * 255 - Float(b)) < 3
+            }
+            for i in stride(from: 0, to: data.count, by: 4) {
+                if near(palette.primary, data[i], data[i + 1], data[i + 2]) { primary += 1 }
+                if near(palette.secondary, data[i], data[i + 1], data[i + 2]) { secondary += 1 }
+            }
+            #expect(primary > 2000 && secondary > 2000, "dark=\(dark) primary=\(primary) secondary=\(secondary)")
+            // Distinguishable: the two role colors are far apart.
+            #expect(simd_distance(palette.primary, palette.secondary) > 0.25, "dark=\(dark)")
+            #expect(simd_distance(palette.secondary, palette.skin) > 0.15, "dark=\(dark)")
+        }
+    }
+
+    @Test func noMusclesMeansPlainSkin() throws {
+        let palette = FormGuideBody.Palette.resolve(dark: true)
+        let image = try FormGuideBody.composeTexture(muscles: .none, palette: palette)
+        let data = try #require(image.dataProvider?.data as Data?)
+        #expect(abs(Float(data[0]) - palette.skin.x * 255) < 2)
+    }
+}
+
+@MainActor
+struct FormGuideBodyCostTests {
+    /// Cold load + first texture, then a reopen that must hit the caches.
+    @Test func reopeningReusesTheCachedMeshAndTexture() throws {
+        let map = try #require(MuscleMap.forExercise("lat_pulldown"))
+        let t0 = Date()
+        _ = try FormGuideBody.makeInstance(muscles: map, dark: true)
+        let first = Date().timeIntervalSince(t0)
+        let t1 = Date()
+        for _ in 0..<5 { _ = try FormGuideBody.makeInstance(muscles: map, dark: true) }
+        let reopen = Date().timeIntervalSince(t1) / 5
+        let t2 = Date()
+        _ = try FormGuideBody.composeTexture(muscles: map, palette: .resolve(dark: false))
+        let compose = Date().timeIntervalSince(t2)
+        #expect(reopen < first, "reopen should be cheaper than the first open")
+        #expect(reopen < 0.1, "reopen \(reopen)s")
     }
 }

@@ -27,6 +27,11 @@ enum EquipmentContactKind: Sendable {
     case barBetweenHands
     /// A small grip pinned to a single hand joint (avoids center-crossing).
     case gripAtHand(ExerciseJoint)
+    /// A cable from a fixed pulley point to the grips' midpoint (unit-length
+    /// mesh along Y, scaled to the span).
+    case cable(top: SIMD3<Float>)
+    /// A pad riding on the outside of a forearm (machine lateral raise).
+    case forearmPad(forearm: ExerciseJoint, hand: ExerciseJoint)
     /// A plate at the feet midpoint, nudged in the press (+Z) direction.
     case footPlate
     /// A roller at the ankle midpoint, nudged by `dz` along Z.
@@ -67,7 +72,18 @@ enum EquipmentSceneFactory {
     /// scaled by `EquipmentMotionBinding` to match the actual hand span, so
     /// the mesh is created ONCE (never per frame).
     private static func barMesh() -> ModelEntity {
-        box(SIMD3(EquipmentMotionBinding.barCanonicalLength, 0.05, 0.05), .zero, frameMaterial)
+        box(SIMD3(EquipmentMotionBinding.barCanonicalLength, 0.032, 0.032), .zero, frameMaterial)
+    }
+
+    /// A single handle sized to sit inside the closed fist; its long axis is
+    /// local Z, matching the hand frame it is oriented by.
+    private static func handle() -> ModelEntity {
+        box(SIMD3(0.03, 0.03, 0.13), .zero, frameMaterial)
+    }
+
+    private static func addHandles(_ add: (ModelEntity, EquipmentContactKind) -> Void) {
+        add(handle(), .gripAtHand(.leftHand))
+        add(handle(), .gripAtHand(.rightHand))
     }
 
     /// Builds the equipment scene for a profile: static structural parts plus
@@ -90,26 +106,34 @@ enum EquipmentSceneFactory {
         }
 
         switch profile.equipmentScene {
-        case .none, .lateralRaise:
+        case .none:
             break // free-standing; mannequin alone reads clearly
+
+        case .lateralRaise:
+            addContact(box(SIMD3(0.05, 0.16, 0.08), .zero, padMaterial), .forearmPad(forearm: .leftForearm, hand: .leftHand))
+            addContact(box(SIMD3(0.05, 0.16, 0.08), .zero, padMaterial), .forearmPad(forearm: .rightForearm, hand: .rightHand))
 
         case .chestPress, .seatedRow:
             addStructural("seat", box(SIMD3(0.42, 0.08, 0.42), SIMD3(0, 0.86, -0.02), padMaterial))
             addStructural("backrest", box(SIMD3(0.42, 0.5, 0.08), SIMD3(0, 1.12, -0.22), padMaterial))
-            addContact(barMesh(), .barBetweenHands)
+            // Per-hand handles that follow each fist (no bar through the torso).
+            addHandles(addContact)
 
         case .armCurl:
             addStructural("seat", box(SIMD3(0.42, 0.08, 0.42), SIMD3(0, 0.86, -0.02), padMaterial))
             addStructural("backrest", box(SIMD3(0.42, 0.5, 0.08), SIMD3(0, 1.12, -0.22), padMaterial))
-            addStructural("armpad", box(SIMD3(0.42, 0.06, 0.28), SIMD3(0, 1.02, 0.30), padMaterial))
+            // Sloped pad under the upper arms (upper arm ≈54° forward); its
+            // top face meets the back of the upper arm near the elbow.
+            let pad = box(SIMD3(0.46, 0.05, 0.13), SIMD3(0, 1.155, 0.155), padMaterial)
+            pad.orientation = simd_quatf(angle: 0.62, axis: SIMD3(1, 0, 0))
+            addStructural("armpad", pad)
             addContact(barMesh(), .barBetweenHands)
 
         case .shoulderPress:
             addStructural("seat", box(SIMD3(0.42, 0.08, 0.42), SIMD3(0, 0.86, -0.02), padMaterial))
-            addStructural("backrest", box(SIMD3(0.42, 0.5, 0.08), SIMD3(0, 1.12, -0.22), padMaterial))
+            addStructural("backrest", box(SIMD3(0.42, 0.62, 0.08), SIMD3(0, 1.18, -0.22), padMaterial))
             // Two per-hand grips — no center bar, so nothing crosses the head.
-            addContact(box(SIMD3(0.09, 0.06, 0.06), .zero, frameMaterial), .gripAtHand(.leftHand))
-            addContact(box(SIMD3(0.09, 0.06, 0.06), .zero, frameMaterial), .gripAtHand(.rightHand))
+            addHandles(addContact)
 
         case .latPulldown:
             addStructural("seat", box(SIMD3(0.42, 0.08, 0.42), SIMD3(0, 0.86, -0.02), padMaterial))
@@ -122,20 +146,26 @@ enum EquipmentSceneFactory {
         case .legPress:
             addStructural("backrest", box(SIMD3(0.5, 0.5, 0.08), SIMD3(0, 1.0, -0.28), padMaterial))
             addContact(box(SIMD3(0.5, 0.5, 0.06), .zero, frameMaterial), .footPlate)
+            addHandles(addContact)
 
         case .legExtension:
             addStructural("seat", box(SIMD3(0.42, 0.08, 0.42), SIMD3(0, 0.86, -0.02), padMaterial))
             addStructural("backrest", box(SIMD3(0.42, 0.5, 0.08), SIMD3(0, 1.12, -0.22), padMaterial))
             addContact(box(SIMD3(0.4, 0.09, 0.09), .zero, frameMaterial), .ankleRoller(dz: 0.04))
+            addHandles(addContact)
 
         case .legCurl:
             addStructural("seat", box(SIMD3(0.42, 0.08, 0.42), SIMD3(0, 0.86, -0.02), padMaterial))
             addStructural("backrest", box(SIMD3(0.42, 0.5, 0.08), SIMD3(0, 1.12, -0.22), padMaterial))
             addContact(box(SIMD3(0.4, 0.09, 0.09), .zero, frameMaterial), .ankleRoller(dz: -0.02))
+            addHandles(addContact)
 
         case .tricepsPushdown:
-            addStructural("tower", box(SIMD3(0.05, 1.6, 0.05), SIMD3(0, 1.6, -0.05), frameMaterial))
-            addContact(barMesh(), .barBetweenHands)
+            // Tower in front of the lifter; a rope hangs from its pulley.
+            addStructural("tower", box(SIMD3(0.06, 2.1, 0.06), SIMD3(0, 1.05, 0.42), frameMaterial))
+            let cable = ModelEntity(mesh: .generateBox(size: SIMD3(0.012, 1, 0.012)), materials: [frameMaterial])
+            addContact(cable, .cable(top: SIMD3(0, 2.0, 0.36)))
+            addHandles(addContact)
         }
 
         return Scene(root: root, contacts: contacts, structural: structural)

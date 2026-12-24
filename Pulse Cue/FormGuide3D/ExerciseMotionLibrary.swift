@@ -32,11 +32,41 @@ enum ExerciseMotionLibrary {
          .leftShin: R(x: shin), .rightShin: R(x: shin)]
     }
 
-    /// Symmetric arms: same X for both, mirrored Z (abduction) — right arm
-    /// takes -z, left arm +z.
-    private static func arms(upperX: Float = 0, upperZ: Float = 0, foreX: Float = 0) -> [ExerciseJoint: JointRotation] {
-        [.rightUpperArm: R(x: upperX, z: -upperZ), .leftUpperArm: R(x: upperX, z: upperZ),
-         .rightForearm: R(x: foreX), .leftForearm: R(x: foreX)]
+    /// One left-arm keyframe: upper arm (chest-local), elbow flexion
+    /// (negative X = forearm toward the biceps side) and forearm twist
+    /// (hand Y; positive turns the left palm toward the front). The right
+    /// arm mirrors it: (x, -y, -z), same flexion, negated twist.
+    private struct ArmKey {
+        let upper: JointRotation
+        let fore: Float
+        let twist: Float
+    }
+
+    private static func arms(_ k: ArmKey) -> [ExerciseJoint: JointRotation] {
+        [.leftUpperArm: k.upper, .rightUpperArm: R(x: k.upper.x, y: -k.upper.y, z: -k.upper.z),
+         .leftForearm: R(x: k.fore), .rightForearm: R(x: k.fore),
+         .leftHand: R(y: k.twist), .rightHand: R(y: -k.twist)]
+    }
+
+    /// Hands resting on the seat's side handles (elbows slightly back).
+    private static let seatHandles = ArmKey(upper: R(x: 0.803, y: 0.046, z: 0.362), fore: -1.567, twist: 0)
+    /// The same for the reclined leg press (torso x -0.3).
+    private static let reclinedHandles = ArmKey(upper: R(x: 1.06, y: 0.112, z: 0.412), fore: -1.819, twist: 0)
+
+    /// A start → peak → start loop through IK-solved arm keyframes spaced
+    /// evenly over each half. Interpolating between nearby solved keys keeps
+    /// the grip on its straight path (Euler lerp across a whole stroke does
+    /// not). `base` holds the non-arm joints.
+    private static func stroke(_ keys: [ArmKey], base: [ExerciseJoint: JointRotation]) -> [MotionKeyframe] {
+        let n = keys.count - 1
+        var frames: [MotionKeyframe] = []
+        for (i, k) in keys.enumerated() {
+            frames.append(MotionKeyframe(progress: Float(i) / Float(n) * 0.5, pose: pose(base, arms(k))))
+        }
+        for (i, k) in keys.enumerated().reversed().dropFirst() {
+            frames.append(MotionKeyframe(progress: 1 - Float(i) / Float(n) * 0.5, pose: pose(base, arms(k))))
+        }
+        return frames
     }
 
     // MARK: - Library
@@ -61,13 +91,10 @@ enum ExerciseMotionLibrary {
     private static let chestPress = ExerciseMotionProfile(
         exerciseId: "machine_chest_press", duration: 2.6,
         preferredCamera: .side, equipmentScene: .chestPress,
-        keyframes: loop(
-            // Start: hands at chest height, elbows flexed (FK hand ≈ y1.03,
-            // z+0.25, in front of torso). Peak: pressed forward + extended
-            // (FK hand ≈ y1.28, z+0.51). See ExerciseMotionProfileTests.
-            start: pose(seatedLegs(), arms(upperX: -1.3, upperZ: 0.45, foreX: 1.25)),
-            peak: pose(seatedLegs(), arms(upperX: -1.5, upperZ: 0.25, foreX: 0.15))
-        )
+        // Start: handles beside the chest (grip ≈ x±0.33, y1.23, z+0.27),
+        // elbows out and behind the torso line. Peak: pressed to grip z+0.58
+        // with a soft elbow.
+        keyframes: stroke(chestPressArms, base: seatedLegs())
     )
 
     /// Lat pulldown: arms overhead and straight, pull down so elbows drive
@@ -75,14 +102,10 @@ enum ExerciseMotionLibrary {
     private static let latPulldown = ExerciseMotionProfile(
         exerciseId: "lat_pulldown", duration: 2.8,
         preferredCamera: .front, equipmentScene: .latPulldown,
-        keyframes: loop(
-            // Start: hands overhead (FK hand ≈ y1.85). Peak: pulled to
-            // upper-chest, staying in front of the trunk and above the
-            // pelvis (FK hand ≈ y1.12, z+0.42) — no pelvis-level / behind-
-            // torso endpoint.
-            start: pose(seatedLegs(), arms(upperX: -2.9, upperZ: 0.25, foreX: 0.0)),
-            peak: pose(seatedLegs(), arms(upperX: -1.3, upperZ: 0.4, foreX: 0.45))
-        )
+        // Slight lean back. Start: wide overhead grip (≈ y1.87). Peak: bar to
+        // the upper chest (≈ y1.38, z+0.25) with elbows driven down and out,
+        // palms forward.
+        keyframes: stroke(latPulldownArms, base: pose(seatedLegs(), [.torso: R(x: -0.12)]).rotations)
     )
 
     /// Seated row: arms forward and extended, pull elbows rearward until
@@ -90,13 +113,9 @@ enum ExerciseMotionLibrary {
     private static let seatedRow = ExerciseMotionProfile(
         exerciseId: "machine_seated_row", duration: 2.6,
         preferredCamera: .side, equipmentScene: .seatedRow,
-        keyframes: loop(
-            // Start: hands forward (FK hand ≈ z+0.48). Peak: hands approach
-            // the torso but stay in front of the torso surface (FK hand ≈
-            // y0.92, z+0.22) — no penetration / behind-backrest endpoint.
-            start: pose(seatedLegs(), arms(upperX: -1.2, upperZ: 0.2, foreX: 0.0)),
-            peak: pose(seatedLegs(), arms(upperX: -0.85, upperZ: 0.2, foreX: 0.8))
-        )
+        // Start: arms extended (grip ≈ z+0.56). Peak: neutral handles at the
+        // lower ribs (≈ y1.07, z+0.23), elbows pulled behind the torso.
+        keyframes: stroke(seatedRowArms, base: seatedLegs())
     )
 
     /// Shoulder press: elbows flexed near shoulder height, press overhead
@@ -104,10 +123,9 @@ enum ExerciseMotionLibrary {
     private static let shoulderPress = ExerciseMotionProfile(
         exerciseId: "machine_shoulder_press", duration: 2.6,
         preferredCamera: .front, equipmentScene: .shoulderPress,
-        keyframes: loop(
-            start: pose(seatedLegs(), arms(upperX: -0.1, upperZ: 1.35, foreX: -1.4)),
-            peak: pose(seatedLegs(), arms(upperX: -0.05, upperZ: 2.6, foreX: 0.0))
-        )
+        // Start: handles just above shoulder height (≈ y1.58), forearms
+        // near vertical. Peak: pressed overhead (≈ y1.93), soft elbows.
+        keyframes: stroke(shoulderPressArms, base: seatedLegs())
     )
 
     /// Leg press: reclined, hips/knees deeply flexed, extend legs toward the
@@ -116,8 +134,8 @@ enum ExerciseMotionLibrary {
         exerciseId: "leg_press", duration: 2.8,
         preferredCamera: .side, equipmentScene: .legPress,
         keyframes: loop(
-            start: pose([.torso: R(x: -0.3)], seatedLegs(thigh: -1.6, shin: 1.7)),
-            peak: pose([.torso: R(x: -0.3)], seatedLegs(thigh: -1.2, shin: 0.5))
+            start: pose([.torso: R(x: -0.3)], seatedLegs(thigh: -1.6, shin: 1.7), arms(reclinedHandles)),
+            peak: pose([.torso: R(x: -0.3)], seatedLegs(thigh: -1.2, shin: 0.5), arms(reclinedHandles))
         )
     )
 
@@ -127,8 +145,8 @@ enum ExerciseMotionLibrary {
         exerciseId: "leg_extension", duration: 2.4,
         preferredCamera: .side, equipmentScene: .legExtension,
         keyframes: loop(
-            start: pose(seatedLegs(thigh: -1.35, shin: 1.5)),
-            peak: pose(seatedLegs(thigh: -1.35, shin: 0.1))
+            start: pose(seatedLegs(thigh: -1.35, shin: 1.5), arms(seatHandles)),
+            peak: pose(seatedLegs(thigh: -1.35, shin: 0.1), arms(seatHandles))
         )
     )
 
@@ -138,8 +156,8 @@ enum ExerciseMotionLibrary {
         exerciseId: "leg_curl", duration: 2.4,
         preferredCamera: .side, equipmentScene: .legCurl,
         keyframes: loop(
-            start: pose(seatedLegs(thigh: -1.35, shin: 0.3)),
-            peak: pose(seatedLegs(thigh: -1.35, shin: 1.6))
+            start: pose(seatedLegs(thigh: -1.35, shin: 0.3), arms(seatHandles)),
+            peak: pose(seatedLegs(thigh: -1.35, shin: 1.6), arms(seatHandles))
         )
     )
 
@@ -148,9 +166,11 @@ enum ExerciseMotionLibrary {
     private static let armCurl = ExerciseMotionProfile(
         exerciseId: "machine_arm_curl", duration: 2.4,
         preferredCamera: .threeQuarter, equipmentScene: .armCurl,
+        // Upper arms rest on the sloped pad (≈54° forward); palms supinated
+        // (twist 90°); elbows flex from nearly straight to ~90° (bar ends near shoulder height, well in front of the face).
         keyframes: loop(
-            start: pose(seatedLegs(), arms(upperX: -0.6, upperZ: 0.15, foreX: -0.2)),
-            peak: pose(seatedLegs(), arms(upperX: -0.6, upperZ: 0.15, foreX: -1.7))
+            start: pose(seatedLegs(), arms(ArmKey(upper: R(x: -0.95, z: 0.06), fore: -0.35, twist: 1.571))),
+            peak: pose(seatedLegs(), arms(ArmKey(upper: R(x: -0.95, z: 0.06), fore: -1.6, twist: 1.571)))
         )
     )
 
@@ -159,9 +179,11 @@ enum ExerciseMotionLibrary {
     private static let tricepsPushdown = ExerciseMotionProfile(
         exerciseId: "cable_triceps_pushdown", duration: 2.4,
         preferredCamera: .side, equipmentScene: .tricepsPushdown,
+        // Rope pushdown: elbows pinned at the sides, neutral grip; forearms
+        // extend from above horizontal to straight down.
         keyframes: loop(
-            start: pose(arms(upperX: -0.15, upperZ: 0.1, foreX: -1.5)),
-            peak: pose(arms(upperX: -0.15, upperZ: 0.1, foreX: -0.1))
+            start: pose(arms(ArmKey(upper: R(x: 0.08, z: 0.13), fore: -1.85, twist: 0))),
+            peak: pose(arms(ArmKey(upper: R(x: 0.08, z: 0.13), fore: -0.12, twist: 0)))
         )
     )
 
@@ -170,11 +192,48 @@ enum ExerciseMotionLibrary {
     private static let lateralRaise = ExerciseMotionProfile(
         exerciseId: "machine_lateral_raise", duration: 2.6,
         preferredCamera: .front, equipmentScene: .lateralRaise,
+        // Arms rise laterally to shoulder height with a soft elbow, palms
+        // down; the machine's pads sit on the forearms.
         keyframes: loop(
-            start: pose(arms(upperX: -0.1, upperZ: 0.05, foreX: 0.0)),
-            peak: pose(arms(upperX: -0.1, upperZ: 1.5, foreX: 0.0))
+            start: pose(arms(ArmKey(upper: R(x: -0.1, z: 0.12), fore: -0.25, twist: 0))),
+            peak: pose(arms(ArmKey(upper: R(x: -0.1, z: 1.5), fore: -0.25, twist: 0)))
         )
     )
+
+    // MARK: - IK-solved arm strokes
+
+    // chestPress: IK-solved from grip targets (Tools/FormGuide3DBodyPipeline/ik/gen_profiles.py).
+    private static let chestPressArms: [ArmKey] = [
+        ArmKey(upper: R(x: 0.182, y: 0.106, z: 1.025), fore: -2.025, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: 0.017, y: -0.163, z: 1.029), fore: -1.807, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.148, y: -0.416, z: 0.99), fore: -1.527, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.355, y: -0.664, z: 0.891), fore: -1.166, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.749, y: -0.932, z: 0.612), fore: -0.613, twist: 0), // grip err 0.000 m
+    ]
+    // latPulldown: IK-solved from grip targets (Tools/FormGuide3DBodyPipeline/ik/gen_profiles.py).
+    private static let latPulldownArms: [ArmKey] = [
+        ArmKey(upper: R(x: -1.262, y: -0.871, z: 1.437), fore: -0.677, twist: -0.087), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.108, y: -0.444, z: 1.412), fore: -1.365, twist: -0.244), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.917, y: -0.147, z: 1.305), fore: -1.773, twist: -0.454), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.621, y: 0.065, z: 1.117), fore: -2.021, twist: -0.716), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.244, y: 0.132, z: 0.889), fore: -2.093, twist: -1.012), // grip err 0.000 m
+    ]
+    // seatedRow: IK-solved from grip targets (Tools/FormGuide3DBodyPipeline/ik/gen_profiles.py).
+    private static let seatedRowArms: [ArmKey] = [
+        ArmKey(upper: R(x: -0.988, y: -0.283, z: 0.03), fore: -0.352, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.521, y: -0.261, z: 0.136), fore: -1.031, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: -0.202, y: -0.229, z: 0.185), fore: -1.407, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: 0.094, y: -0.194, z: 0.208), fore: -1.684, twist: 0), // grip err 0.000 m
+        ArmKey(upper: R(x: 0.393, y: -0.16, z: 0.209), fore: -1.891, twist: 0), // grip err 0.000 m
+    ]
+    // shoulderPress: IK-solved from grip targets (Tools/FormGuide3DBodyPipeline/ik/gen_profiles.py).
+    private static let shoulderPressArms: [ArmKey] = [
+        ArmKey(upper: R(x: -1.304, y: 0.331, z: 1.517), fore: -2.05, twist: -0.087), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.385, y: -0.013, z: 1.543), fore: -1.853, twist: -0.087), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.438, y: -0.343, z: 1.549), fore: -1.573, twist: -0.07), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.483, y: -0.679, z: 1.542), fore: -1.195, twist: -0.052), // grip err 0.000 m
+        ArmKey(upper: R(x: -1.553, y: -1.101, z: 1.499), fore: -0.594, twist: -0.035), // grip err 0.000 m
+    ]
 
     /// Builds a seamless 3-keyframe loop: start(0) → peak(0.5) → start(1).
     private static func loop(start: ExercisePose, peak: ExercisePose) -> [MotionKeyframe] {

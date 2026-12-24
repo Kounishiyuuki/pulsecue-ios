@@ -55,6 +55,16 @@ struct EquipmentSceneContactTests {
     private func jointWorld(_ rig: Rig, _ j: ExerciseJoint) -> SIMD3<Float> {
         rig.mannequin.joints[j]!.position(relativeTo: nil)
     }
+    /// Rendered grip centre of a hand: the hand entity's transform applied
+    /// to the skeleton's grip offset (where a handle belongs in the fist).
+    private func gripWorld(_ rig: Rig, _ j: ExerciseJoint) -> SIMD3<Float> {
+        let m = rig.mannequin.joints[j]!.transformMatrix(relativeTo: nil)
+        let p = m * SIMD4<Float>(MannequinSkeleton.gripOffset(of: j), 1)
+        return SIMD3(p.x, p.y, p.z)
+    }
+    private func grips(_ rig: Rig) -> [EquipmentContact] {
+        rig.scene.contacts.filter { if case .gripAtHand = $0.kind { return true }; return false }
+    }
     private func handMidWorld(_ rig: Rig) -> SIMD3<Float> {
         (jointWorld(rig, .leftHand) + jointWorld(rig, .rightHand)) * 0.5
     }
@@ -77,9 +87,11 @@ struct EquipmentSceneContactTests {
 
     private let phases: [Float] = [0.0, 0.25, 0.5, 0.75]
 
-    private let barExercises: [ExerciseID] = [
-        "machine_chest_press", "lat_pulldown", "machine_seated_row",
-        "cable_triceps_pushdown", "machine_arm_curl",
+    private let barExercises: [ExerciseID] = ["lat_pulldown", "machine_arm_curl"]
+    /// Exercises whose hands each hold their own handle.
+    private let handleExercises: [ExerciseID] = [
+        "machine_chest_press", "machine_seated_row", "machine_shoulder_press",
+        "cable_triceps_pushdown", "leg_press", "leg_extension", "leg_curl",
     ]
 
     /// The bar's two world endpoints, derived from its ACTUAL rendered
@@ -105,8 +117,8 @@ struct EquipmentSceneContactTests {
                 let center = bar.position(relativeTo: nil)
                 let axis = simd_normalize(epA - epB)
                 let halfLen = simd_distance(epA, center)
-                let lh = jointWorld(rig, .leftHand)
-                let rh = jointWorld(rig, .rightHand)
+                let lh = gripWorld(rig, .leftHand)
+                let rh = gripWorld(rig, .rightHand)
 
                 // Finite + positive length.
                 #expect(halfLen.isFinite && halfLen > 0.01, "\(id) bad bar length at \(p)")
@@ -160,13 +172,34 @@ struct EquipmentSceneContactTests {
         #expect(startY > peakY + 0.2, "lat bar did not descend: \(startY)→\(peakY)")
     }
 
-    @Test func chestAndRowBarStayInFrontOfTorso() throws {
+    @Test func chestAndRowHandlesStayInFrontOfTorso() throws {
         for id: ExerciseID in ["machine_chest_press", "machine_seated_row"] {
             let rig = makeRig(id)
-            let b = try #require(bar(rig))
+            #expect(grips(rig).count == 2, "\(id) should have two handles")
             for p in phases {
                 apply(rig, p)
-                #expect(b.position(relativeTo: nil).z > 0.08, "\(id) bar entered torso at \(p)")
+                for g in grips(rig) {
+                    #expect(g.entity.position(relativeTo: nil).z > 0.18, "\(id) handle entered torso at \(p)")
+                }
+            }
+        }
+    }
+
+    @Test func everyHandleSitsInItsFistAndFollowsTheHandFrame() {
+        for id in handleExercises {
+            let rig = makeRig(id)
+            #expect(grips(rig).count == 2, "\(id) should have two handles")
+            for p in phases {
+                apply(rig, p)
+                for g in grips(rig) {
+                    guard case .gripAtHand(let j) = g.kind else { continue }
+                    let d = simd_distance(g.entity.position(relativeTo: nil), gripWorld(rig, j))
+                    #expect(d < 0.01, "\(id) handle off the grip at \(p): \(d)")
+                    // The handle's long axis (local Z) is the hand's local Z.
+                    let handZ = rig.mannequin.joints[j]!.convert(direction: SIMD3(0, 0, 1), to: nil)
+                    let handleZ = g.entity.convert(direction: SIMD3(0, 0, 1), to: nil)
+                    #expect(abs(simd_dot(simd_normalize(handZ), simd_normalize(handleZ))) > 0.99, "\(id) handle misaligned at \(p)")
+                }
             }
         }
     }
@@ -183,7 +216,7 @@ struct EquipmentSceneContactTests {
             for g in grips {
                 // Grip sits at its hand…
                 if case .gripAtHand(let j) = g.kind {
-                    let d = simd_distance(g.entity.position(relativeTo: nil), jointWorld(rig, j))
+                    let d = simd_distance(g.entity.position(relativeTo: nil), gripWorld(rig, j))
                     #expect(d < 0.02, "grip detached from hand at \(p)")
                 }
                 // …and never occupies the head region.
@@ -224,7 +257,7 @@ struct EquipmentSceneContactTests {
         // peak — otherwise a static reference could pass the contact test.
         for id: ExerciseID in ["machine_chest_press", "lat_pulldown", "leg_press", "leg_extension"] {
             let rig = makeRig(id)
-            let e = try #require(bar(rig) ?? plate(rig) ?? roller(rig))
+            let e = try #require(bar(rig) ?? plate(rig) ?? roller(rig) ?? grips(rig).first?.entity)
             apply(rig, 0.0); let a = e.position(relativeTo: nil)
             apply(rig, 0.5); let b = e.position(relativeTo: nil)
             #expect(simd_distance(a, b) > 0.05, "\(id) contact did not move")
