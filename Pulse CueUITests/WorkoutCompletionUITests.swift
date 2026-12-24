@@ -819,4 +819,105 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         app.buttons["休憩を終了"].tap()
         XCTAssertFalse(rest.waitForExistence(timeout: 2))
     }
+
+    /// 「フォームを見る」on a free workout's card opens the shared guide with
+    /// its 3D demo; opening and closing it (repeatedly) leaves the logged
+    /// set, the running rest and the workout clock as they were.
+    @MainActor
+    func testFreeWorkoutOpensTheFormGuideWithoutTouchingTheWorkout() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-pulsecue-ui-test-completion-flow"]
+        app.launchFresh()
+        let trainingTab = app.tabBars.buttons["トレーニング"]
+        XCTAssertTrue(trainingTab.waitForExistence(timeout: 20))
+        trainingTab.tap()
+        discardLeftoverFreeWorkouts(app)
+        let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "フリーワークアウトを開始")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        for _ in 0..<8 where !start.isHittable { app.swipeUp() }
+        let hittable = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: start)
+        if XCTWaiter.wait(for: [hittable], timeout: 10) != .completed { snapshot(app, "freeWorkout-formGuide-start-blocked") }
+        start.tap()
+        let add = app.buttons["種目を追加"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15))
+        add.tap()
+        let field = app.textFields["種目を検索"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("チェストプレス")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "チェストプレス")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+
+        let done = app.buttons["セット1を完了"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        for _ in 0..<4 where !done.isHittable { app.swipeUp() }
+        done.tap()
+        let rest = app.descendants(matching: .any)["freeWorkout.restTime"]
+        XCTAssertTrue(rest.waitForExistence(timeout: 5))
+        let restBefore = seconds(rest.value as? String)
+        let elapsed = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "経過時間")).firstMatch
+        let elapsedBefore = elapsed.exists ? elapsed.label : nil
+
+        let entry = app.buttons["freeWorkout.formGuide.machine_chest_press"]
+        for round in 0..<3 {
+            for _ in 0..<4 where !entry.isHittable { app.swipeDown() }
+            XCTAssertTrue(entry.waitForExistence(timeout: 5), "no Form Guide entry (round \(round))")
+            entry.tap()
+            let opened = app.navigationBars["フォームガイド"].waitForExistence(timeout: 8)
+            if !opened { snapshot(app, "freeWorkout-formGuide-not-open-\(round)") }
+            XCTAssertTrue(opened, "guide did not open (round \(round))")
+            XCTAssertTrue(app.buttons["再生"].waitForExistence(timeout: 8) || app.buttons["一時停止"].exists,
+                          "3D demo missing (round \(round))")
+            if round == 0 { snapshot(app, "freeWorkout-formGuide") }
+            app.buttons["閉じる"].firstMatch.tap()
+            XCTAssertTrue(add.waitForExistence(timeout: 8), "workout screen did not come back (round \(round))")
+        }
+
+        // The workout is as it was: set 1 logged, set 2 still open, the rest
+        // still running down (not reset), the clock still going.
+        XCTAssertTrue(app.buttons["セット1は完了済み"].firstMatch.exists, "set 1 lost its done state")
+        XCTAssertTrue(app.buttons["セット2を完了"].firstMatch.exists, "set 2 changed")
+        XCTAssertTrue(rest.exists, "the rest ended when the guide opened")
+        let restAfter = seconds(rest.value as? String)
+        if let restBefore, let restAfter {
+            XCTAssertLessThan(restAfter, restBefore, "the rest did not keep counting down")
+            XCTAssertGreaterThan(restAfter, 0)
+        }
+        if let elapsedBefore { XCTAssertNotEqual(elapsed.label, elapsedBefore, "the workout clock stopped") }
+        app.buttons["休憩を終了"].tap()
+        // Leave nothing behind for the next test: the store outlives launches.
+        app.buttons["閉じる"].firstMatch.tap()
+        discardLeftoverFreeWorkouts(app)
+    }
+
+    /// Discards any in-progress free workout an earlier (failed) run left,
+    /// which would replace「フリーワークアウトを開始」with 再開/破棄.
+    private func discardLeftoverFreeWorkouts(_ app: XCUIApplication) {
+        let prompt = app.staticTexts["このフリーワークアウトを破棄しますか？"]
+        for _ in 0..<3 {
+            let discard = app.buttons["破棄"].firstMatch
+            guard discard.waitForExistence(timeout: 3) else { return }
+            for _ in 0..<6 where !discard.isHittable { app.swipeUp() }
+            let hittable = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: discard)
+            _ = XCTWaiter.wait(for: [hittable], timeout: 10)
+            let cardFrame = discard.frame
+            discard.tap()
+            XCTAssertTrue(prompt.waitForExistence(timeout: 5), "no discard confirmation")
+            // The dialog's 破棄, not the card's own button behind it.
+            let buttons = app.buttons.matching(NSPredicate(format: "label == %@", "破棄")).allElementsBoundByIndex
+            let confirm = buttons.first { $0.frame != cardFrame && $0.isHittable }
+            XCTAssertNotNil(confirm, "no tappable 破棄 in the discard confirmation")
+            confirm?.tap()
+            _ = prompt.waitForNonExistence(timeout: 5)
+        }
+    }
+
+    /// "1:45" / "45" → seconds.
+    private func seconds(_ text: String?) -> Int? {
+        guard let text else { return nil }
+        let parts = text.split(separator: ":").compactMap { Int($0) }
+        guard !parts.isEmpty else { return nil }
+        return parts.reduce(0) { $0 * 60 + $1 }
+    }
 }
