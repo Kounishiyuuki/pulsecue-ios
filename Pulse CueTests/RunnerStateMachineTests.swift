@@ -69,7 +69,12 @@ struct RunnerStateMachineTests {
         // Keep notifications off so scheduleRestNotification is a no-op.
         settings.notificationsEnabled = false
 
-        let viewModel = RunnerViewModel(settings: settings)
+        // A clock that does not move, set to the real now so rows a test
+        // dates relative to `Date()` keep their order. On a loaded CI runner
+        // the real clock let a 60 s rest end mid-test (`restDeadline` nil).
+        let clock = TestClock()
+        clock.now = Date()
+        let viewModel = RunnerViewModel(settings: settings, now: { clock.now })
         viewModel.configure(modelContext: context)
 
         return Fixture(viewModel: viewModel, routine: routine, context: context, defaults: defaults)
