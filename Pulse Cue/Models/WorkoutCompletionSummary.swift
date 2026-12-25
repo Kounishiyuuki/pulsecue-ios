@@ -165,3 +165,82 @@ enum WorkoutSetSemantics {
         id.flatMap { ExerciseLibrary.exercise(for: ExerciseID(rawValue: $0)) }
     }
 }
+
+// MARK: - End time of a workout left running
+
+/// Which end times a workout may be finished at when it has been running
+/// long enough that it was probably left open by mistake.
+///
+/// The workout's duration (and so its estimated calories) is `end − start`.
+/// Finishing hours later at "now" records the forgotten hours as training,
+/// so past `confirmationThreshold` the finish asks for the end time. It never
+/// shortens a workout by itself: "now" stays a valid choice, because some
+/// people do train that long.
+struct WorkoutEndTimePolicy: Equatable, Identifiable {
+    var id: Date { now }
+    static let confirmationThreshold: TimeInterval = 6 * 60 * 60
+
+    let startedAt: Date
+    /// When the last set was recorded, if this device saw it happen.
+    let lastActivityAt: Date?
+    let now: Date
+
+    enum Issue: Equatable {
+        case beforeStart
+        case beforeLastActivity
+        case inFuture
+    }
+
+    var needsConfirmation: Bool {
+        now.timeIntervalSince(startedAt) >= Self.confirmationThreshold
+    }
+
+    /// The last recorded set, offered as the end time. Nil when there is no
+    /// trustworthy time; the user then picks one, nothing is guessed.
+    var suggestedEnd: Date? {
+        guard let lastActivityAt, lastActivityAt >= startedAt, lastActivityAt <= now else { return nil }
+        return lastActivityAt
+    }
+
+    /// The earliest end that keeps every recorded set inside the workout.
+    var earliestEnd: Date { suggestedEnd ?? startedAt }
+
+    func issue(for end: Date) -> Issue? {
+        if end > now { return .inFuture }
+        if end < startedAt { return .beforeStart }
+        if let last = suggestedEnd, end < last { return .beforeLastActivity }
+        return nil
+    }
+
+    /// `end` as it would be saved, or nil when it is not allowed. A time
+    /// picker works in whole minutes, so a pick in the same minute as the
+    /// earliest end (just before it, by seconds) means that end.
+    func resolved(_ end: Date) -> Date? {
+        let earliest = earliestEnd
+        let candidate = (end < earliest && earliest.timeIntervalSince(end) < 60) ? earliest : end
+        return issue(for: candidate) == nil ? candidate : nil
+    }
+}
+
+/// When the last set of an in-progress workout was recorded, kept on this
+/// device only (UserDefaults) so a relaunch still knows it. Not part of the
+/// record: nothing is synced or backed up, and a workout without an entry
+/// (recorded before this existed, or on another device) simply has none.
+enum WorkoutActivityLog {
+    private static func key(_ sessionId: UUID) -> String {
+        "workoutActivity.lastSetAt.\(sessionId.uuidString)"
+    }
+
+    static func recordSet(of sessionId: UUID, at date: Date = Date(), defaults: UserDefaults = .standard) {
+        defaults.set(date.timeIntervalSinceReferenceDate, forKey: key(sessionId))
+    }
+
+    static func lastSet(of sessionId: UUID, defaults: UserDefaults = .standard) -> Date? {
+        guard let seconds = defaults.object(forKey: key(sessionId)) as? Double else { return nil }
+        return Date(timeIntervalSinceReferenceDate: seconds)
+    }
+
+    static func clear(_ sessionId: UUID, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key(sessionId))
+    }
+}

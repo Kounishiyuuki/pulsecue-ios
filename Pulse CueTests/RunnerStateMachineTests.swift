@@ -627,6 +627,37 @@ struct RunnerStateMachineTests {
     }
 
     @Test
+    func aLongRunAsksForTheEndTimeAndEndsAtTheConfirmedOne() async throws {
+        let fx = try Self.makeFixture(restSeconds: 0, stepCount: 2, setsPerStep: 2)
+        fx.viewModel.start(routine: fx.routine)
+        let session = try #require(try fx.context.fetch(FetchDescriptor<Session>()).first)
+        defer { WorkoutActivityLog.clear(session.id) }
+        #expect(fx.viewModel.endTimePolicy() == nil)                 // a fresh run is not asked
+
+        try Self.complete(fx.viewModel)                              // one set recorded
+        let lastSet = try #require(WorkoutActivityLog.lastSet(of: session.id))
+        session.startedAt = lastSet.addingTimeInterval(-3600)
+        let policy = try #require(fx.viewModel.endTimePolicy(now: lastSet.addingTimeInterval(8 * 3600)))
+        #expect(policy.suggestedEnd == lastSet)
+
+        fx.viewModel.endSessionEarly(endedAt: lastSet)
+        #expect(session.status == .abandoned)
+        #expect(session.endedAt == lastSet)
+        #expect(session.totalSeconds == 3600)
+        #expect(WorkoutActivityLog.lastSet(of: session.id) == nil)
+    }
+
+    @Test
+    func endingEarlyWithoutAConfirmedEndStillEndsNow() async throws {
+        let fx = try Self.makeFixture(restSeconds: 0, stepCount: 2, setsPerStep: 2)
+        fx.viewModel.start(routine: fx.routine)
+        let session = try #require(try fx.context.fetch(FetchDescriptor<Session>()).first)
+        session.startedAt = Date().addingTimeInterval(-7 * 3600)
+        fx.viewModel.endSessionEarly()
+        #expect(session.totalSeconds >= 7 * 3600)                     // never shortened by itself
+    }
+
+    @Test
     func cancellingClosesTheSessionsTimeRange() async throws {
         // `endedAt` is what makes the row finished rather than open, and
         // `totalSeconds` is derived from it. Asserted as the relationship

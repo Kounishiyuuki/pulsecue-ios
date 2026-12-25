@@ -260,3 +260,97 @@ private struct CompletionRecordsSection: View {
         }
     }
 }
+
+// MARK: - End time of a workout left running
+
+/// Asked before finishing a workout that has run for
+/// `WorkoutEndTimePolicy.confirmationThreshold` or longer: end it at the last
+/// recorded set (or another valid time), end it now, or go back. Nothing is
+/// shortened unless the user picks an earlier time.
+struct WorkoutEndTimeSheet: View {
+    let policy: WorkoutEndTimePolicy
+    /// The chosen end; nil means "now".
+    let onFinish: (Date?) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var picked: Date
+    /// Without a recorded last set nothing is suggested: the time must be
+    /// chosen before it can be used.
+    @State private var hasPicked: Bool
+
+    init(policy: WorkoutEndTimePolicy, onFinish: @escaping (Date?) -> Void) {
+        self.policy = policy
+        self.onFinish = onFinish
+        _picked = State(initialValue: policy.suggestedEnd ?? policy.startedAt)
+        _hasPicked = State(initialValue: policy.suggestedEnd != nil)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("開始から\(duration(until: policy.now))たっています。終了し忘れていた場合は、実際に終えた時刻で記録できます。")
+                    LabeledContent("開始", value: time(policy.startedAt))
+                    if let last = policy.suggestedEnd {
+                        LabeledContent("最後のセットの記録", value: time(last))
+                    }
+                }
+
+                Section {
+                    DatePicker(
+                        "終了時刻",
+                        selection: Binding(get: { picked }, set: { picked = $0; hasPicked = true }),
+                        in: policy.earliestEnd...policy.now,
+                        displayedComponents: [.date, .hourAndMinute]
+                    )
+                    .accessibilityIdentifier("workoutEndTime.picker")
+                    if !hasPicked {
+                        Text("最後のセットの時刻が記録されていないため、終了時刻を選んでください。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else if let end = policy.resolved(picked) {
+                        LabeledContent("実施時間", value: duration(until: end))
+                    }
+                    Button("この時刻で終了") {
+                        guard let end = policy.resolved(picked) else { return }
+                        onFinish(end)
+                        dismiss()
+                    }
+                    .disabled(!hasPicked || policy.resolved(picked) == nil)
+                    .accessibilityIdentifier("workoutEndTime.finishAtPicked")
+                } header: {
+                    Text("終了時刻を修正")
+                } footer: {
+                    Text("開始より前、最後のセットより前、未来の時刻は選べません。")
+                }
+
+                Section {
+                    Button("現在時刻で終了") {
+                        onFinish(nil)
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("workoutEndTime.finishNow")
+                } footer: {
+                    Text("実施時間は\(duration(until: policy.now))になります。実際にこの時間トレーニングしていた場合はこちらを選んでください。")
+                }
+            }
+            .navigationTitle("終了時刻の確認")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("キャンセル") { dismiss() }
+                        .accessibilityIdentifier("workoutEndTime.cancel")
+                }
+            }
+        }
+        .pulsePreferredColorScheme()
+    }
+
+    private func duration(until end: Date) -> String {
+        DateUtils.formatDuration(seconds: Int(end.timeIntervalSince(policy.startedAt)))
+    }
+
+    private func time(_ date: Date) -> String {
+        date.formatted(.dateTime.month().day().hour().minute())
+    }
+}

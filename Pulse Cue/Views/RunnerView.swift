@@ -28,6 +28,8 @@ struct RunnerView: View {
     @State private var showRoutinePicker = false
     @State private var routinePendingStartAfterPickerDismissal: Routine?
     @State private var showEndAlert = false
+    /// Set when a workout that ran past the threshold is being ended early.
+    @State private var endTimePolicy: WorkoutEndTimePolicy?
     @State private var showWeightEntry = false
     @State private var weightEntryText = ""
     /// The set the plate calculator sheet was opened for; nil = closed.
@@ -75,6 +77,9 @@ struct RunnerView: View {
         .sheet(item: $guideExerciseId) { id in
             ExerciseGuideView(exerciseId: id)
         }
+        .sheet(item: $endTimePolicy) { policy in
+            WorkoutEndTimeSheet(policy: policy) { end in runnerViewModel.endSessionEarly(endedAt: end) }
+        }
         .sheet(item: $replacementTarget) { target in
             ExerciseReplacementSheet(
                 originalName: target.name,
@@ -87,7 +92,11 @@ struct RunnerView: View {
         }
         .alert("セッションを終了しますか？", isPresented: $showEndAlert) {
             Button("終了", role: .destructive) {
-                runnerViewModel.endSessionEarly()
+                if let policy = runnerViewModel.endTimePolicy() {
+                    endTimePolicy = policy
+                } else {
+                    runnerViewModel.endSessionEarly()
+                }
             }
             Button("キャンセル", role: .cancel) {}
         } message: {

@@ -369,9 +369,25 @@ final class RunnerViewModel: ObservableObject {
         completeCurrent()
     }
 
-    func endSessionEarly() {
+    /// `endedAt` is the confirmed end of a workout left running (see
+    /// `endTimePolicy`); nil ends it now.
+    func endSessionEarly(endedAt: Date? = nil) {
         invalidateCompleteContext()
-        finishSession(completed: false)
+        finishSession(completed: false, endedAt: endedAt)
+    }
+
+    /// The end-time choice to offer before ending early, or nil when the
+    /// workout has not run long enough to ask. A workout that ends by
+    /// completing its last set needs none: that set was recorded just now,
+    /// and the end may not come before the last record.
+    func endTimePolicy(now: Date = Date()) -> WorkoutEndTimePolicy? {
+        guard let session else { return nil }
+        let policy = WorkoutEndTimePolicy(
+            startedAt: session.startedAt,
+            lastActivityAt: WorkoutActivityLog.lastSet(of: session.id),
+            now: now
+        )
+        return policy.needsConfirmation ? policy : nil
     }
 
     /// Closes the Workout Completion screen. Presentation-only: the session
@@ -1053,13 +1069,14 @@ final class RunnerViewModel: ObservableObject {
         saveState()
     }
 
-    private func finishSession(completed: Bool, offerFinalSet: Bool = true) {
+    private func finishSession(completed: Bool, offerFinalSet: Bool = true, endedAt: Date? = nil) {
         guard let session else {
             resetState()
             return
         }
 
-        session.endedAt = Date()
+        WorkoutActivityLog.clear(session.id)
+        session.endedAt = endedAt ?? Date()
         session.status = completed ? .completed : .abandoned
         session.totalSeconds = Int(session.endedAt!.timeIntervalSince(session.startedAt))
         // Debounced: the sync pass starts seconds later, after this is saved.
@@ -1162,6 +1179,8 @@ final class RunnerViewModel: ObservableObject {
         result.supersetPositionAtExecution = execution?.position
         // A superset member's plan is the one frozen at the start.
         if execution != nil, let frozen = frozenSets(of: step.id) { result.plannedSetsAtExecution = frozen }
+        // The end time offered when a long-running workout is ended early.
+        if done { WorkoutActivityLog.recordSet(of: sessionId) }
         return result
     }
 
@@ -1449,6 +1468,7 @@ final class RunnerViewModel: ObservableObject {
         case let .alreadyRecorded(existing):
             result = existing
         case let .inserted(inserted):
+            if done { WorkoutActivityLog.recordSet(of: sessionId) }
             // A drop runs in its working set's place in the superset.
             if let parent = parentResult(entry.parentResultId) {
                 inserted.supersetGroupIdAtExecution = parent.supersetGroupIdAtExecution
