@@ -237,6 +237,8 @@ struct PulseSectionHeader: View {
                 Image(systemName: icon)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(AppTheme.accent)
+                    // Decorative: VoiceOver would read the symbol name.
+                    .accessibilityHidden(true)
             }
             Text(title)
                 .font(.subheadline.weight(.bold))

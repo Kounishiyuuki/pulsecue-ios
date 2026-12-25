@@ -237,6 +237,7 @@ struct TodayTrainingCard: View {
         Image(systemName: "figure.strengthtraining.traditional")
             .font(.subheadline.weight(.semibold))
             .foregroundStyle(AppTheme.accent)
+            .accessibilityHidden(true)
     }
 
     private var headerTitle: some View {

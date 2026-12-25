@@ -221,3 +221,21 @@ final class TrainingRouteUITests: XCTestCase {
         )
     }
 }
+
+/// VoiceOver must not read an SF Symbol name ("figure.strengthtraining.traditional")
+/// on any tab root: decorative icons beside a heading are hidden (#318).
+final class TabRootElementDescriptionUITests: XCTestCase {
+    func testNoTabRootElementIsDescribedBySymbolName() throws {
+        let app = launchedApp()
+        for tab in ["ホーム", "トレーニング", "栄養", "マイページ"] {
+            let button = app.tabBars.buttons[tab]
+            XCTAssertTrue(button.waitForExistence(timeout: 20), "\(tab) tab not found")
+            button.tap()
+            XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 15), "\(tab) did not open")
+            try app.performAccessibilityAudit(for: .sufficientElementDescription) { issue in
+                XCTFail("\(tab): \(issue.compactDescription) — \(issue.element?.label ?? "")")
+                return true
+            }
+        }
+    }
+}
