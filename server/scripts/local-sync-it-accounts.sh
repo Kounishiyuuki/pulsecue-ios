@@ -17,6 +17,23 @@
 #   npx wrangler dev --config wrangler.api.jsonc --local --persist-to <persist-dir> \
 #     --port 8788 --inspector-port 9330 --var SYNC_PAUSED:true
 #
+# The recovery scenarios (WorkoutSyncLocalRecoveryTests) also take
+# TEST_RUNNER_WORKOUT_SYNC_LOCAL_DOWN_URL, a loopback port nothing listens on,
+# and, for the restart check, TEST_RUNNER_WORKOUT_SYNC_RESTART_PHASE=write|read
+# with TEST_RUNNER_WORKOUT_SYNC_RESTART_SESSION_ID: run `write`, stop and
+# restart the Worker on the same --persist-to, then run `read`. After the
+# deletion scenario, the deleted user (u-d-1) must have no row left in any
+# table that belongs to a user, while the other account (u-d-2) keeps its:
+#   npx wrangler d1 execute pulsecue-api --local --config wrangler.api.jsonc \
+#     --persist-to <persist-dir> --json --command "$(cat <<'SQL'
+#   SELECT u, (SELECT COUNT(*) FROM users WHERE id=u) + (SELECT COUNT(*) FROM sessions WHERE user_id=u)
+#     + (SELECT COUNT(*) FROM user_change_seq WHERE user_id=u) + (SELECT COUNT(*) FROM workout_sessions WHERE user_id=u)
+#     + (SELECT COUNT(*) FROM step_results WHERE user_id=u) + (SELECT COUNT(*) FROM routines WHERE user_id=u)
+#     + (SELECT COUNT(*) FROM user_storage_usage WHERE user_id=u) AS rows
+#   FROM (SELECT 'u-d-1' AS u UNION ALL SELECT 'u-d-2');
+#   SQL
+#   )"
+#
 # The tokens are written only to <tokens.env>, never printed.
 set -euo pipefail
 persist=${1:?persist dir}
@@ -33,7 +50,7 @@ sql=""
 : > "$out"
 chmod 600 "$out"
 # scenario prefix : env prefix
-for spec in "w:WORKOUT_SYNC_TOKEN" "r:WORKOUT_SYNC_ROUTINE_TOKEN" "m:WORKOUT_SYNC_METADATA_TOKEN" "g:WORKOUT_SYNC_REVIEW_TOKEN" "p:WORKOUT_SYNC_PAUSE_TOKEN"; do
+for spec in "w:WORKOUT_SYNC_TOKEN" "r:WORKOUT_SYNC_ROUTINE_TOKEN" "m:WORKOUT_SYNC_METADATA_TOKEN" "g:WORKOUT_SYNC_REVIEW_TOKEN" "p:WORKOUT_SYNC_PAUSE_TOKEN" "x:WORKOUT_SYNC_RECOVERY_TOKEN" "b:WORKOUT_SYNC_RESTORE_TOKEN" "q:WORKOUT_SYNC_OLD_BACKUP_TOKEN" "d:WORKOUT_SYNC_DELETE_TOKEN"; do
 	p=${spec%%:*}
 	env=${spec#*:}
 	a=$(openssl rand -hex 24); b=$(openssl rand -hex 24); o=$(openssl rand -hex 24)
