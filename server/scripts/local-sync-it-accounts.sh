@@ -9,13 +9,14 @@
 # scenario to the next.
 #
 #   server/scripts/local-sync-it-accounts.sh <persist-dir> <tokens.env>
-#   npx wrangler dev --config wrangler.api.jsonc --local --persist-to <persist-dir> --port 8787
+#   npx wrangler dev --config wrangler.api.jsonc --local --persist-to <persist-dir> --port 8787 \
+#     --var SYNC_ACCESS:everyone   # sync refuses everyone without an explicit mode
 #   set -a; . <tokens.env>; set +a   # then run the suite with TEST_RUNNER_ vars
 #
 # The paused-server scenarios also need a second Worker on the same D1 with
 # sync paused, and its URL as TEST_RUNNER_WORKOUT_SYNC_LOCAL_PAUSED_URL:
 #   npx wrangler dev --config wrangler.api.jsonc --local --persist-to <persist-dir> \
-#     --port 8788 --inspector-port 9330 --var SYNC_PAUSED:true
+#     --port 8788 --inspector-port 9330 --var SYNC_ACCESS:everyone --var SYNC_PAUSED:true
 #
 # The recovery scenarios (WorkoutSyncLocalRecoveryTests) also take
 # TEST_RUNNER_WORKOUT_SYNC_LOCAL_DOWN_URL, a loopback port nothing listens on,

@@ -61,6 +61,7 @@ function env(overrides: Partial<ApiEnv> = {}): ApiEnv {
 		...limiters.bindings,
 		APPLE_AUDIENCE: "com.example.pulsecue",
 		GOOGLE_AUDIENCE: "server-client-id.apps.googleusercontent.com",
+		SYNC_ACCESS: "everyone",
 		...overrides,
 	};
 }

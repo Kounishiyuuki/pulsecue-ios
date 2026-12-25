@@ -18,7 +18,12 @@ let token: string;
 let limiters: FakeRateLimiters;
 
 function env(paused?: string): ApiEnv {
-	return { DB: db as unknown as D1Database, ...limiters.bindings, SYNC_PAUSED: paused };
+	return {
+		DB: db as unknown as D1Database,
+		...limiters.bindings,
+		SYNC_ACCESS: "everyone",
+		SYNC_PAUSED: paused,
+	};
 }
 
 function send(path: string, method: string, paused?: string, body?: unknown, auth = true) {
@@ -110,14 +115,20 @@ describe("pausing and resuming", () => {
 		await expectPaused(await send("/v1/sync/workouts", "POST", "true", upload));
 
 		const before = await send("/v1/sync/workouts?since=0", "GET");
-		const empty = (await before.json()) as { sessions: unknown[]; changeSeq: number };
+		const empty = (await before.json()) as {
+			sessions: unknown[];
+			changeSeq: number;
+		};
 		expect(empty.sessions).toHaveLength(0);
 		expect(empty.changeSeq).toBe(0);
 
 		const accepted = await send("/v1/sync/workouts", "POST", undefined, upload);
 		expect(accepted.status).toBe(200);
 		const after = await send("/v1/sync/workouts?since=0", "GET");
-		const pulled = (await after.json()) as { sessions: { id: string }[]; changeSeq: number };
+		const pulled = (await after.json()) as {
+			sessions: { id: string }[];
+			changeSeq: number;
+		};
 		expect(pulled.sessions.map((s) => s.id)).toEqual(["s1"]);
 		expect(pulled.changeSeq).toBe(1);
 	});
@@ -125,7 +136,11 @@ describe("pausing and resuming", () => {
 
 describe("SYNC_ALLOWED_USER_IDS", () => {
 	const SYNC_ROUTES = [
-		{ path: "/v1/sync/workouts", method: "POST", body: { sessions: [], stepResults: [] } },
+		{
+			path: "/v1/sync/workouts",
+			method: "POST",
+			body: { sessions: [], stepResults: [] },
+		},
 		{ path: "/v1/sync/workouts?since=0", method: "GET" },
 		{ path: "/v1/sync/routines", method: "POST", body: { routines: [] } },
 		{ path: "/v1/sync/routines?since=0", method: "GET" },
@@ -149,7 +164,7 @@ describe("SYNC_ALLOWED_USER_IDS", () => {
 				},
 				body: "body" in route ? JSON.stringify(route.body) : undefined,
 			}),
-			{ ...env(), SYNC_ALLOWED_USER_IDS: allowed },
+			{ ...env(), SYNC_ACCESS: "allowlist", SYNC_ALLOWED_USER_IDS: allowed },
 			{} as ExecutionContext,
 		);
 	}
@@ -173,12 +188,7 @@ describe("SYNC_ALLOWED_USER_IDS", () => {
 		expect(res.status).toBe(200);
 	});
 
-	it("allows everyone only when the variable is unset", async () => {
-		const res = await sendAllowing(undefined, SYNC_ROUTES[1]);
-		expect(res.status).toBe(200);
-	});
-
-	it.each(["", "  ", ",", " , ", "not-a-uuid"])(
+	it.each([undefined, "", "  ", ",", " , ", "not-a-uuid"])(
 		"refuses everyone, the listed user included, when the value is %j",
 		async (allowed) => {
 			for (const route of SYNC_ROUTES) {
@@ -205,7 +215,7 @@ describe("SYNC_ALLOWED_USER_IDS", () => {
 					"cf-connecting-ip": "203.0.113.1",
 				},
 			}),
-			{ ...env(), SYNC_ALLOWED_USER_IDS: other },
+			{ ...env(), SYNC_ACCESS: "allowlist", SYNC_ALLOWED_USER_IDS: other },
 			{} as ExecutionContext,
 		);
 		expect(res.status).toBe(503);
@@ -214,9 +224,16 @@ describe("SYNC_ALLOWED_USER_IDS", () => {
 	it("SYNC_PAUSED stops a listed user too", async () => {
 		const res = await worker.fetch(
 			new Request("https://api.test/v1/sync/workouts?since=0", {
-				headers: { authorization: `Bearer ${token}`, "cf-connecting-ip": "203.0.113.1" },
+				headers: {
+					authorization: `Bearer ${token}`,
+					"cf-connecting-ip": "203.0.113.1",
+				},
 			}),
-			{ ...env("true"), SYNC_ALLOWED_USER_IDS: await userId() },
+			{
+				...env("true"),
+				SYNC_ACCESS: "allowlist",
+				SYNC_ALLOWED_USER_IDS: await userId(),
+			},
 			{} as ExecutionContext,
 		);
 		expect(res.status).toBe(503);
@@ -225,5 +242,143 @@ describe("SYNC_ALLOWED_USER_IDS", () => {
 	it("still answers 401 without a session, before the list is consulted", async () => {
 		const res = await send("/v1/sync/workouts?since=0", "GET", undefined, undefined, false);
 		expect(res.status).toBe(401);
+	});
+});
+
+describe("SYNC_ACCESS", () => {
+	const ROUTES = [
+		{
+			path: "/v1/sync/workouts",
+			method: "POST",
+			body: { sessions: [], stepResults: [] },
+		},
+		{ path: "/v1/sync/workouts?since=0", method: "GET" },
+		{ path: "/v1/sync/routines", method: "POST", body: { routines: [] } },
+		{ path: "/v1/sync/routines?since=0", method: "GET" },
+	] as const;
+
+	async function listedUser(): Promise<string> {
+		const row = await db
+			.prepare("SELECT user_id FROM sessions LIMIT 1")
+			.first<{ user_id: string }>();
+		return row!.user_id;
+	}
+
+	// Only the database and limiters: what a deploy that lost every sync
+	// variable would leave behind.
+	function bare(): ApiEnv {
+		return { DB: db as unknown as D1Database, ...limiters.bindings };
+	}
+
+	function sendWith(vars: Partial<ApiEnv>, route: (typeof ROUTES)[number]) {
+		return worker.fetch(
+			new Request(`https://api.test${route.path}`, {
+				method: route.method,
+				headers: {
+					authorization: `Bearer ${token}`,
+					"content-type": "application/json",
+					"cf-connecting-ip": "203.0.113.1",
+				},
+				body: "body" in route ? JSON.stringify(route.body) : undefined,
+			}),
+			{ ...bare(), ...vars },
+			{} as ExecutionContext,
+		);
+	}
+
+	async function expectRefusedEverywhere(vars: Partial<ApiEnv>) {
+		for (const route of ROUTES) {
+			const res = await sendWith(vars, route);
+			expect(res.status, `${route.method} ${route.path}`).toBe(503);
+			expect(((await res.json()) as { error: { code: string } }).error.code).toBe("sync_paused");
+		}
+		expect(limiters.callsTo("SYNC_USER_RATE_LIMITER")).toHaveLength(0);
+		const writes = db
+			.recorded()
+			.filter(({ sql }) => /^\s*(INSERT|UPDATE|DELETE)/i.test(sql) && !/sessions/i.test(sql));
+		expect(writes).toHaveLength(0);
+	}
+
+	it("refuses everyone when no sync variable is set at all", async () => {
+		await expectRefusedEverywhere({});
+	});
+
+	it("refuses everyone when only the mode was lost and the list is still there", async () => {
+		await expectRefusedEverywhere({
+			SYNC_ALLOWED_USER_IDS: await listedUser(),
+		});
+	});
+
+	it.each(["", " ", "Everyone", "EVERYONE", "all", "true", "allowlist ", "open"])(
+		"refuses everyone for the unknown mode %j, a listed user included",
+		async (mode) => {
+			await expectRefusedEverywhere({
+				SYNC_ACCESS: mode,
+				SYNC_ALLOWED_USER_IDS: await listedUser(),
+			});
+		},
+	);
+
+	it("allowlist mode with the list deleted refuses everyone", async () => {
+		await expectRefusedEverywhere({ SYNC_ACCESS: "allowlist" });
+	});
+
+	it("allowlist mode lets only the listed user through", async () => {
+		const listed = await listedUser();
+		for (const route of ROUTES) {
+			expect(
+				(await sendWith({ SYNC_ACCESS: "allowlist", SYNC_ALLOWED_USER_IDS: listed }, route)).status,
+			).toBe(200);
+		}
+		db.resetRecording();
+		limiters.calls.length = 0;
+		await expectRefusedEverywhere({
+			SYNC_ACCESS: "allowlist",
+			SYNC_ALLOWED_USER_IDS: "00000000-0000-4000-8000-000000000999",
+		});
+	});
+
+	it("everyone mode lets any signed-in user through", async () => {
+		for (const route of ROUTES) {
+			expect((await sendWith({ SYNC_ACCESS: "everyone" }, route)).status).toBe(200);
+		}
+	});
+
+	it("everyone mode refuses everyone while a list is still set, since the intent is unclear", async () => {
+		await expectRefusedEverywhere({
+			SYNC_ACCESS: "everyone",
+			SYNC_ALLOWED_USER_IDS: await listedUser(),
+		});
+	});
+
+	it("SYNC_PAUSED stops everyone mode too", async () => {
+		await expectPaused(await sendWith({ SYNC_ACCESS: "everyone", SYNC_PAUSED: "true" }, ROUTES[1]));
+	});
+
+	it("still answers 401 without a session in every mode", async () => {
+		for (const mode of [undefined, "allowlist", "everyone"]) {
+			const res = await worker.fetch(
+				new Request("https://api.test/v1/sync/workouts?since=0", {
+					headers: { "cf-connecting-ip": "203.0.113.1" },
+				}),
+				{ ...bare(), SYNC_ACCESS: mode },
+				{} as ExecutionContext,
+			);
+			expect(res.status).toBe(401);
+		}
+	});
+
+	it("leaves sign-in and account routes working when sync is refused", async () => {
+		const res = await worker.fetch(
+			new Request("https://api.test/v1/me", {
+				headers: {
+					authorization: `Bearer ${token}`,
+					"cf-connecting-ip": "203.0.113.1",
+				},
+			}),
+			bare(),
+			{} as ExecutionContext,
+		);
+		expect(res.status).toBe(200);
 	});
 });
