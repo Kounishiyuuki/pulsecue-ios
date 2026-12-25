@@ -21,7 +21,7 @@
 2. **段階的な拡大**: 結果を見て allowlist に内部 account を加える。監視項目は §7、中止条件は §8 を見る。
 3. **一般提供**: 次の 3 つを行う。
    - `WorkoutSyncAvailability.generallyReleased = true` の build を出す。
-   - その build の審査が通ってから、allowlist を外す。
+   - その build の審査が通ってから、allowlist を外して `SYNC_ACCESS = "everyone"` にする（§10.8）。
    - `SYNC_REQUIRE_REVISION` は true のまま維持する。
 4. **中止・rollback**: `SYNC_PAUSED=true` に戻す。client の公開制御は、次の build まで変えられない。
 
@@ -162,11 +162,11 @@
    - **起動引数で絞れるのは端末で、account は絞れない**。account は server 側の `SYNC_ALLOWED_USER_IDS`（#312）で絞る。
      - 値は、許可する内部 user id（`users.id`）のカンマ区切り。
      - 一覧にない user の `/v1/sync/*` は `503 sync_paused` になる。client は「一時停止中」（`serverPaused`）として扱い、pending を残して `Retry-After` 後に再試行する。
-     - **全員を許可するのは、変数が未設定のときだけ**。設定されている場合は、user UUID のカンマ区切りでなければならない。空文字・空白だけ・区切り文字だけ・空の要素・UUID でない要素が 1 つでもあると、一覧の user も含めて全員を拒否する（打ち間違いで全員に開かないため）。
+     - **#347 以降は、`SYNC_ACCESS` が明示されたときだけ同期を許可する。** `allowlist` なら一覧の user だけ、`everyone` なら全員（一覧が残っていれば全員拒否）。未設定・未知の値は全員拒否。一覧が欠落・空文字・空白だけ・区切り文字だけ・空の要素・UUID でない要素を含む場合も、一覧の user も含めて全員を拒否する。#347 より前の版では、一覧が未設定だと全員に開いていた。
      - 比較に使うのは `requireSession` で認証した user id だけ。client が送る値は使わない。
      - `SYNC_PAUSED = "true"` は allowlist より優先し、一覧の user も止める。
      - 判定は `requireSession` の後、user rate limiter の前。拒否された要求は token を使わず、同期データも書かない。
-     - **一般提供の前に、この変数を削除する**。
+     - **一般提供のときは、この変数を削除し、`SYNC_ACCESS = "everyone"` にする**（10.8）。
 3. 2 台以上の端末で、次を確認する。
    - Workout と Routine の往復
    - 競合
@@ -206,3 +206,104 @@
   - データが壊れた場合だけ、所有者の判断で Time Travel（`d1 time-travel restore`）を使う。restore はその時点より後の書き込みをすべて失う。
 - **`SYNC_REQUIRE_REVISION`**: 変数を削除する。
 - **iOS**: gate を off にする。V20 の store は V19 に戻せないので、iOS 側の rollback は build を戻すのではなく、gate を off にすることで行う。
+
+## 10. 限定本番テストの実施手順（2026-12-25 改訂。まだ実行していない）
+
+**各手順は、所有者がその手順ごとに承認してから行う。** 1 つの承認で次の手順まで進めない。本番設定の変更・deploy・データ削除・一般提供は、どれも個別の承認が必要。
+
+### 前提（ローカルで検証済み。関連する変更がない限り本番で繰り返さない）
+- iOS のローカル E2E: 13 件すべて通過（#344、#347 の Worker でも再実行して通過）。2 端末の往復、競合、削除、停止と再開、アカウントの切り替え、到達不能からの復帰、401、Worker の再起動、再インストール後の復元、旧バックアップの復元（競合ちょうど 1 件）、アカウント削除（cascade を SQL で確認）。
+- server の同期 gate（#347）: `SYNC_ACCESS` が明示されたときだけ同期を許可する。未設定・未知の値・一覧の欠落や不正は、すべて全員拒否（`503 sync_paused`）。`npx vitest run` で 824 件通過。
+- 本番で確かめるのは、ローカルでは再現できないものだけ: 本番の認証（Google の実トークン）、本番 D1 と deploy 済み Worker の組み合わせ、変数の設定手順そのもの。
+
+### 方針
+- **普段使うアカウント・普段使う iPhone・その記録は使わない。**
+  - 理由: サインインした端末にゲストの記録があると、そのアカウントに取り込むか確認が出る（`GuestWorkoutAdoptionPrompt`）。テストアカウントに本物の記録が混ざり、最後のアカウント削除で一緒に消える恐れがある。
+- **新しい Apple ID は不要。テスト用の Google アカウントを 2 つ使う。**
+  - Sign in with Apple は端末にサインインしている Apple ID を使う。別の Apple ID に切り替えるには、端末の iCloud からサインアウトする必要があり、普段使いの iPhone では行えない。
+  - Google サインインは、ログイン画面でアカウントを選べる。端末の設定は変わらない。
+  - G1: allowlist に入れて同期を確かめる。G2: allowlist に入れず、拒否されることを確かめる。どちらも最後に削除する。
+  - PulseCue で一度もサインインしたことのない既存の Google アカウントがあれば、新しく作らずに使ってよい（10.0 の確認 SQL で、`auth_identities` に無いことを確かめる）。
+- **端末は、新しく作った専用の Simulator 2 台（S1・S2）を使う。**
+  - Debug build は本番 API に接続する（`Info.plist` の `PulseCueAPIBaseURL`）。同期は起動引数 `-workoutSync.enabled YES` で、その起動の間だけ有効になる。
+  - 空のアプリから始めるので、ゲストの記録の取り込みは起きない。
+  - 既存の Simulator は消去しない。終わったら専用の 2 台だけを削除する（所有者の承認後）。
+- **本番 D1 への確認は、G1・G2 の user id を指定した読み取り専用の SQL だけで行う。** 他のユーザーの行は読まない。全体については `count(*)` だけを見る。値（id・メール）は報告やログに載せない。
+
+### 10.0 準備（本番は変更しない）
+- 実施条件: G1・G2 のアカウントを用意してある。S1・S2 を作り、main の Debug build を入れてある。
+- 手順:
+  1. 確認 SQL（読み取りのみ）: `SELECT count(*) FROM auth_identities WHERE provider = 'google' AND email IN ('<G1>', '<G2>')`。期待値は 0。
+  2. S1 で G1、S2 で G2 にサインインする（同期はまだ off）。サインインでは `users` と `auth_identities` に 1 行ずつ作られるだけで、同期のデータは作られない。
+  3. user id を取得する: `SELECT user_id, email FROM auth_identities WHERE provider = 'google' AND email IN ('<G1>', '<G2>')`。
+- 期待結果: 2 行で、それぞれ別の user id。
+- 停止条件: Simulator で Google サインインできない（その場合は、2 台目の実機を内部 TestFlight で使うかを所有者が決める）。1 で 0 件でない。
+
+### 10.1 #347 の Worker を deploy する（`SYNC_PAUSED=true` のまま）
+- 実施条件: #347 が merge 済み。§0 の手順で rollback 先の version を記録してある。
+- 操作: `npx wrangler deploy --config wrangler.api.jsonc --keep-vars`（`server/` で実行）。`--keep-vars` で、既存の `SYNC_PAUSED`・`SYNC_REQUIRE_REVISION`・`SYNC_ALLOWED_USER_IDS` を残す。
+- 期待結果:
+  - `versions view <新しい id>` で、3 つの変数が残っている。値は表示せず、名前と allowlist の件数だけを確かめる。
+  - 認証なしの `GET /v1/sync/routines` は 503（停止中）。`GET /health` は 200。
+- 停止条件: 変数が消えた。5xx が増えた。→ §9 の手順で rollback する。
+- 補足: この版では、`SYNC_ACCESS` が無い間はどの設定でも同期は開かない。変数が消えても開放はされず、全員拒否になる。
+
+### 10.2 限定モードを設定する（まだ `SYNC_PAUSED=true`）
+- 操作: dashboard の Variables、または `--keep-vars --var` 付きの deploy で、次の 2 つを設定する。
+  - `SYNC_ACCESS = "allowlist"`
+  - `SYNC_ALLOWED_USER_IDS = "<G1 の user id>"`（G1 だけ。既存の 1 件は置き換える）
+- 期待結果: `versions view` で、`SYNC_ACCESS` があり、allowlist がちょうど 1 件で G1 と一致する。値は表示せず、一致だけを確かめる。
+- 停止条件: allowlist が 0 件、または 2 件以上。
+
+### 10.3 `SYNC_PAUSED` を外す
+- 操作: `SYNC_PAUSED` を削除する（`--keep-vars` で他の変数は残す）。
+- 期待結果:
+  - 認証なしの `GET /v1/sync/routines` が 401 を返す（503 ではない）。
+  - **allowlist 外の拒否（停止を外した後に確認する）**: S2（G2）を `-workoutSync.enabled YES` で起動し、ワークアウトを 1 件記録する。設定に「一時停止中」と出る。G2 の `workout_sessions`・`routines` は 0 行。
+  - S1（G1）を同じく起動すると、「同期済み」と出る。
+- 停止条件: G2 の同期が通った。G2 の行が 1 行でもできた。5xx が出た。→ すぐに `SYNC_PAUSED = "true"` に戻す（10.7）。
+
+### 10.4 2 台での確認（G1 を S1 と S2 の両方で使う）
+S2 は G2 からサインアウトし、G1 にサインインし直す（G2 の記録は端末に残るが、G1 には取り込まない）。
+
+| # | 操作 | 期待結果 |
+|---|---|---|
+| a | 初回同期: S1 で記録とルーティンを作って同期し、S2 で G1 にサインインする | S2 に同じ件数で現れる。重複しない |
+| b | 双方向: S2 で記録とルーティンを編集し、S1 で同期する | S1 に反映される |
+| c | 競合: 同じセットを S1・S2 で別々に編集し、順に同期する | 後から同期した側に競合が 1 件出る。どちらを選んでも両方が一致する |
+| d | 復元: S1 でバックアップを作り、S2 のアプリを削除して入れ直す。復元してから同期する | 競合 0、重複 0 |
+| e | 進行中のワークアウト: S1 でワークアウト中に、S2 から変更する | ワークアウトを終えた後に反映される |
+
+- オフライン復帰は、ローカルで検証済みのため省略する。Simulator では 1 台だけをオフラインにできないので、行う場合は Mac のネットワークを一時的に切る。
+- D1 の確認（読み取りのみ）: `SELECT (SELECT count(*) FROM workout_sessions WHERE user_id = '<G1>'), (SELECT count(*) FROM step_results WHERE user_id = '<G1>'), (SELECT count(*) FROM routines WHERE user_id = '<G1>')`。端末の件数と一致すること。
+- 停止条件（§8 と同じ）: 記録が消えた、重複した、または別のアカウントに見えた。想定より多い競合。5xx の増加。
+
+### 10.5 停止に戻す（必須）
+- 操作: `SYNC_PAUSED = "true"` を設定する（`--keep-vars`）。
+- 期待結果: 認証なしの `GET /v1/sync/routines` が 503。S1 に「一時停止中」と出る。
+- テスト後の状態: `SYNC_PAUSED = "true"`、`SYNC_ACCESS = "allowlist"`、allowlist は G1 だけ。`generallyReleased = false` のまま。
+
+### 10.6 テスト用アカウントの削除（G1・G2 だけ）
+- 実施条件: 10.5 が済んでいる。削除するのは G1 と G2 だけ。普段使うアカウントは削除しない。アカウントの削除は同期の停止中でも動く。
+- 手順:
+  1. 前: `SELECT count(*) FROM users`（全体の件数だけを見る）と、G1・G2 の各テーブルの行数を数える。
+  2. S1（G1）、S2（G2）で、それぞれ 設定 → アカウント → 「アカウントを削除」を行う。
+  3. 後: 同じ SQL を実行する。`state = 'deleting'` のまま残っていれば、15 分ごとの cron（再試行）を待ってからもう一度数える。
+- 期待結果:
+  - G1・G2 の行は、全テーブル（`users`・`auth_identities`・`sessions`・`workout_sessions`・`step_results`・`routines`・`user_storage_usage`・`user_change_seq`・`account_deletions`）で 0 行。
+  - `users` 全体の件数は、ちょうど 2 減っている。他のユーザーの行には触れていない。
+- 停止条件: 30 分たっても行が残る。`users` 全体の件数が 2 以外の数で変わった。→ 調査する。Time Travel は所有者の判断で、最後の手段としてだけ使う。
+- 後始末: allowlist の G1（削除済みの id）は、次に使うまでそのままでよい（存在しない user なので、誰にも開かない）。
+
+### 10.7 障害時の停止・復旧・rollback
+- **停止（最初に行う）**: `SYNC_PAUSED = "true"`（`--keep-vars`）。すぐに効く。端末の記録・pending は残り、再開後に同期する。
+- **原因が設定の場合**: `SYNC_ACCESS` を削除すれば、それだけで全員拒否になる（#347）。allowlist の打ち間違いも全員拒否になる。
+- **原因が Worker の場合**: `npx wrangler rollback <10.1 の前に記録した version>`。
+  - #347 より前の版に戻すと、「allowlist が未設定なら全員に開く」古い判定に戻る。そのため **rollback の前に必ず `SYNC_PAUSED = "true"` を確かめる**。allowlist も残しておく。
+- **DB**: DROP も Time Travel もしない。データが壊れたときだけ、所有者が判断する。
+- **iOS**: `generallyReleased = false` のため、App Store 版（v1.1 を含む）には同期の UI も通信もない。今回の操作は App Store の利用者に影響しない。
+
+### 10.8 一般提供の前に必要なこと（別の承認・別の PR）
+- `generallyReleased = true` に切り替える小さな PR。
+- App Privacy の更新（`app-store-privacy-answers.md` の「同期を一般提供するときの差分」）。対象は、フィットネスのトレーニング記録と、ユーザーコンテンツ（ルーティン名・メモ）。プライバシーポリシー・掲載文・審査メモに、同期・保存先・削除方法を追記する。`PrivacyInfo.xcprivacy` を見直す。
+- 審査が通った後に、server を一般提供の設定にする: `SYNC_ALLOWED_USER_IDS` を削除し、`SYNC_ACCESS = "everyone"` にする。一覧が残ったまま `everyone` にすると、全員拒否になる（意図の矛盾を安全側に倒す）。`SYNC_REQUIRE_REVISION` は true のまま維持する。

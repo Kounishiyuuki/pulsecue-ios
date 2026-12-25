@@ -75,3 +75,20 @@ renderer から分離しているため、将来の高品質共通リグ USDF �
 - カメラによるフォーム解析 / 姿勢推定 / ARKit body tracking / rep カウント / AI 採点は
   本 PR に含めない（将来の独立機能）。
 - SwiftData スキーマ（V4）・migration の変更なし。
+
+## v1.2 での採用（2026-12-25、`main` = `3e65830`）
+
+- **採用**: MPFB ベースの人体モデル（`Resources/FormGuideBody.usdc`、`Tools/FormGuide3DBodyPipeline`）を v1.2 の正式実装とする（#340）。
+- **実機 QA**: 所有者が iPhone 16 Pro（Debug build `7c3985c`）で確認し、全項目問題なし。
+  - 確認した項目: 開閉、回転・拡大、アニメーション、Dark / Light / System、Runner と通常画面での表示、フリーワークアウトの「フォームを見る」（#343 の修正後）、プレート計算。
+  - 確認前に端末のデータをバックアップし、インストール後もセッション・セット・ルーティンが一致することを確かめた。
+- **対象範囲**: 現在の 10 種目を維持する。種目の追加は将来の候補とする。
+- **将来の候補（今回は行わない）**: 人体の造形とアニメーションの品質改善。現在の開発方式で実現できる品質として十分と判断した。
+- **維持するもの**:
+  - モデルの再生成手順とライセンス: `Tools/FormGuide3DBodyPipeline/README.md`。人体データは MPFB の CC0。MPFB のコードと Blender（GPL）はオフラインで使うだけで、同梱しない。
+  - 差し替え方法: 上の「将来の差し替えシーム」。
+- **旧実装の扱い**:
+  - PR #140（`feature/form-guide-3d-quality`、手続き的マネキン）と、`../PulseCue` の未コミット作業は、新実装に置き換わった。
+  - main は旧資産（`pulsecue_mannequin.usdz` など）を参照していない。
+  - PR #140 は 2026-12-25 に close した（ブランチ `feature/form-guide-3d-quality` の `912206b` は残す）。
+  - `../PulseCue` の未コミット作業は、将来の再利用のために削除せず、そのまま保管する。worktree に手を加えずに、差分の複製（`uncommitted.patch`、変更ファイルの tgz、基準 commit）を repo の外の `PulseCue-3D-review/legacy-3d-archive-2026-12-25/` に置いた。
