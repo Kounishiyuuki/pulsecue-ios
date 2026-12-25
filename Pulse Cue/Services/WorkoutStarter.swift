@@ -553,12 +553,12 @@ final class FreeWorkoutSession {
         return .saved
     }
 
-    /// Throws the in-progress workout away: its results, steps, routine and
-    /// session. Only this session's own rows are touched.
     /// Whether `finish` would save this workout; with nothing performed it
     /// is discarded instead, so it has no duration to confirm.
     var wouldSaveOnFinish: Bool { allResults.contains(where: Self.isPerformance) }
 
+    /// Throws the in-progress workout away: its results, steps, routine and
+    /// session. Only this session's own rows are touched.
     @discardableResult
     func discard() -> Bool {
         guard isActive else { return false }
