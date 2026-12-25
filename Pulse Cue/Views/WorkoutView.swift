@@ -172,7 +172,7 @@ struct RoutineLibrarySection: View {
 
     private func sectionHeader(_ title: String, icon: String, count: Int) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: icon).foregroundStyle(AppTheme.accent)
+            Image(systemName: icon).foregroundStyle(AppTheme.accent).accessibilityHidden(true)
             Text(title).font(.headline.weight(.bold))
             Spacer()
             Text("\(count)件").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
