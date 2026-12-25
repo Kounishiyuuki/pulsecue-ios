@@ -90,4 +90,5 @@ renderer から分離しているため、将来の高品質共通リグ USDF �
 - **旧実装の扱い**:
   - PR #140（`feature/form-guide-3d-quality`、手続き的マネキン）と、`../PulseCue` の未コミット作業は、新実装に置き換わった。
   - main は旧資産（`pulsecue_mannequin.usdz` など）を参照していない。
-  - PR #140 の close と、未コミット作業の削除・保管は所有者が判断する。それまで変更しない。
+  - PR #140 は 2026-12-25 に close した（ブランチ `feature/form-guide-3d-quality` の `912206b` は残す）。
+  - `../PulseCue` の未コミット作業は、将来の再利用のために削除せず、そのまま保管する。worktree に手を加えずに、差分の複製（`uncommitted.patch`、変更ファイルの tgz、基準 commit）を repo の外の `PulseCue-3D-review/legacy-3d-archive-2026-12-25/` に置いた。
