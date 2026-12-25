@@ -97,10 +97,16 @@ export interface ApiEnv {
 	SYNC_PAUSED?: string;
 
 	/**
-	 * Optional comma-separated user ids. When set, only these users can use
-	 * `/v1/sync/*`; everyone else gets the same `503 sync_paused` as a full
-	 * pause. Unset or empty means every signed-in user may sync. For a
-	 * limited production trial; see `middleware/syncPaused.ts`.
+	 * Who may sync: `"allowlist"` (only `SYNC_ALLOWED_USER_IDS`) or
+	 * `"everyone"` (general availability). Unset or any other value refuses
+	 * everyone with `503 sync_paused`. See `middleware/syncPaused.ts`.
+	 */
+	SYNC_ACCESS?: string;
+
+	/**
+	 * Comma-separated user UUIDs allowed to sync when `SYNC_ACCESS` is
+	 * `"allowlist"`. Missing or malformed refuses everyone. Must be unset when
+	 * `SYNC_ACCESS` is `"everyone"`. See `middleware/syncPaused.ts`.
 	 */
 	SYNC_ALLOWED_USER_IDS?: string;
 }

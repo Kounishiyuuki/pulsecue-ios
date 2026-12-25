@@ -104,3 +104,13 @@ APPLE_TOKEN_ENCRYPTION_KEY=
 # No Google client secret belongs here. Verifying an ID token needs only
 # Google's public keys; the backend never calls a Google token endpoint.
 GOOGLE_AUDIENCE=REPLACE_WITH_WEB_SERVER_OAUTH_CLIENT_ID.apps.googleusercontent.com
+
+# --- workout / routine sync access ---
+# Sync refuses everyone unless this names a mode explicitly, so a missing or
+# mistyped variable can never open sync to all users:
+#   everyone   every signed-in user (local runs; production only at general
+#              availability, with SYNC_ALLOWED_USER_IDS unset)
+#   allowlist  only the user UUIDs in SYNC_ALLOWED_USER_IDS (limited trial)
+# SYNC_PAUSED=true stops sync in every mode.
+SYNC_ACCESS=everyone
+# SYNC_ALLOWED_USER_IDS=
