@@ -1108,3 +1108,119 @@ final class FreeWorkoutModalUITests: XCTestCase {
         add(attachment)
     }
 }
+
+/// Finishing a workout left running (6 hours or more). The DEBUG argument
+/// dates the workout's start 8 h back and its sets 7 h back, so nothing
+/// waits and the device clock is untouched.
+final class LongWorkoutEndTimeUITests: XCTestCase {
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    private func launch(_ extra: [String] = []) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-pulsecue-ui-test-completion-flow", "-pulsecue-ui-test-long-workout"] + extra
+        app.launchFresh()
+        let trainingTab = app.tabBars.buttons["トレーニング"]
+        XCTAssertTrue(trainingTab.waitForExistence(timeout: 20), "training tab not found")
+        trainingTab.tap()
+        return app
+    }
+
+    private func text(_ app: XCUIApplication, containing part: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    private func snapshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func openFreeWorkoutWithOneSet(_ app: XCUIApplication) {
+        let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "フリーワークアウトを開始")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 15), "Free Workout start not found")
+        for _ in 0..<6 where !start.isHittable { app.swipeUp() }
+        start.tap()
+        let add = app.buttons["種目を追加"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15), "Free Workout screen did not open")
+        add.tap()
+        let field = app.textFields["種目を検索"]
+        XCTAssertTrue(field.waitForExistence(timeout: 10), "exercise search not found")
+        field.tap()
+        field.typeText("ベンチ")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "ベンチプレス")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "ベンチプレス not in picker")
+        row.tap()
+        let complete = app.buttons["セット1を完了"].firstMatch
+        XCTAssertTrue(complete.waitForExistence(timeout: 10), "set 1 complete not found")
+        complete.tap()
+    }
+
+    private func finishFreeWorkout(_ app: XCUIApplication) {
+        let finish = app.buttons["終了"].firstMatch
+        XCTAssertTrue(finish.waitForExistence(timeout: 5), "finish not found")
+        finish.tap()
+        let save = app.buttons["終了して保存"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5), "終了して保存 not found")
+        save.tap()
+    }
+
+    @MainActor
+    func testTheRunnersLastSetOfALongWorkoutEndsAtTheLastSetWhenChosen() throws {
+        let app = launch()
+        let start = app.buttons["このまま開始"].firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 15), "start button not found")
+        start.tap()
+        let complete = app.buttons["このセットを完了して休憩へ"]
+        XCTAssertTrue(complete.waitForExistence(timeout: 15), "Complete action not found")
+        complete.tap()
+
+        XCTAssertTrue(app.navigationBars["終了時刻の確認"].waitForExistence(timeout: 10), "end-time sheet not shown")
+        // The workout is over: there is no finish to cancel.
+        XCTAssertFalse(app.buttons["workoutEndTime.cancel"].exists)
+        snapshot("runner-end-time")
+        app.buttons["workoutEndTime.finishAtPicked"].tap()
+
+        XCTAssertTrue(app.staticTexts["ワークアウト完了"].waitForExistence(timeout: 15), "completion not shown")
+        XCTAssertTrue(text(app, containing: "1:00:").exists, "duration is not the hour to the last set")
+        XCTAssertFalse(text(app, containing: "8:00:").exists)
+    }
+
+    @MainActor
+    func testAFreeWorkoutFinishCanBeCancelledThenEndedNow() throws {
+        let app = launch()
+        openFreeWorkoutWithOneSet(app)
+        finishFreeWorkout(app)
+
+        XCTAssertTrue(app.navigationBars["終了時刻の確認"].waitForExistence(timeout: 10), "end-time sheet not shown")
+        snapshot("free-end-time")
+        app.buttons["workoutEndTime.cancel"].tap()
+        XCTAssertFalse(app.navigationBars["終了時刻の確認"].waitForExistence(timeout: 2), "sheet stayed")
+        // Nothing was finished and the logged set is still there.
+        let set1 = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "セット 1、")).firstMatch
+        XCTAssertTrue(set1.waitForExistence(timeout: 5) && set1.label.contains("完了"), "the logged set was lost")
+        XCTAssertFalse(app.staticTexts["ワークアウト完了"].exists)
+
+        finishFreeWorkout(app)
+        XCTAssertTrue(app.buttons["workoutEndTime.finishNow"].waitForExistence(timeout: 10))
+        app.buttons["workoutEndTime.finishNow"].tap()
+        XCTAssertTrue(app.staticTexts["ワークアウト完了"].waitForExistence(timeout: 15), "completion not shown")
+        // Ended now: the full 8 hours are kept, nothing shortened.
+        XCTAssertTrue(text(app, containing: "8:00:").exists, "a long workout ended now was shortened")
+    }
+
+    @MainActor
+    func testAFreeWorkoutWithNothingLoggedIsDiscardedWithoutAsking() throws {
+        let app = launch()
+        let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "フリーワークアウトを開始")).firstMatch
+        XCTAssertTrue(start.waitForExistence(timeout: 15))
+        for _ in 0..<6 where !start.isHittable { app.swipeUp() }
+        start.tap()
+        XCTAssertTrue(app.buttons["種目を追加"].waitForExistence(timeout: 15))
+        finishFreeWorkout(app)
+        XCTAssertFalse(app.navigationBars["終了時刻の確認"].waitForExistence(timeout: 3), "asked for a workout with no duration to save")
+    }
+}

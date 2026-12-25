@@ -227,11 +227,14 @@ struct WorkoutEndTimePolicy: Equatable, Identifiable {
 /// record: nothing is synced or backed up, and a workout without an entry
 /// (recorded before this existed, or on another device) simply has none.
 enum WorkoutActivityLog {
+    private static let prefix = "workoutActivity.lastSetAt."
+
     private static func key(_ sessionId: UUID) -> String {
-        "workoutActivity.lastSetAt.\(sessionId.uuidString)"
+        prefix + sessionId.uuidString
     }
 
-    static func recordSet(of sessionId: UUID, at date: Date = Date(), defaults: UserDefaults = .standard) {
+    static func recordSet(of sessionId: UUID, at date: Date = Date().addingTimeInterval(-(PulseCueUITestSupport.longWorkoutBackdate()?.sets ?? 0)),
+                          defaults: UserDefaults = .standard) {
         defaults.set(date.timeIntervalSinceReferenceDate, forKey: key(sessionId))
     }
 
@@ -242,5 +245,20 @@ enum WorkoutActivityLog {
 
     static func clear(_ sessionId: UUID, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: key(sessionId))
+    }
+
+    /// Drops entries of workouts no longer in progress here — ended on
+    /// another device, deleted with an account's data — so none is left
+    /// behind for good. Entries are per workout id, so none can apply to
+    /// another workout either way.
+    static func prune(keepingInProgress ids: Set<UUID>, defaults: UserDefaults = .standard) {
+        for key in defaults.dictionaryRepresentation().keys where key.hasPrefix(prefix) {
+            let id = UUID(uuidString: String(key.dropFirst(prefix.count)))
+            if id.map({ !ids.contains($0) }) ?? true { defaults.removeObject(forKey: key) }
+        }
+    }
+
+    static func hasEntries(defaults: UserDefaults = .standard) -> Bool {
+        defaults.dictionaryRepresentation().keys.contains { $0.hasPrefix(prefix) }
     }
 }

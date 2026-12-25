@@ -121,6 +121,7 @@ final class FreeWorkoutSession {
     /// progress, so a double tap or a forgotten workout can never quietly
     /// become two. Existing ones are never deleted here.
     static func start(in context: ModelContext, scope: WorkoutDataScope, authority: WorkoutScopeAuthority? = nil, now: Date = Date()) -> StartOutcome {
+        let now = now.addingTimeInterval(-(PulseCueUITestSupport.longWorkoutBackdate()?.start ?? 0))
         // A caller holding a scope the authority has already moved past is
         // treated like an unknown scope: nothing is created under it.
         guard scope.canCreateWorkouts, authority.map({ $0.scope == scope }) ?? true else { return .scopeUndetermined }
@@ -554,6 +555,10 @@ final class FreeWorkoutSession {
 
     /// Throws the in-progress workout away: its results, steps, routine and
     /// session. Only this session's own rows are touched.
+    /// Whether `finish` would save this workout; with nothing performed it
+    /// is discarded instead, so it has no duration to confirm.
+    var wouldSaveOnFinish: Bool { allResults.contains(where: Self.isPerformance) }
+
     @discardableResult
     func discard() -> Bool {
         guard isActive else { return false }

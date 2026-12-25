@@ -648,6 +648,93 @@ struct RunnerStateMachineTests {
     }
 
     @Test
+    func aLongRunsLastSetHoldsTheFinishUntilItsEndTimeIsConfirmed() async throws {
+        let fx = try Self.makeFixture(restSeconds: 0, stepCount: 1, setsPerStep: 2)
+        fx.viewModel.start(routine: fx.routine)
+        let session = try #require(try fx.context.fetch(FetchDescriptor<Session>()).first)
+        defer { WorkoutActivityLog.clear(session.id) }
+        session.startedAt = Date().addingTimeInterval(-8 * 3600)
+        try Self.complete(fx.viewModel)
+        try Self.complete(fx.viewModel)                              // the last set
+
+        // Held: nothing finalized, nothing more to complete, no summary yet.
+        #expect(fx.viewModel.pendingFinish != nil)
+        #expect(session.status == .inProgress)
+        #expect(fx.viewModel.completion == nil)
+        #expect(fx.viewModel.completeContext == nil)
+
+        let end = session.startedAt.addingTimeInterval(5400)
+        fx.viewModel.confirmPendingFinish(endedAt: end)
+        #expect(session.status == .completed)
+        #expect(session.endedAt == end)
+        #expect(session.totalSeconds == 5400)
+        #expect(fx.viewModel.completion?.duration == 5400)
+        #expect(fx.viewModel.pendingFinish == nil)
+
+        // A second confirmation (a double tap) writes nothing more.
+        fx.viewModel.confirmPendingFinish(endedAt: nil)
+        #expect(session.endedAt == end)
+        let results = try fx.context.fetch(FetchDescriptor<StepResult>())
+        #expect(results.count == 2)
+    }
+
+    @Test
+    func aShortRunsLastSetFinishesWithoutAsking() async throws {
+        let fx = try Self.makeFixture(restSeconds: 0, stepCount: 1, setsPerStep: 1)
+        fx.viewModel.start(routine: fx.routine)
+        try Self.complete(fx.viewModel)
+        #expect(fx.viewModel.pendingFinish == nil)
+        let session = try #require(try fx.context.fetch(FetchDescriptor<Session>()).first)
+        #expect(session.status == .completed)
+    }
+
+    @Test
+    func aHeldFinishSurvivesARelaunchWithoutDuplicatingTheLastSet() async throws {
+        let fx = try Self.makeFixture(restSeconds: 0, stepCount: 1, setsPerStep: 1)
+        fx.viewModel.start(routine: fx.routine)
+        let session = try #require(try fx.context.fetch(FetchDescriptor<Session>()).first)
+        defer { WorkoutActivityLog.clear(session.id) }
+        session.startedAt = Date().addingTimeInterval(-8 * 3600)
+        try fx.context.save()
+        try Self.complete(fx.viewModel)
+        #expect(fx.viewModel.pendingFinish != nil)
+        let lastSet = try #require(WorkoutActivityLog.lastSet(of: session.id))
+
+        // The process ends with the sheet open.
+        let relaunched = RunnerViewModel(settings: SettingsStore(defaults: fx.defaults))
+        relaunched.configure(modelContext: fx.context)
+        #expect(relaunched.sessionId == session.id)
+        #expect(relaunched.isRunning)
+        #expect(WorkoutActivityLog.lastSet(of: session.id) == lastSet)
+        #expect(relaunched.endTimePolicy()?.suggestedEnd == lastSet)
+
+        try Self.complete(relaunched)                                // the same set again
+        #expect(relaunched.pendingFinish != nil)
+        relaunched.confirmPendingFinish(endedAt: nil)
+        #expect(session.status == .completed)
+        let results = try fx.context.fetch(FetchDescriptor<StepResult>())
+        #expect(results.count == 1)
+        #expect(WorkoutActivityLog.lastSet(of: session.id) == nil)
+    }
+
+    @Test
+    func askingForTheEndTimeChangesNothing() async throws {
+        // The sheet's キャンセル only closes it: reading the policy must not
+        // end, hold or alter the workout.
+        let fx = try Self.makeFixture(restSeconds: 0, stepCount: 2, setsPerStep: 2)
+        fx.viewModel.start(routine: fx.routine)
+        let session = try #require(try fx.context.fetch(FetchDescriptor<Session>()).first)
+        defer { WorkoutActivityLog.clear(session.id) }
+        session.startedAt = Date().addingTimeInterval(-8 * 3600)
+        try Self.complete(fx.viewModel)
+        #expect(fx.viewModel.endTimePolicy() != nil)
+        #expect(session.status == .inProgress)
+        #expect(fx.viewModel.isRunning)
+        #expect(fx.viewModel.pendingFinish == nil)
+        #expect(fx.viewModel.completeContext != nil)
+    }
+
+    @Test
     func endingEarlyWithoutAConfirmedEndStillEndsNow() async throws {
         let fx = try Self.makeFixture(restSeconds: 0, stepCount: 2, setsPerStep: 2)
         fx.viewModel.start(routine: fx.routine)

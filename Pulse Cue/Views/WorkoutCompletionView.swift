@@ -269,6 +269,9 @@ private struct CompletionRecordsSection: View {
 /// shortened unless the user picks an earlier time.
 struct WorkoutEndTimeSheet: View {
     let policy: WorkoutEndTimePolicy
+    /// False when the workout already ended (its last set is done): there
+    /// is no finish to go back from, only its end time to settle.
+    var allowsCancel = true
     /// The chosen end; nil means "now".
     let onFinish: (Date?) -> Void
 
@@ -278,8 +281,9 @@ struct WorkoutEndTimeSheet: View {
     /// chosen before it can be used.
     @State private var hasPicked: Bool
 
-    init(policy: WorkoutEndTimePolicy, onFinish: @escaping (Date?) -> Void) {
+    init(policy: WorkoutEndTimePolicy, allowsCancel: Bool = true, onFinish: @escaping (Date?) -> Void) {
         self.policy = policy
+        self.allowsCancel = allowsCancel
         self.onFinish = onFinish
         _picked = State(initialValue: policy.suggestedEnd ?? policy.startedAt)
         _hasPicked = State(initialValue: policy.suggestedEnd != nil)
@@ -337,12 +341,15 @@ struct WorkoutEndTimeSheet: View {
             .navigationTitle("終了時刻の確認")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("キャンセル") { dismiss() }
-                        .accessibilityIdentifier("workoutEndTime.cancel")
+                if allowsCancel {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("キャンセル") { dismiss() }
+                            .accessibilityIdentifier("workoutEndTime.cancel")
+                    }
                 }
             }
         }
+        .interactiveDismissDisabled(!allowsCancel)
         .pulsePreferredColorScheme()
     }
 

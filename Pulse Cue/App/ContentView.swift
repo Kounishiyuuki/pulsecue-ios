@@ -86,6 +86,10 @@ struct ContentView: View {
             // process first (#281): wired once, whichever comes first.
             AppRuntime.shared.wire()
             PulseCueUITestFixtureSeeder.seedIfNeeded(modelContext: modelContext)
+            // A failed read keeps every entry: pruning on it would drop live ones.
+            if WorkoutActivityLog.hasEntries(), let sessions = try? modelContext.fetch(FetchDescriptor<Session>()) {
+                WorkoutActivityLog.prune(keepingInProgress: Set(sessions.filter { $0.status == .inProgress }.map(\.id)))
+            }
             switch PulseCueUITestSupport.sampleSeedingDecision() {
             case .some(true): SampleDataSeeder.seedIfNeeded(modelContext: modelContext, ignoringSeededFlag: true)
             case .some(false): break

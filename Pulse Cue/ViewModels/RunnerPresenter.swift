@@ -2161,6 +2161,7 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
     /// The end-time choice to offer before finishing, or nil when the
     /// workout has not run long enough to ask.
     func endTimePolicy(now: Date = Date()) -> WorkoutEndTimePolicy? {
+        guard session.isActive, session.wouldSaveOnFinish else { return nil }
         let policy = WorkoutEndTimePolicy(
             startedAt: session.session.startedAt,
             lastActivityAt: WorkoutActivityLog.lastSet(of: session.session.id),

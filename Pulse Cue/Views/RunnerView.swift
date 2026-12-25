@@ -80,6 +80,11 @@ struct RunnerView: View {
         .sheet(item: $endTimePolicy) { policy in
             WorkoutEndTimeSheet(policy: policy) { end in runnerViewModel.endSessionEarly(endedAt: end) }
         }
+        .sheet(item: Binding(get: { runnerViewModel.pendingFinish }, set: { _ in })) { policy in
+            WorkoutEndTimeSheet(policy: policy, allowsCancel: false) { end in
+                runnerViewModel.confirmPendingFinish(endedAt: end)
+            }
+        }
         .sheet(item: $replacementTarget) { target in
             ExerciseReplacementSheet(
                 originalName: target.name,
