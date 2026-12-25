@@ -50,7 +50,7 @@ struct GymCandidateRow: View {
             }
             Text(candidate.sourceLabel)
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
     }
 }

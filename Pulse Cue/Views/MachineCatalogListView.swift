@@ -172,7 +172,7 @@ struct MachineCatalogListView: View {
             Spacer()
             Text("全 \(MachineCatalog.all.count) 件")
                 .font(.caption2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
         }
     }
 
