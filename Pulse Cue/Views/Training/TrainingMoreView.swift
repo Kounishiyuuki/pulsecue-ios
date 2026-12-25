@@ -221,6 +221,23 @@ struct FreeWorkoutView: View {
     @State private var showPicker = false
     @State private var showFinish = false
     @State private var showUnsavedDuration = false
+    /// Set when a workout that ran past the threshold is being finished.
+    @State private var endTimePolicy: WorkoutEndTimePolicy?
+
+    /// Finishes now, or first asks for the end time of a workout that has
+    /// been running long enough to have been left open.
+    private func finishOrConfirmEndTime() {
+        if let policy = model.endTimePolicy() {
+            endTimePolicy = policy
+        } else {
+            finish(endedAt: nil)
+        }
+    }
+
+    private func finish(endedAt: Date?) {
+        model.finish(endedAt: endedAt)
+        if model.finishOutcome == .discarded { onClose() }
+    }
     @State private var isReordering = false
     @State private var weightEntry: FreeWorkoutViewModel.RowRef?
     @State private var repsEntry: FreeWorkoutViewModel.RowRef?
@@ -251,10 +268,7 @@ struct FreeWorkoutView: View {
                 if let key = model.unsavedDurationEdits.first, model.selected != key { model.select(key) }
             }
             // Finishes as 「終了して保存」 does; only the unsaved edits are dropped.
-            Button("変更を破棄して終了", role: .destructive) {
-                model.finish()
-                if model.finishOutcome == .discarded { onClose() }
-            }
+            Button("変更を破棄して終了", role: .destructive) { finishOrConfirmEndTime() }
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("記録済みのセットの時間が正しく入力されていません。終了すると、変更は破棄され元の時間が残ります。記録していないセットは保存されません。")
@@ -271,10 +285,7 @@ struct FreeWorkoutView: View {
             Text("このセットに続くドロップも、記録済みのものを含めて削除します。")
         }
         .confirmationDialog("トレーニングを終了しますか？", isPresented: $showFinish, titleVisibility: .visible) {
-            Button("終了して保存") {
-                model.finish()
-                if model.finishOutcome == .discarded { onClose() }
-            }
+            Button("終了して保存") { finishOrConfirmEndTime() }
             Button("記録せずに破棄", role: .destructive) {
                 model.discard()
                 onClose()
@@ -297,6 +308,9 @@ struct FreeWorkoutView: View {
         }
         .sheet(item: $guideExerciseId) { id in
             ExerciseGuideView(exerciseId: id)
+        }
+        .sheet(item: $endTimePolicy) { policy in
+            WorkoutEndTimeSheet(policy: policy) { end in finish(endedAt: end) }
         }
         .sheet(isPresented: Binding(get: { plateEntry != nil }, set: { if !$0 { plateEntry = nil } })) {
             if let entry = plateEntry {

@@ -409,6 +409,20 @@ enum PulseCueUITestSupport {
     /// without waiting on a rest timer. DEBUG-only; compiled out of Release.
     static let completionFlowArgument = "-pulsecue-ui-test-completion-flow"
 
+    /// Dates a new workout's start 8 hours back and each recorded set 7
+    /// hours back, so the end-time check for a workout left running is
+    /// reachable without waiting, and without touching the device clock.
+    /// DEBUG-only; compiled out of Release.
+    static let longWorkoutArgument = "-pulsecue-ui-test-long-workout"
+
+    static func longWorkoutBackdate(_ args: [String] = ProcessInfo.processInfo.arguments) -> (start: TimeInterval, sets: TimeInterval)? {
+        #if DEBUG
+        return args.contains(longWorkoutArgument) ? (8 * 3600, 7 * 3600) : nil
+        #else
+        return nil
+        #endif
+    }
+
     /// Shows the profile onboarding alone, for a fixed fake account, over its
     /// own on-disk store so a relaunch can resume it. No server, no gate —
     /// the screen itself is what is under test. `…-reset` starts the store

@@ -65,6 +65,12 @@ final class RunnerViewModel: ObservableObject {
     /// describes is already finalized, so nothing here re-writes History.
     /// An abandoned session (quit) never produces one.
     @Published private(set) var completion: WorkoutCompletionSummary?
+    /// A workout that finished (its last set or rest done) after running
+    /// past `WorkoutEndTimePolicy.confirmationThreshold`, waiting for its end
+    /// time. Nothing is finalized until `confirmPendingFinish`; a relaunch
+    /// meanwhile resumes the workout from its last saved position.
+    @Published private(set) var pendingFinish: WorkoutEndTimePolicy?
+    private var pendingFinishOptions: (offerFinalSet: Bool, naturalEnd: Bool)?
     /// The rep-counted set completed last in this workout, whose reps in
     /// reserve stay editable whatever the phase (#258). Fixed when the set is
     /// completed, so it never follows the position. The stored
@@ -317,6 +323,9 @@ final class RunnerViewModel: ObservableObject {
             dayDate: DateUtils.startOfDay(Date()),
             ownerAccountID: scope.creationOwnerAccountID
         )
+        if let backdate = PulseCueUITestSupport.longWorkoutBackdate() {
+            session.startedAt = session.startedAt.addingTimeInterval(-backdate.start)
+        }
         modelContext.insert(session)
         self.session = session
         self.sessionId = session.id
@@ -331,7 +340,7 @@ final class RunnerViewModel: ObservableObject {
     }
 
     var completeContext: CompleteContext? {
-        guard let sessionId, let stepId = currentStep?.id, phase != .done else { return nil }
+        guard pendingFinish == nil, let sessionId, let stepId = currentStep?.id, phase != .done else { return nil }
         // A timed set completes only with a valid duration typed in; until
         // then there is nothing to complete, so the button is disabled.
         if phase == .exercise, currentDurationIssue != nil { return nil }
@@ -369,9 +378,36 @@ final class RunnerViewModel: ObservableObject {
         completeCurrent()
     }
 
-    func endSessionEarly() {
+    /// `endedAt` is the confirmed end of a workout left running (see
+    /// `endTimePolicy`); nil ends it now.
+    func endSessionEarly(endedAt: Date? = nil) {
         invalidateCompleteContext()
-        finishSession(completed: false)
+        finishSession(completed: false, endedAt: endedAt)
+    }
+
+    /// Finalizes the workout held in `pendingFinish` at `endedAt` (nil: now).
+    /// Runs once: a second call finds nothing pending.
+    func confirmPendingFinish(endedAt: Date?) {
+        guard pendingFinish != nil, let options = pendingFinishOptions else { return }
+        pendingFinish = nil
+        pendingFinishOptions = nil
+        // A finish held from a rest's natural end keeps that rest's
+        // notification, as an unheld one does.
+        advancingAfterNaturalEnd = options.naturalEnd
+        defer { advancingAfterNaturalEnd = false }
+        finishSession(completed: true, offerFinalSet: options.offerFinalSet, endedAt: endedAt, confirmed: true)
+    }
+
+    /// The end-time choice to offer before a workout is saved, or nil when
+    /// it has not run long enough to ask.
+    func endTimePolicy(now: Date = Date()) -> WorkoutEndTimePolicy? {
+        guard let session else { return nil }
+        let policy = WorkoutEndTimePolicy(
+            startedAt: session.startedAt,
+            lastActivityAt: WorkoutActivityLog.lastSet(of: session.id),
+            now: now
+        )
+        return policy.needsConfirmation ? policy : nil
     }
 
     /// Closes the Workout Completion screen. Presentation-only: the session
@@ -1053,13 +1089,20 @@ final class RunnerViewModel: ObservableObject {
         saveState()
     }
 
-    private func finishSession(completed: Bool, offerFinalSet: Bool = true) {
+    private func finishSession(completed: Bool, offerFinalSet: Bool = true, endedAt: Date? = nil, confirmed: Bool = false) {
         guard let session else {
             resetState()
             return
         }
+        if completed, !confirmed, endedAt == nil, let policy = endTimePolicy(now: now()) {
+            stopTimer()
+            pendingFinish = policy
+            pendingFinishOptions = (offerFinalSet, advancingAfterNaturalEnd)
+            return
+        }
 
-        session.endedAt = Date()
+        WorkoutActivityLog.clear(session.id)
+        session.endedAt = endedAt ?? Date()
         session.status = completed ? .completed : .abandoned
         session.totalSeconds = Int(session.endedAt!.timeIntervalSince(session.startedAt))
         // Debounced: the sync pass starts seconds later, after this is saved.
@@ -1162,6 +1205,8 @@ final class RunnerViewModel: ObservableObject {
         result.supersetPositionAtExecution = execution?.position
         // A superset member's plan is the one frozen at the start.
         if execution != nil, let frozen = frozenSets(of: step.id) { result.plannedSetsAtExecution = frozen }
+        // The end time offered when a long-running workout is ended early.
+        if done { WorkoutActivityLog.recordSet(of: sessionId) }
         return result
     }
 
@@ -1449,6 +1494,7 @@ final class RunnerViewModel: ObservableObject {
         case let .alreadyRecorded(existing):
             result = existing
         case let .inserted(inserted):
+            if done { WorkoutActivityLog.recordSet(of: sessionId) }
             // A drop runs in its working set's place in the superset.
             if let parent = parentResult(entry.parentResultId) {
                 inserted.supersetGroupIdAtExecution = parent.supersetGroupIdAtExecution

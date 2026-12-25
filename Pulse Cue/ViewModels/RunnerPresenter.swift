@@ -2134,11 +2134,13 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
 
     /// Ends the workout. Saved → a completion summary to show; nothing
     /// performed → discarded by the domain.
-    func finish(now: Date = Date()) {
+    /// `endedAt` is the confirmed end of a workout left running (see
+    /// `endTimePolicy`); nil ends it now.
+    func finish(now: Date = Date(), endedAt: Date? = nil) {
         heldRest = nil
         // A revoked workout is left exactly as it is, drafts included.
         guard session.isAuthorized else { return }
-        let outcome = session.finish(now: now)
+        let outcome = session.finish(now: now, endedAt: endedAt)
         finishOutcome = outcome
         if outcome != .notActive {
             draftStore.clear(id)
@@ -2154,6 +2156,18 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         )
         try? context.save()
         NotificationCenter.default.post(name: .workoutRecordFinished, object: nil)
+    }
+
+    /// The end-time choice to offer before finishing, or nil when the
+    /// workout has not run long enough to ask.
+    func endTimePolicy(now: Date = Date()) -> WorkoutEndTimePolicy? {
+        guard session.isActive, session.wouldSaveOnFinish else { return nil }
+        let policy = WorkoutEndTimePolicy(
+            startedAt: session.session.startedAt,
+            lastActivityAt: WorkoutActivityLog.lastSet(of: session.session.id),
+            now: now
+        )
+        return policy.needsConfirmation ? policy : nil
     }
 
     func discard() {

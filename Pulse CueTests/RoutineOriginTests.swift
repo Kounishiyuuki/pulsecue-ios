@@ -8785,3 +8785,134 @@ struct FreeWorkoutPlateWeightTests {
         #expect(after.activeRest == nil)
     }
 }
+
+/// Finishing a workout left running: which end times are allowed, what is
+/// suggested, and that the saved duration and calories follow the choice.
+struct WorkoutEndTimePolicyTests {
+    private let start = Date(timeIntervalSince1970: 2_000_000)
+    private func policy(last: TimeInterval?, now: TimeInterval) -> WorkoutEndTimePolicy {
+        WorkoutEndTimePolicy(startedAt: start, lastActivityAt: last.map { start.addingTimeInterval($0) }, now: start.addingTimeInterval(now))
+    }
+
+    @Test func asksOnlyFromSixHours() {
+        #expect(!policy(last: nil, now: 6 * 3600 - 1).needsConfirmation)
+        #expect(policy(last: nil, now: 6 * 3600).needsConfirmation)
+    }
+
+    @Test func suggestsTheLastSetOnlyWhenItIsInsideTheWorkout() {
+        #expect(policy(last: 3000, now: 30_000).suggestedEnd == start.addingTimeInterval(3000))
+        #expect(policy(last: nil, now: 30_000).suggestedEnd == nil)
+        #expect(policy(last: -60, now: 30_000).suggestedEnd == nil)        // before the start
+        #expect(policy(last: 40_000, now: 30_000).suggestedEnd == nil)     // clock moved back
+        #expect(policy(last: nil, now: 30_000).earliestEnd == start)
+    }
+
+    @Test func refusesAnEndBeforeTheStartBeforeTheLastSetOrInTheFuture() {
+        let p = policy(last: 3000, now: 30_000)
+        #expect(p.issue(for: start.addingTimeInterval(-1)) == .beforeStart)
+        #expect(p.issue(for: start.addingTimeInterval(2000)) == .beforeLastActivity)
+        #expect(p.issue(for: start.addingTimeInterval(30_001)) == .inFuture)
+        #expect(p.issue(for: start.addingTimeInterval(3000)) == nil)
+        #expect(p.issue(for: start.addingTimeInterval(30_000)) == nil)
+        #expect(policy(last: nil, now: 30_000).issue(for: start.addingTimeInterval(10)) == nil)
+    }
+
+    @Test func aPickInTheLastSetsMinuteMeansTheLastSet() {
+        let p = policy(last: 3030, now: 30_000)                             // 50:30
+        #expect(p.resolved(start.addingTimeInterval(3000)) == start.addingTimeInterval(3030))   // picked 50:00
+        #expect(p.resolved(start.addingTimeInterval(2900)) == nil)
+        #expect(p.resolved(start.addingTimeInterval(31_000)) == nil)
+    }
+
+    @Test func caloriesFollowTheConfirmedDuration() {
+        let long = WorkoutCalorieEstimator.estimatedCalories(bodyWeightKg: 70, duration: 136 * 3600)
+        let fixed = WorkoutCalorieEstimator.estimatedCalories(bodyWeightKg: 70, duration: 3600)
+        #expect(fixed == 257)
+        #expect(long == 34_986)
+    }
+}
+
+@MainActor
+struct LongFreeWorkoutFinishTests {
+    private func makeContext() throws -> ModelContext {
+        let schema = Schema([Routine.self, Step.self, Session.self, StepResult.self])
+        return ModelContext(try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]))
+    }
+
+    @Test func aCompletedSetIsRememberedAndASkipIsNot() throws {
+        let context = try makeContext()
+        let free = try #require(FreeWorkoutSession.start(in: context, scope: .guest, now: Date()).session)
+        defer { WorkoutActivityLog.clear(free.session.id) }
+        let bench = try #require(free.addExercise(exerciseId: "bench_press", title: "ベンチプレス", initialSets: 3))
+        free.skipSet(at: 0, of: bench)
+        #expect(WorkoutActivityLog.lastSet(of: free.session.id) == nil)
+        let before = Date()
+        free.completeSet(at: 1, of: bench, reps: 10, weightKg: 60)
+        let recorded = try #require(WorkoutActivityLog.lastSet(of: free.session.id))
+        #expect(recorded >= before && recorded <= Date())
+    }
+
+    @Test func finishingAtAConfirmedEndSavesThatDurationAndForgetsTheTime() throws {
+        let context = try makeContext()
+        let start = Date().addingTimeInterval(-8 * 3600)
+        let free = try #require(FreeWorkoutSession.start(in: context, scope: .guest, now: start).session)
+        let bench = try #require(free.addExercise(exerciseId: "bench_press", title: "ベンチプレス", initialSets: 1))
+        free.completeSet(at: 0, of: bench, reps: 10, weightKg: 60)
+        let end = start.addingTimeInterval(3600)
+        #expect(free.finish(now: Date(), endedAt: end) == .saved)
+        #expect(free.session.endedAt == end)
+        #expect(free.session.totalSeconds == 3600)
+        #expect(WorkoutActivityLog.lastSet(of: free.session.id) == nil)
+    }
+
+    @Test func finishingWithoutAConfirmedEndStillEndsNow() throws {
+        let context = try makeContext()
+        let start = Date(timeIntervalSince1970: 1_000_000)
+        let free = try #require(FreeWorkoutSession.start(in: context, scope: .guest, now: start).session)
+        defer { WorkoutActivityLog.clear(free.session.id) }
+        let bench = try #require(free.addExercise(exerciseId: "bench_press", title: "ベンチプレス", initialSets: 1))
+        free.completeSet(at: 0, of: bench, reps: 10, weightKg: 60)
+        #expect(free.finish(now: start.addingTimeInterval(7 * 3600)) == .saved)
+        #expect(free.session.totalSeconds == 7 * 3600)       // a long workout is never shortened by itself
+    }
+
+    @Test func aWorkoutWithNothingPerformedHasNoDurationToConfirm() throws {
+        let context = try makeContext()
+        let free = try #require(FreeWorkoutSession.start(in: context, scope: .guest, now: Date()).session)
+        defer { WorkoutActivityLog.clear(free.session.id) }
+        let bench = try #require(free.addExercise(exerciseId: "bench_press", title: "ベンチプレス", initialSets: 2))
+        #expect(!free.wouldSaveOnFinish)
+        free.skipSet(at: 0, of: bench)
+        #expect(!free.wouldSaveOnFinish)                     // a skip alone is discarded on finish
+        free.completeSet(at: 1, of: bench, reps: 8, weightKg: 50)
+        #expect(free.wouldSaveOnFinish)
+    }
+
+    @Test func timesAreKeptPerWorkoutAndStaleOnesArePruned() throws {
+        let defaults = try #require(UserDefaults(suiteName: "test.activity.\(UUID().uuidString)"))
+        let a = UUID(), b = UUID()
+        let t1 = Date(timeIntervalSince1970: 1_000), t2 = Date(timeIntervalSince1970: 2_000)
+        WorkoutActivityLog.recordSet(of: a, at: t1, defaults: defaults)
+        WorkoutActivityLog.recordSet(of: b, at: t2, defaults: defaults)
+        #expect(WorkoutActivityLog.lastSet(of: a, defaults: defaults) == t1)
+        #expect(WorkoutActivityLog.lastSet(of: b, defaults: defaults) == t2)
+        #expect(WorkoutActivityLog.lastSet(of: UUID(), defaults: defaults) == nil)
+        defaults.set(1.0, forKey: "workoutActivity.lastSetAt.not-a-uuid")
+        defaults.set(true, forKey: "unrelated")
+
+        WorkoutActivityLog.prune(keepingInProgress: [b], defaults: defaults)
+        #expect(WorkoutActivityLog.lastSet(of: a, defaults: defaults) == nil)
+        #expect(WorkoutActivityLog.lastSet(of: b, defaults: defaults) == t2)
+        #expect(defaults.object(forKey: "workoutActivity.lastSetAt.not-a-uuid") == nil)
+        #expect(defaults.bool(forKey: "unrelated"))
+    }
+
+    @Test func discardingForgetsTheTime() throws {
+        let context = try makeContext()
+        let free = try #require(FreeWorkoutSession.start(in: context, scope: .guest, now: Date()).session)
+        let bench = try #require(free.addExercise(exerciseId: "bench_press", title: "ベンチプレス", initialSets: 1))
+        free.completeSet(at: 0, of: bench, reps: 10, weightKg: 60)
+        #expect(free.discard())
+        #expect(WorkoutActivityLog.lastSet(of: free.session.id) == nil)
+    }
+}

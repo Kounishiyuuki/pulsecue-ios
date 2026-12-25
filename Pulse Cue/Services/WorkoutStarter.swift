@@ -121,6 +121,7 @@ final class FreeWorkoutSession {
     /// progress, so a double tap or a forgotten workout can never quietly
     /// become two. Existing ones are never deleted here.
     static func start(in context: ModelContext, scope: WorkoutDataScope, authority: WorkoutScopeAuthority? = nil, now: Date = Date()) -> StartOutcome {
+        let now = now.addingTimeInterval(-(PulseCueUITestSupport.longWorkoutBackdate()?.start ?? 0))
         // A caller holding a scope the authority has already moved past is
         // treated like an unknown scope: nothing is created under it.
         guard scope.canCreateWorkouts, authority.map({ $0.scope == scope }) ?? true else { return .scopeUndetermined }
@@ -412,6 +413,8 @@ final class FreeWorkoutSession {
         // A drop recorded after its parent is linked now; one recorded first
         // is linked when the parent is.
         DropParentLink.linkMissing(in: results(for: step))
+        // The end time offered when a long-running workout is finished.
+        if done { WorkoutActivityLog.recordSet(of: session.id) }
         return result
     }
 
@@ -516,8 +519,12 @@ final class FreeWorkoutSession {
     /// input field, not a planned set; a skip is a planned set not performed
     /// (so the record stays honestly incomplete). Skip-only or
     /// empty workouts are discarded — a skip is logged, not performed.
+    ///
+    /// `endedAt` is the confirmed end of a workout left running (see
+    /// `WorkoutEndTimePolicy`); nil ends it now. The duration — and with it
+    /// the estimated calories — follows from it.
     @discardableResult
-    func finish(now: Date = Date()) -> FinishOutcome {
+    func finish(now: Date = Date(), endedAt: Date? = nil) -> FinishOutcome {
         guard isActive else { return .notActive }
         guard allResults.contains(where: Self.isPerformance) else {
             deleteEverything()
@@ -538,11 +545,17 @@ final class FreeWorkoutSession {
             syncPlannedSets(for: step)
         }
         renumber(kept)
-        session.endedAt = now
+        let end = endedAt ?? now
+        session.endedAt = end
         session.status = .completed
-        session.totalSeconds = max(0, Int(now.timeIntervalSince(session.startedAt)))
+        session.totalSeconds = max(0, Int(end.timeIntervalSince(session.startedAt)))
+        WorkoutActivityLog.clear(session.id)
         return .saved
     }
+
+    /// Whether `finish` would save this workout; with nothing performed it
+    /// is discarded instead, so it has no duration to confirm.
+    var wouldSaveOnFinish: Bool { allResults.contains(where: Self.isPerformance) }
 
     /// Throws the in-progress workout away: its results, steps, routine and
     /// session. Only this session's own rows are touched.
@@ -566,6 +579,7 @@ final class FreeWorkoutSession {
     }
 
     private func deleteEverything() {
+        WorkoutActivityLog.clear(session.id)
         for result in allResults { context.delete(result) }
         for step in steps { context.delete(step) }
         context.delete(routine)
