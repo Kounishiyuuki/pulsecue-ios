@@ -264,6 +264,7 @@ struct TodayView: View {
                 DayLogQuickInputSheet(field: field, dayLog: dayLog, onSave: quickInputSaved)
             }
         }
+        .freeWorkoutScreen(freeWorkout)
         .sheet(isPresented: $showRoutinePicker, onDismiss: startPendingRoutine) {
             RoutinePickerSheet(onSelect: { pendingRoutine = $0 })
         }
