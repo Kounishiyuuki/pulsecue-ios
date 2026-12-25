@@ -862,9 +862,17 @@ final class FreeWorkoutModalUITests: XCTestCase {
 
     /// Opens a free workout from `tab` with ベンチプレス added.
     private func openBench(from tab: String) -> XCUIApplication {
+        openWorkout(from: tab, adding: "ベンチプレス", search: "ベンチ")
+    }
+
+    /// Opens a free workout from `tab` with `exercise` added. `appearance`
+    /// nil keeps the pinned Dark; otherwise it is the stored setting.
+    private func openWorkout(from tab: String, adding exercise: String, search: String,
+                             appearance: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments += ["-pulsecue-ui-test-completion-flow"]
-        app.launchFresh()
+        if let appearance { app.launchArguments += ["-appearance.preference", appearance] }
+        app.launchFresh(pinDarkAppearance: appearance == nil)
         let tabButton = app.tabBars.buttons[tab]
         XCTAssertTrue(tabButton.waitForExistence(timeout: 20), "\(tab) tab not found")
         tabButton.tap()
@@ -877,14 +885,19 @@ final class FreeWorkoutModalUITests: XCTestCase {
         let add = app.buttons["種目を追加"]
         XCTAssertTrue(add.waitForExistence(timeout: 15), "Free Workout screen did not open")
         add.tap()
+        pick(app, exercise, search: search)
+        return app
+    }
+
+    /// Picks `exercise` in the pushed exercise picker.
+    private func pick(_ app: XCUIApplication, _ exercise: String, search: String) {
         let field = app.textFields["種目を検索"]
         XCTAssertTrue(field.waitForExistence(timeout: 10), "exercise search not found")
         field.tap()
-        field.typeText("ベンチ")
-        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "ベンチプレス")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "ベンチプレス not in picker")
+        field.typeText(search)
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", exercise)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "\(exercise) not in picker")
         row.tap()
-        return app
     }
 
     /// Leaves the workout screen and discards it, so nothing leaks into the
@@ -996,5 +1009,102 @@ final class FreeWorkoutModalUITests: XCTestCase {
         let app = openBench(from: "ホーム")
         openAndCancelPlateCalculator(app, round: 0)
         closeAndDiscard(app)
+    }
+
+    // MARK: Form Guide
+
+    private let guideEntry = "freeWorkout.formGuide.machine_chest_press"
+
+    /// Opens the Form Guide from the card, proves it is on screen and
+    /// usable (its 3D demo answers a control), and closes it.
+    private func openUseAndCloseFormGuide(_ app: XCUIApplication, round: Int) {
+        let entry = app.buttons[guideEntry]
+        for _ in 0..<4 where !entry.isHittable { app.swipeDown() }
+        XCTAssertTrue(waitHittable(entry), "フォームを見る out of reach (round \(round))")
+        entry.tap()
+        let guide = app.navigationBars["フォームガイド"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 8), "Form Guide did not open (round \(round))")
+        sleep(2)
+        XCTAssertTrue(guide.exists, "Form Guide closed by itself (round \(round))")
+        let slow = app.buttons["再生速度 0.5x"]
+        XCTAssertTrue(waitHittable(slow), "3D demo controls not usable (round \(round))")
+        slow.tap()
+        XCTAssertTrue(app.buttons["再生"].exists || app.buttons["一時停止"].exists, "3D demo play control missing (round \(round))")
+        guide.buttons["閉じる"].tap()
+        XCTAssertTrue(guide.waitForNonExistence(timeout: 8), "Form Guide did not close (round \(round))")
+        XCTAssertTrue(app.buttons["種目を追加"].waitForExistence(timeout: 8), "workout screen did not come back (round \(round))")
+    }
+
+    /// Only an exercise with a Form Guide offers it; opening and closing it
+    /// again and again leaves the logged set, its weight, the open set, the
+    /// running rest and the workout clock as they were.
+    @MainActor
+    func testTheFormGuideOpensRepeatedlyWithoutTouchingTheWorkout() throws {
+        let app = openWorkout(from: "トレーニング", adding: "チェストプレス", search: "チェストプレス")
+        let plus = app.buttons["2.5キログラム増やす"].firstMatch
+        XCTAssertTrue(plus.waitForExistence(timeout: 10), "weight stepper not found")
+        for _ in 0..<12 where !element(app, labelBeginsWith: "セット 1、15キログラム").exists { plus.tap() }
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 1、15キログラム").exists, "set 1 is not 15 kg")
+        app.buttons["セットを追加"].firstMatch.tap()
+        let done = app.buttons["セット1を完了"].firstMatch
+        XCTAssertTrue(waitHittable(done), "セット1を完了 out of reach")
+        done.tap()
+        let rest = app.descendants(matching: .any)["freeWorkout.restTime"]
+        XCTAssertTrue(rest.waitForExistence(timeout: 5), "no rest after set 1")
+        let restBefore = try XCTUnwrap(seconds(rest.value as? String), "rest value unreadable: \(String(describing: rest.value))")
+        let clock = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "経過時間")).firstMatch
+        XCTAssertTrue(clock.exists, "no workout clock")
+        let clockBefore = clock.label
+
+        // An exercise without a guide offers none.
+        app.buttons["種目を追加"].tap()
+        pick(app, "ベンチプレス", search: "ベンチ")
+        XCTAssertTrue(element(app, labelBeginsWith: "ベンチプレス").waitForExistence(timeout: 10), "bench card missing")
+        let entries = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "freeWorkout.formGuide."))
+        XCTAssertEqual(entries.count, 1, "only チェストプレス has a Form Guide")
+        XCTAssertTrue(app.buttons[guideEntry].exists)
+        snapshot(app, "freeWorkout-formGuide-entry")
+
+        for round in 0..<3 { openUseAndCloseFormGuide(app, round: round) }
+
+        XCTAssertTrue(app.buttons["セット1は完了済み"].firstMatch.exists, "set 1 lost its done state")
+        XCTAssertTrue(element(app, labelBeginsWith: "セット 1、15キログラム").exists, "set 1 lost its weight")
+        XCTAssertTrue(app.buttons["セット2を完了"].firstMatch.exists, "set 2 changed")
+        XCTAssertTrue(rest.exists, "the rest ended while the guide was open")
+        let restAfter = try XCTUnwrap(seconds(rest.value as? String))
+        XCTAssertLessThan(restAfter, restBefore, "the rest did not keep counting down")
+        XCTAssertGreaterThan(restAfter, 0)
+        XCTAssertNotEqual(clock.label, clockBefore, "the workout clock stopped")
+
+        closeAndDiscard(app)
+    }
+
+    /// The guide opens and shows its 3D demo under each appearance setting;
+    /// the screenshots are kept for review.
+    @MainActor
+    func testTheFormGuideOpensUnderEveryAppearance() throws {
+        for appearance in ["dark", "light", "system"] {
+            let app = openWorkout(from: "トレーニング", adding: "チェストプレス", search: "チェストプレス", appearance: appearance)
+            let entry = app.buttons[guideEntry]
+            XCTAssertTrue(waitHittable(entry), "フォームを見る missing (\(appearance))")
+            snapshot(app, "freeWorkout-card-\(appearance)")
+            entry.tap()
+            let guide = app.navigationBars["フォームガイド"]
+            XCTAssertTrue(guide.waitForExistence(timeout: 8), "Form Guide did not open (\(appearance))")
+            XCTAssertTrue(waitHittable(app.buttons["再生速度 0.5x"]), "3D demo controls not usable (\(appearance))")
+            sleep(2)
+            snapshot(app, "freeWorkout-formGuide-\(appearance)")
+            guide.buttons["閉じる"].tap()
+            XCTAssertTrue(guide.waitForNonExistence(timeout: 8))
+            closeAndDiscard(app)
+            app.terminate()
+        }
+    }
+
+    private func snapshot(_ app: XCUIApplication, _ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

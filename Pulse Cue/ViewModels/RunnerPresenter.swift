@@ -1641,6 +1641,10 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
         let restSeconds: Int
         /// Its place in a superset; nil for a plain exercise.
         var superset: SupersetBadge? = nil
+        /// The exercise whose Form Guide「フォームを見る」opens: the step's
+        /// persisted id when it has a guide (`Step.hasResolvableGuide`, as
+        /// the Runner), never a guess from the title. Nil hides the entry.
+        var guideExerciseId: ExerciseID? = nil
     }
 
     /// A superset member's place, with the same labels as the routine
@@ -2254,7 +2258,8 @@ final class FreeWorkoutViewModel: ObservableObject, Identifiable {
                 rows: rows,
                 canRemove: session.canRemoveExercise(step),
                 canAddSet: Step.clampSets(step.sets + 1) > step.sets,
-                restSeconds: step.restSeconds
+                restSeconds: step.restSeconds,
+                guideExerciseId: step.hasResolvableGuide ? step.typedExerciseId : nil
             )
         }
         applySupersetBadges()

@@ -33,12 +33,15 @@ enum EquipmentMotionBinding {
         return min(max(target, 0.1), 1.2)
     }
 
-    static func update(_ contacts: [EquipmentContact], pose: ExercisePose) {
+    /// `fittedHands` is false for the procedural fallback mannequin, whose
+    /// primitive fist has no fitted fingers: its handles stay on the hand
+    /// joint's local Z instead of the skinned body's oblique grip axis.
+    static func update(_ contacts: [EquipmentContact], pose: ExercisePose, fittedHands: Bool = true) {
         for contact in contacts {
             switch contact.kind {
             case .barBetweenHands:
-                let l = MannequinSkeleton.worldPosition(of: .leftHand, pose: pose)
-                let r = MannequinSkeleton.worldPosition(of: .rightHand, pose: pose)
+                let l = MannequinSkeleton.gripPosition(of: .leftHand, pose: pose)
+                let r = MannequinSkeleton.gripPosition(of: .rightHand, pose: pose)
                 contact.entity.position = (l + r) * 0.5
                 let axis = l - r
                 let separation = simd_length(axis)
@@ -52,7 +55,33 @@ enum EquipmentMotionBinding {
                 contact.entity.scale = SIMD3(scaleX, 1, 1)
 
             case .gripAtHand(let joint):
-                contact.entity.position = MannequinSkeleton.worldPosition(of: joint, pose: pose)
+                // The handle runs through the closed fist along the grip axis.
+                contact.entity.position = MannequinSkeleton.gripPosition(of: joint, pose: pose)
+                contact.entity.orientation = fittedHands
+                    ? MannequinSkeleton.gripOrientation(of: joint, pose: pose)
+                    : MannequinSkeleton.worldOrientation(of: joint, pose: pose)
+
+            case .cable(let top):
+                // A cable from the pulley to the midpoint between the grips.
+                let l = MannequinSkeleton.gripPosition(of: .leftHand, pose: pose)
+                let r = MannequinSkeleton.gripPosition(of: .rightHand, pose: pose)
+                let end = (l + r) * 0.5
+                let span = top - end
+                let length = simd_length(span)
+                contact.entity.position = (top + end) * 0.5
+                if length > 0.0001 {
+                    contact.entity.orientation = simd_quatf(from: SIMD3(0, 1, 0), to: span / length)
+                }
+                contact.entity.scale = SIMD3(1, max(length, 0.001), 1)
+
+            case .forearmPad(let forearm, let hand):
+                // Lateral-raise pad: on the outside of the forearm, mid-way.
+                let e = MannequinSkeleton.worldPosition(of: forearm, pose: pose)
+                let w = MannequinSkeleton.worldPosition(of: hand, pose: pose)
+                let q = MannequinSkeleton.worldOrientation(of: forearm, pose: pose)
+                let side: Float = forearm == .rightForearm ? -1 : 1
+                contact.entity.position = (e + w) * 0.5 + q.act(SIMD3(side * 0.026, 0, 0))
+                contact.entity.orientation = q
 
             case .footPlate:
                 let l = MannequinSkeleton.worldPosition(of: .leftFoot, pose: pose)

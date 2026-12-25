@@ -39,13 +39,13 @@ enum MannequinSkeleton {
         Bone(joint: .head,   parent: .neck,   restOffset: SIMD3(0, 0.12, 0)),
 
         // Character right side (-X)
-        Bone(joint: .rightShoulder, parent: .chest,         restOffset: SIMD3(-0.17, 0.10, 0)),
+        Bone(joint: .rightShoulder, parent: .chest,         restOffset: SIMD3(-0.135, 0.10, 0)),
         Bone(joint: .rightUpperArm, parent: .rightShoulder, restOffset: SIMD3(-0.05, 0, 0)),
         Bone(joint: .rightForearm,  parent: .rightUpperArm, restOffset: SIMD3(0, -0.28, 0)),
         Bone(joint: .rightHand,     parent: .rightForearm,  restOffset: SIMD3(0, -0.25, 0)),
 
         // Character left side (+X)
-        Bone(joint: .leftShoulder, parent: .chest,        restOffset: SIMD3(0.17, 0.10, 0)),
+        Bone(joint: .leftShoulder, parent: .chest,        restOffset: SIMD3(0.135, 0.10, 0)),
         Bone(joint: .leftUpperArm, parent: .leftShoulder, restOffset: SIMD3(0.05, 0, 0)),
         Bone(joint: .leftForearm,  parent: .leftUpperArm, restOffset: SIMD3(0, -0.28, 0)),
         Bone(joint: .leftHand,     parent: .leftForearm,  restOffset: SIMD3(0, -0.25, 0)),
@@ -92,6 +92,44 @@ enum MannequinSkeleton {
             transform = transform * t * r
         }
         return transform
+    }
+
+    /// Centre of the closed grip in the hand joint's frame, fitted to the
+    /// body's fingers (`FormGuideHandRig`): past the wrist and toward the palm.
+    static func gripOffset(of hand: ExerciseJoint) -> SIMD3<Float> {
+        mirrored(FormGuideHandRig.pose(.handle).center, for: hand)
+    }
+
+    /// Direction a gripped handle runs through the fist, in the hand joint's
+    /// frame. It crosses the palm obliquely, as in a real power grip.
+    static func gripAxis(of hand: ExerciseJoint) -> SIMD3<Float> {
+        simd_normalize(mirrored(FormGuideHandRig.gripAxis, for: hand))
+    }
+
+    private static func mirrored(_ v: SIMD3<Float>, for hand: ExerciseJoint) -> SIMD3<Float> {
+        hand == .rightHand ? SIMD3(-v.x, v.y, v.z) : v
+    }
+
+    /// World orientation of a handle held by `hand`: its long (local Z) axis
+    /// along the grip axis.
+    static func gripOrientation(of hand: ExerciseJoint, pose: ExercisePose) -> simd_quatf {
+        worldOrientation(of: hand, pose: pose) * simd_quatf(from: SIMD3(0, 0, 1), to: gripAxis(of: hand))
+    }
+
+    /// World position of the grip centre — where a handle or bar belongs.
+    static func gripPosition(of hand: ExerciseJoint, pose: ExercisePose) -> SIMD3<Float> {
+        let m = worldTransform(of: hand, pose: pose)
+        let p = m * SIMD4<Float>(gripOffset(of: hand), 1)
+        return SIMD3(p.x, p.y, p.z)
+    }
+
+    /// World orientation of a joint (its frame's rotation).
+    static func worldOrientation(of joint: ExerciseJoint, pose: ExercisePose) -> simd_quatf {
+        let m = worldTransform(of: joint, pose: pose)
+        return simd_quatf(simd_float3x3(
+            SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z),
+            SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z),
+            SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z)))
     }
 
     /// World-space position of a joint under `pose`.

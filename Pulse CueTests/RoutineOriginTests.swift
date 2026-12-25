@@ -2026,6 +2026,26 @@ struct FreeWorkoutViewModelTests {
         #expect(summary.totalReps == 10)
         #expect(summary.totalVolumeKg == 800)
     }
+
+    // MARK: Form Guide entry
+
+    /// A card offers「フォームを見る」only for its step's persisted id when
+    /// that exercise has a Form Guide — as the Runner decides — and never
+    /// from the title: a custom name, an unknown id or an exercise without a
+    /// guide shows nothing.
+    @Test func aCardOffersTheFormGuideOnlyForAnExerciseThatHasOne() throws {
+        let context = ModelContext(try makeContainer())
+        let model = try open(context)
+        model.addExercise(exerciseId: "machine_chest_press", title: "チェストプレス")
+        model.addExercise(exerciseId: nil, title: "チェストプレス")          // same title, no id
+        model.addExercise(exerciseId: "not_in_the_library", title: "謎の種目")
+        let unguided = try #require(ExerciseLibrary.all.first { FormGuideLibrary.guide(for: $0.id) == nil })
+        model.addExercise(exerciseId: unguided.id.rawValue, title: unguided.displayName)
+
+        #expect(model.cards.map(\.guideExerciseId) == [ExerciseID(rawValue: "machine_chest_press"), nil, nil, nil])
+        // The 3D demo is a further gate inside the guide, not on the card.
+        #expect(ExerciseMotionLibrary.profile(for: ExerciseID(rawValue: "machine_chest_press")) != nil)
+    }
 }
 
 // MARK: - Reps in reserve (domain only)

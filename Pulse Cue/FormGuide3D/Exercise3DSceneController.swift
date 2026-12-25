@@ -43,6 +43,10 @@ final class Exercise3DSceneController: ObservableObject {
 
     private weak var arView: ARView?
     private var joints: [ExerciseJoint: Entity] = [:]
+    /// The skinned MakeHuman-based body; nil when it could not be loaded, in
+    /// which case the procedural mannequin (`joints`) is used instead.
+    private var body: FormGuideBody.Instance?
+    private var isDarkAppearance = true
     private var equipmentContacts: [EquipmentContact] = []
     private var cameraEntity = PerspectiveCamera()
     private var updateSub: Cancellable?
@@ -70,7 +74,18 @@ final class Exercise3DSceneController: ObservableObject {
         self.reduceMotion = reduceMotion
         self.simulateFailure = simulateFailure
         self.camera = profile.preferredCamera
-        let state = OrbitCameraState.default(for: profile.preferredCamera)
+        var state = OrbitCameraState.default(for: profile.preferredCamera)
+        #if DEBUG
+        // Screenshot review only: `-pulsecue-ui-test-azimuth <degrees>` sets
+        // the same angle for every exercise (e.g. 180 = from behind).
+        let args = ProcessInfo.processInfo.arguments
+        if let i = args.firstIndex(of: "-pulsecue-ui-test-azimuth"), i + 1 < args.count, let degrees = Float(args[i + 1]) {
+            state.azimuth = degrees * .pi / 180
+        }
+        if let i = args.firstIndex(of: "-pulsecue-ui-test-distance"), i + 1 < args.count, let meters = Float(args[i + 1]) {
+            state.distance = meters
+        }
+        #endif
         self.cameraState = state
         if let staticProgress {
             // DEBUG screenshot mode: freeze at a fixed progress, paused.
@@ -86,7 +101,7 @@ final class Exercise3DSceneController: ObservableObject {
 
     // MARK: - Scene construction
 
-    func makeARView() -> ARView {
+    func makeARView(dark: Bool = true) -> ARView {
         if simulateFailure {
             sceneFailed = true
             return ARView(frame: .zero, cameraMode: .nonAR, automaticallyConfigureSession: false)
@@ -101,10 +116,22 @@ final class Exercise3DSceneController: ObservableObject {
 
         let anchor = AnchorEntity(world: .zero)
 
-        // Mannequin.
-        let mannequin = MannequinFactory.makeMannequin()
-        joints = mannequin.joints
-        anchor.addChild(mannequin.root)
+        // Body: the skinned model, or the procedural mannequin as a fallback.
+        isDarkAppearance = dark
+        let muscles = MuscleMap.forExercise(profile.exerciseId) ?? .none
+        do {
+            let instance = try FormGuideBody.makeInstance(muscles: muscles, dark: dark,
+                                                          grip: EquipmentSceneFactory.handGrip(for: profile))
+            body = instance
+            anchor.addChild(instance.entity)
+        } catch {
+            #if DEBUG
+            NSLog("[FormGuide3D] Body asset unavailable, using procedural mannequin: %@", String(describing: error))
+            #endif
+            let mannequin = MannequinFactory.makeMannequin(muscles: muscles)
+            joints = mannequin.joints
+            anchor.addChild(mannequin.root)
+        }
 
         // Equipment: static structural parts + dynamic contact parts that
         // follow the mannequin (updated each frame in `applyPose`).
@@ -138,7 +165,7 @@ final class Exercise3DSceneController: ObservableObject {
         view.scene.addAnchor(anchor)
 
         // Guard against an empty joint map (construction failure).
-        if joints.isEmpty {
+        if body == nil && joints.isEmpty {
             sceneFailed = true
             return view
         }
@@ -161,11 +188,26 @@ final class Exercise3DSceneController: ObservableObject {
 
     private func applyPose(at p: Float) {
         let pose = engine.pose(atProgress: p)
+        body?.apply(pose)
         for (joint, entity) in joints {
             entity.orientation = pose[joint].quaternion
         }
         // Same frame, same pose, same clock — dynamic equipment follows.
-        EquipmentMotionBinding.update(equipmentContacts, pose: pose)
+        EquipmentMotionBinding.update(equipmentContacts, pose: pose, fittedHands: body != nil)
+    }
+
+    /// Light/Dark changes recolor the body texture (cached per appearance).
+    func setAppearance(dark: Bool) {
+        guard dark != isDarkAppearance, let body else { return }
+        do {
+            try FormGuideBody.setAppearance(of: body, muscles: MuscleMap.forExercise(profile.exerciseId) ?? .none, dark: dark)
+            isDarkAppearance = dark
+        } catch {
+            // Keep the previous colors; the body stays usable.
+            #if DEBUG
+            NSLog("[FormGuide3D] Recoloring for dark=%d failed: %@", dark ? 1 : 0, String(describing: error))
+            #endif
+        }
     }
 
     // MARK: - Playback controls
@@ -271,6 +313,7 @@ final class Exercise3DSceneController: ObservableObject {
         arView?.scene.anchors.removeAll()
         arView = nil
         joints.removeAll()
+        body = nil
         equipmentContacts.removeAll()
     }
 

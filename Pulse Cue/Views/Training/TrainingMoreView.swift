@@ -229,6 +229,9 @@ struct FreeWorkoutView: View {
     /// A set whose removal also removes its drops, waiting for a yes.
     @State private var pendingRemoval: FreeWorkoutViewModel.RowRef?
     @State private var entryText = ""
+    /// The exercise whose Form Guide sheet is open. Only view state: the
+    /// workout, its sets and its rest timer are untouched by opening it.
+    @State private var guideExerciseId: ExerciseID?
 
     var body: some View {
         NavigationStack {
@@ -291,6 +294,9 @@ struct FreeWorkoutView: View {
             Button("キャンセル", role: .cancel) {}
         } message: {
             Text("0〜\(SetWeight.number(SetWeight.maximumKg)) kg")
+        }
+        .sheet(item: $guideExerciseId) { id in
+            ExerciseGuideView(exerciseId: id)
         }
         .sheet(isPresented: Binding(get: { plateEntry != nil }, set: { if !$0 { plateEntry = nil } })) {
             if let entry = plateEntry {
@@ -483,6 +489,19 @@ struct FreeWorkoutView: View {
                     .foregroundStyle(.secondary)
             } else {
                 restMenu(card)
+            }
+            if let guideId = card.guideExerciseId {
+                Button {
+                    guideExerciseId = guideId
+                } label: {
+                    Label("フォームを見る", systemImage: "figure.strengthtraining.traditional")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(AppTheme.accent)
+                .accessibilityLabel("\(card.title) のフォームを見る")
+                .accessibilityIdentifier("freeWorkout.formGuide.\(guideId.rawValue)")
             }
             if let previous = card.previousText {
                 Text("前回: \(previous)")

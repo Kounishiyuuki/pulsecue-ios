@@ -17,9 +17,11 @@ private struct Exercise3DRepresentable: UIViewRepresentable {
     let controller: Exercise3DSceneController
 
     func makeUIView(context: Context) -> ARView {
-        controller.makeARView()
+        controller.makeARView(dark: context.environment.colorScheme == .dark)
     }
-    func updateUIView(_ uiView: ARView, context: Context) {}
+    func updateUIView(_ uiView: ARView, context: Context) {
+        controller.setAppearance(dark: context.environment.colorScheme == .dark)
+    }
 
     static func dismantleUIView(_ uiView: ARView, coordinator: ()) {
         // Belt-and-suspenders: stop the AR view rendering if it is torn down
@@ -31,6 +33,7 @@ private struct Exercise3DRepresentable: UIViewRepresentable {
 struct Exercise3DViewer: View {
     @ObservedObject var controller: Exercise3DSceneController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isOrbiting = false
     @State private var isZooming = false
 
@@ -219,9 +222,13 @@ struct Exercise3DViewer: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    /// Dark: a dim stage. Light: a soft grey stage that sits with the light
+    /// cards; the body texture uses a darker skin tone there for contrast.
     private var sceneBackground: LinearGradient {
         LinearGradient(
-            colors: [Color(white: 0.16), Color(white: 0.10)],
+            colors: colorScheme == .dark
+                ? [Color(white: 0.16), Color(white: 0.10)]
+                : [Color(white: 0.95), Color(white: 0.87)],
             startPoint: .top, endPoint: .bottom
         )
     }
