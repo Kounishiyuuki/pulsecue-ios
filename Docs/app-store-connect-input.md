@@ -1,8 +1,8 @@
-# App Store Connect 入力シート（1.1 アップデート）
+# App Store Connect 入力シート（1.2 アップデート）
 
 App Store Connect にそのまま入力する値をまとめたもの。2026-12-18 時点の `main` の挙動と、クラウド同期を**提供しない** build（`generallyReleased = false`）を前提にしている。同期を提供すると決めた場合は、末尾「同期を提供する場合の差分」を適用する。
 
-**既存 App のアップデートとして出す**（新規 App は作らない）。App Store ID `6827976006`、Bundle ID `com.kounishiyuuki.pulsecue`、公開中は 1.0（build 2、2026-11-04 公開）。今回は **1.1（build 3）**。App 本体と Widget の `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` を揃えてある。upload 前に、App Store Connect の TestFlight で build 3 が未使用であることを確認する。
+**既存 App のアップデートとして出す**（新規 App は作らない）。App Store ID `6827976006`、Bundle ID `com.kounishiyuuki.pulsecue`、1.1 は build 3。今回は **1.2（build 4）**。App 本体と Widget の `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` を揃えてある。upload 前に、App Store Connect の TestFlight で build 4 が未使用であることを確認する（2026-12-31 に API で確認: 既存は 1.0 (1)・1.0 (2)・1.1 (3) のみ）。
 
 根拠: 掲載文 `app-store-listing-draft.md`、App Privacy `app-store-privacy-answers.md`、公開ページ `site/`。
 
@@ -115,9 +115,9 @@ PulseCue アカウントが作成されます。キャンセルしてもゲス�
 ## 11. 入力前に残っていること
 
 - [ ] 登録済みの Vercel のポリシー／サポートページを `site/privacy.html`・`site/support.html` の内容に更新する（portfolio repo 側。連絡先は `kounishi.dev@gmail.com`、制定日は公開日）。
-- [ ] 実機 QA の後、1.1 (3) の Archive を作り、TestFlight に upload する。
+- [ ] 実機 QA の後、1.2 (4) の Archive を作り、TestFlight に upload する。
 - [ ] 審査用の電話番号、配信国（**ユーザーが App Store Connect で入力**）。価格は無料で確定。
-- [ ] App Store Connect の既存 App に新しいバージョン「1.1」を追加し（ユーザー操作）、build 3 を選ぶ。App のプライバシーは 1.0 と同じ回答なので変更不要。輸出コンプライアンス（下記）は build ごとに回答する。
+- [ ] App Store Connect の既存 App に新しいバージョン「1.2」を追加し（ユーザー操作）、build 4 を選ぶ。同期を提供しない build なので、App のプライバシーは 1.1 と同じ回答で変更不要。輸出コンプライアンス（下記）は build ごとに回答する。
 
 ### 輸出コンプライアンス（暗号化）
 通信は Apple 標準の HTTPS（URLSession）だけで、独自の暗号化はない。CryptoKit は Sign in with Apple の nonce のハッシュ（SHA-256、`Auth/AppleSignInNonce.swift`）にだけ使っていて、認証目的のため免除の範囲（**前提**: 最終判断は Apple の質問文に沿ってユーザーが行う）。App Store Connect の質問には「標準の暗号化のみ（免除対象）」で答える想定。Info.plist に `ITSAppUsesNonExemptEncryption` はなく（Info.plist は変更しない方針）、upload のたびに App Store Connect で同じ回答をする。
