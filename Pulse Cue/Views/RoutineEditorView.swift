@@ -17,6 +17,7 @@ struct RoutineEditorView: View {
     private let onStart: ((Routine) -> Void)?
     @State private var restStore = RoutineRestPreferenceStore()
     @State private var editMode: EditMode = .inactive
+    @State private var showExercisePicker = false
 
     init(routine: Routine, onStart: ((Routine) -> Void)? = nil) {
         self._routine = Bindable(wrappedValue: routine)
@@ -54,6 +55,25 @@ struct RoutineEditorView: View {
         .safeAreaInset(edge: .bottom) {
             if let onStart {
                 startBar(onStart: onStart)
+            }
+        }
+        // Same picker as the free workout, so a routine step carries the
+        // catalogue's stable id and history, progress, PRs, weight
+        // suggestions and the form guide all resolve to the same exercise.
+        // A sheet with its own stack, not a push: this editor is itself pushed
+        // by a view-based NavigationLink, and a nested navigationDestination
+        // there never presented and left the app busy.
+        .sheet(isPresented: $showExercisePicker) {
+            NavigationStack {
+                FreeWorkoutExercisePicker(
+                    onSelectExercise: { addStep(title: $0.displayName, exerciseId: $0.id.rawValue) },
+                    onSelectCustom: { addStep(title: $0) }
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("閉じる") { showExercisePicker = false }
+                    }
+                }
             }
         }
         .onAppear(perform: materializeEffectiveRest)
@@ -209,13 +229,26 @@ struct RoutineEditorView: View {
             .onMove(perform: moveSteps)
             .onDelete(perform: deleteSteps)
 
-            Button(action: addStep) {
+            Button {
+                showExercisePicker = true
+            } label: {
                 Label("種目を追加", systemImage: "plus.circle.fill")
                     .font(.headline)
                     .frame(maxWidth: .infinity, minHeight: 44)
             }
             .tint(AppTheme.accent)
             .listRowBackground(rowBackground)
+            .accessibilityIdentifier("routineEditor.addExercise")
+
+            Button {
+                addStep(title: "新しい種目")
+            } label: {
+                Label("名前を入力して追加", systemImage: "square.and.pencil")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .tint(AppTheme.accent)
+            .listRowBackground(rowBackground)
+            .accessibilityIdentifier("routineEditor.addCustomExercise")
         } header: {
             PulseSectionHeader("種目と順番", icon: "dumbbell")
         } footer: {
@@ -310,14 +343,15 @@ struct RoutineEditorView: View {
         markRoutineUpdated()
     }
 
-    private func addStep() {
+    private func addStep(title: String, exerciseId: String? = nil) {
         let newStep = Step(
             routineId: routine.id,
             order: steps.count,
-            title: "新しい種目",
+            title: title,
             sets: 3,
             repsTarget: 10,
-            restSeconds: routineDefaultRest
+            restSeconds: routineDefaultRest,
+            exerciseId: exerciseId
         )
         modelContext.insert(newStep)
         markRoutineUpdated()
