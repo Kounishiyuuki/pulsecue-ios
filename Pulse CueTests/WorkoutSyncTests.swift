@@ -1105,14 +1105,16 @@ struct WorkoutSyncGeneralAvailabilityTests {
         #expect(!WorkoutSyncFeature.resolve(launchValue: nil, debugOverride: false, userPreference: false))
     }
 
-    // MARK: Release gate (not yet generally available)
+    // MARK: Release gate
 
     @Test func onlyDebugAndInternalBuildsOfferSyncUntilItIsReleased() {
-        #expect(!WorkoutSyncAvailability.generallyReleased)
-        #expect(WorkoutSyncAvailability.isAvailable(.debug))
-        #expect(WorkoutSyncAvailability.isAvailable(.internalTesting))
-        #expect(!WorkoutSyncAvailability.isAvailable(.appStore))
-        #expect(!WorkoutSyncAvailability.isAvailable(.unknown))
+        // This build ships it to everyone; the gate's own rule still holds.
+        #expect(WorkoutSyncAvailability.generallyReleased)
+        #expect(WorkoutSyncAvailability.isAvailable(.appStore))
+        #expect(WorkoutSyncAvailability.isAvailable(.debug, generallyReleased: false))
+        #expect(WorkoutSyncAvailability.isAvailable(.internalTesting, generallyReleased: false))
+        #expect(!WorkoutSyncAvailability.isAvailable(.appStore, generallyReleased: false))
+        #expect(!WorkoutSyncAvailability.isAvailable(.unknown, generallyReleased: false))
         for channel in [WorkoutSyncAvailability.Channel.debug, .internalTesting, .appStore, .unknown] {
             #expect(WorkoutSyncAvailability.isAvailable(channel, generallyReleased: true))
         }
