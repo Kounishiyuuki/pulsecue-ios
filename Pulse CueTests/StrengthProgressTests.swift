@@ -8,6 +8,7 @@
 
 import Foundation
 import Testing
+import SwiftData
 @testable import Pulse_Cue
 
 @MainActor
@@ -251,5 +252,88 @@ struct StrengthProgressTests {
         let before = WorkoutProgressQuery.insightSignature(steps: [press], results: [result])
         result.weightKg = 105
         #expect(WorkoutProgressQuery.insightSignature(steps: [press], results: [result]) != before)
+    }
+}
+
+/// A routine step added from the picker stores `Exercise.id.rawValue`, the
+/// same value the free workout stores. These pin that the two then count as
+/// one exercise, and that the stored id still reaches the form guide.
+struct RoutinePickedExerciseIdentityTests {
+    private let now = Date(timeIntervalSince1970: 1_798_000_000)
+
+    private func picked(_ id: String, title: String, routineId: UUID = UUID()) -> Step {
+        let exercise = ExerciseLibrary.exercise(for: ExerciseID(rawValue: id))!
+        // What `RoutineEditorView` and `WorkoutStarter.addExercise` both pass.
+        return Step(routineId: routineId, order: 0, title: title, sets: 3, repsTarget: 8,
+                    restSeconds: 90, exerciseId: exercise.id.rawValue)
+    }
+
+    private func done(_ step: Step, daysAgo: Double, kg: Double) -> (Session, [StepResult]) {
+        let s = Session(routineId: step.routineId, dayDate: now, startedAt: now.addingTimeInterval(-daysAgo * 86_400), status: .completed)
+        let r = (0..<3).map {
+            StepResult(sessionId: s.id, stepId: step.id, setIndex: $0, done: true, actualReps: 8, weightKg: kg,
+                       plannedSetsAtExecution: 3, exerciseIdAtExecution: step.exerciseId, exerciseTitleAtExecution: step.title)
+        }
+        return (s, r)
+    }
+
+    @Test
+    func routineAndFreeWorkoutSetsOfOneExerciseFormOneHistory() {
+        let routineStep = picked("dumbbell_bench_press", title: "ダンベルプレス")
+        let freeStep = picked("dumbbell_bench_press", title: "ダンベルプレス", routineId: UUID())
+        let (a, ra) = done(routineStep, daysAgo: 7, kg: 20)
+        let (b, rb) = done(freeStep, daysAgo: 2, kg: 22)
+
+        let histories = StrengthProgressQuery.histories(steps: [routineStep, freeStep], sessions: [a, b], results: ra + rb)
+
+        #expect(histories.count == 1)
+        #expect(histories.first?.exerciseId == "dumbbell_bench_press")
+        #expect(histories.first?.points.count == 2)
+        let recent = PreviousPerformanceQuery.recentComplete(
+            exerciseId: "dumbbell_bench_press", excludingSessionId: nil, expectedSets: 3, limit: 5,
+            steps: [routineStep, freeStep], sessions: [a, b], results: ra + rb
+        )
+        #expect(recent.count == 2, "the weight suggestion's input must see both workouts")
+    }
+
+    @Test
+    func aPickedExerciseIdSurvivesReopeningTheStore() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("picked.store")
+        func open() throws -> ModelContainer {
+            let schema = Schema(versionedSchema: PulseCueSchemaV20.self)
+            return try ModelContainer(for: schema, migrationPlan: PulseCueMigrationPlan.self,
+                                      configurations: ModelConfiguration(schema: schema, url: url))
+        }
+        let step = picked("dumbbell_bench_press", title: "ダンベルプレス")
+        do {
+            let context = ModelContext(try open())
+            context.insert(step)
+            try context.save()
+        }
+        let reopened = try ModelContext(open()).fetch(FetchDescriptor<Step>())
+        #expect(reopened.count == 1)
+        #expect(reopened.first?.exerciseId == "dumbbell_bench_press")
+        #expect(reopened.first?.resolvedExercise?.displayName == "ダンベルプレス")
+    }
+
+    @Test
+    func aPickedExerciseWithAGuideOr3DStillOpensIt() {
+        var checked = 0
+        for exercise in ExerciseLibrary.all {
+            let step = picked(exercise.id.rawValue, title: exercise.displayName)
+            #expect(step.resolvedExercise?.id == exercise.id)
+            if FormGuideLibrary.guide(for: exercise.id) != nil {
+                #expect(step.hasResolvableGuide, "\(exercise.id.rawValue) lost its guide")
+                checked += 1
+            }
+            if ExerciseMotionLibrary.hasProfile(for: exercise.id) {
+                #expect(ExerciseMotionLibrary.hasProfile(for: step.typedExerciseId), "\(exercise.id.rawValue) lost its 3D")
+                checked += 1
+            }
+        }
+        #expect(checked > 0)
     }
 }
