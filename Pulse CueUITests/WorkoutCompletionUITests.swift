@@ -1224,3 +1224,61 @@ final class LongWorkoutEndTimeUITests: XCTestCase {
         XCTAssertFalse(app.navigationBars["終了時刻の確認"].waitForExistence(timeout: 3), "asked for a workout with no duration to save")
     }
 }
+
+/// A routine's 「種目を追加」 picks from the same catalogue as the free
+/// workout; typing a name stays available as its own action.
+final class RoutineExercisePickerUITests: XCTestCase {
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+    }
+
+    private func openRoutineEditor() -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments += ["-pulsecue-ui-test-completion-flow"]
+        app.launchFresh()
+        let trainingTab = app.tabBars.buttons["トレーニング"]
+        XCTAssertTrue(trainingTab.waitForExistence(timeout: 20))
+        trainingTab.tap()
+        let routine = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "完了フローテスト")).firstMatch
+        XCTAssertTrue(routine.waitForExistence(timeout: 15))
+        for _ in 0..<6 where !routine.isHittable { app.swipeUp() }
+        routine.tap()
+        XCTAssertTrue(app.navigationBars["ルーティン詳細"].waitForExistence(timeout: 10))
+        return app
+    }
+
+    private func scrollTo(_ element: XCUIElement, in app: XCUIApplication) {
+        for _ in 0..<8 where !element.isHittable { app.swipeUp() }
+        XCTAssertTrue(element.isHittable, "\(element) is not reachable")
+    }
+
+    func testAddingFromTheCatalogueAddsThatExercise() {
+        let app = openRoutineEditor()
+        let add = app.buttons["routineEditor.addExercise"]
+        scrollTo(add, in: app)
+        add.tap()
+
+        XCTAssertTrue(app.navigationBars["種目を追加"].waitForExistence(timeout: 10), "the picker did not open")
+        let search = app.textFields["種目を検索"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("ダンベルプレス")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "ダンベルプレス")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), "ダンベルプレス is not offered")
+        row.tap()
+
+        XCTAssertTrue(app.navigationBars["ルーティン詳細"].waitForExistence(timeout: 10), "did not return to the routine")
+        let added = app.textFields.matching(NSPredicate(format: "value == %@", "ダンベルプレス")).firstMatch
+        XCTAssertTrue(added.waitForExistence(timeout: 5), "the chosen exercise was not added to the routine")
+    }
+
+    func testTypingANameStillAddsACustomExercise() {
+        let app = openRoutineEditor()
+        let custom = app.buttons["routineEditor.addCustomExercise"]
+        scrollTo(custom, in: app)
+        custom.tap()
+        let added = app.textFields.matching(NSPredicate(format: "value == %@", "新しい種目")).firstMatch
+        XCTAssertTrue(added.waitForExistence(timeout: 5), "名前を入力して追加 did not add an editable step")
+        XCTAssertFalse(app.navigationBars["種目を追加"].exists, "the custom action opened the picker")
+    }
+}
