@@ -729,7 +729,7 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         return app
     }
 
-    /// セッション終了 → 終了: the session is saved as abandoned, the Runner
+    /// 終了 (navigation bar) → 終了: the session is saved as abandoned, the Runner
     /// closes and nothing is left to restore on the next launch.
     private func endRunnerSession(_ app: XCUIApplication, asserting: Bool = true) {
         guard app.state == .runningForeground else { return }
