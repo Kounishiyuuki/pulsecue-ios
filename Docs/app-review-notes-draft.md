@@ -3,6 +3,7 @@
 App Store Connect の「レビューメモ」に貼る簡潔・正直な説明。顧客向けではないが、開発ブランチ名や PR 番号など内部事情は書かない。外部サービスの全挙動をテスト済みとは主張しない。
 
 - 作成日: 2026-07-29 / 再監査: 2026-10-22（アカウント込み構成に更新）/ 対象: `main`
+- **1.2 で App Store Connect に貼る審査メモの正本は `app-store-connect-input.md` §9**（クラウド同期あり）。本書は経緯の記録として残す。
 
 ---
 
@@ -26,8 +27,9 @@ PulseCue はローカルファーストの筋トレ記録アプリです。ロ�
 設定 → アカウント から Apple または Google でサインインすると、
 PulseCue アカウントが作成されます。サインインはローカル機能の利用条件
 ではなく、キャンセルしてもゲストのまま利用を継続できます。
-トレーニング記録などのデータはこの端末に保存されます。このバージョンでは
-クラウドへの同期・バックアップは提供していません。
+トレーニング記録などのデータはこの端末に保存されます。サインイン後に
+「クラウド同期」をオンにすると、トレーニング記録とルーティンを同じアカウントの
+端末間で同期します（初期状態はオフ）。
 
 ■ アカウントの削除
 設定 → アカウント → 「アカウントを削除」から、アプリ内でアカウントを
@@ -53,7 +55,7 @@ Apple または Google でサインインしてお試しください。
 - 審査用アカウント: **不要**（ゲストで全機能）。**要ユーザー確認**（App Store Connect の「サインイン不要」設定と整合させる）。
 - カメラ/位置の権限文言は Info.plist と一致（`NSCameraUsageDescription` / `NSLocationWhenInUseUsageDescription`）。
 - 提出 build は `PulseCueAPIBaseURL` / `GIDServerClientID` が本番値であること。2026-12-16 の `main` ではどちらも実値（placeholder なら 2.1 リジェクト要因）。Archive 前に `verify-release-readiness.sh` で再確認する。**手動**
-- 同期を一般提供しない build（`generallyReleased = false`）であること。提供する場合は上の「同期・バックアップ」の文と App Privacy を変える（`app-store-readiness.md` §9）。
+- 1.2 は同期を一般提供する build（`generallyReleased = true`、#355）。App Privacy は `app-store-connect-input.md` §8 の 5 項目。
 - 本番 API が審査期間中に稼働していること（Apple/Google サインイン・削除が実際に通る）。**手動**
 - `<<support-email>>` 等のプレースホルダは提出前に実値へ差し替え（**手動**）。
 - 外部サービス（OpenFoodFacts / Apple サインイン）の全挙動をテスト済みとは記載しない。
