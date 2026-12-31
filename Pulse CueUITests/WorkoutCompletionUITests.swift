@@ -729,7 +729,7 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         return app
     }
 
-    /// セッション終了 → 終了: the session is saved as abandoned, the Runner
+    /// 終了 (navigation bar) → 終了: the session is saved as abandoned, the Runner
     /// closes and nothing is left to restore on the next launch.
     private func endRunnerSession(_ app: XCUIApplication, asserting: Bool = true) {
         guard app.state == .runningForeground else { return }
@@ -746,6 +746,22 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["runner.restDial"].waitForExistence(timeout: 2), "the Runner is still resting")
         XCTAssertTrue(app.tabBars.buttons["ホーム"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.tabBars.buttons["ホーム"].isHittable, "the Runner still covers the tabs")
+    }
+
+    /// 終了 is in the navigation bar: reachable with no scrolling, and it
+    /// still only asks first.
+    @MainActor
+    func testTheRunnersEndIsReachableWithoutScrolling() throws {
+        let app = runnerResting()
+        let end = app.navigationBars.buttons["セッションを中断して終了"]
+        XCTAssertTrue(end.waitForExistence(timeout: 5), "終了 is not in the navigation bar")
+        XCTAssertTrue(end.isHittable)
+        end.tap()
+        let cancel = app.alerts.buttons["キャンセル"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5), "終了 did not ask first")
+        cancel.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["runner.restDial"].waitForExistence(timeout: 5), "cancelling left the rest")
+        endRunnerSession(app)
     }
 
     @MainActor

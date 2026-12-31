@@ -63,6 +63,7 @@ struct RunnerView: View {
         }
         .navigationTitle(runnerViewModel.currentStep?.title ?? "ワークアウト")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar { endToolbarItem }
         .pulsePreferredColorScheme()
         .safeAreaInset(edge: .bottom) {
             if runnerViewModel.isRunning {
@@ -190,9 +191,7 @@ struct RunnerView: View {
                     replaceCurrentExerciseButton
                     nextUpCard
                     replaceNextExerciseButton
-                    if runnerViewModel.isRunning {
-                        endSessionButton
-                    } else {
+                    if !runnerViewModel.isRunning {
                         startRoutineButton
                     }
                     Color.clear.frame(height: 8)
@@ -970,27 +969,16 @@ struct RunnerView: View {
         runnerViewModel.start(routine: routine)
     }
 
-    private var endSessionButton: some View {
-        HStack {
-            Spacer()
-            Button {
-                showEndAlert = true
-            } label: {
-                Text("セッション終了")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(Color(red: 1.0, green: 0.48, blue: 0.48))
-                    .padding(.horizontal, 18)
-                    .frame(minHeight: 48)
-                    .background(
-                        Capsule().fill(reduceTransparency ? AnyShapeStyle(AppTheme.surfaceCard) : AnyShapeStyle(.regularMaterial))
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(AppTheme.separator, lineWidth: 0.8)
-                    )
+    /// 終了 sits where Free Workout's does, in the navigation bar, so it can
+    /// be reached at any scroll position. It only asks; the alert decides.
+    @ToolbarContentBuilder
+    private var endToolbarItem: some ToolbarContent {
+        if runnerViewModel.isRunning && runnerViewModel.completion == nil {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("終了") { showEndAlert = true }
+                    .fontWeight(.semibold)
+                    .accessibilityLabel("セッションを中断して終了")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("セッションを中断して終了")
-            Spacer()
         }
     }
 
