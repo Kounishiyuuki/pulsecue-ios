@@ -876,6 +876,39 @@ final class FreeWorkoutModalUITests: XCTestCase {
         }
     }
 
+    /// A free workout left with 閉じる is still in progress: a routine
+    /// start is refused with an explanation instead of opening a second
+    /// workout, and the free workout is still there to resume or discard.
+    @MainActor
+    func testARoutineDoesNotStartOverAnOpenFreeWorkout() throws {
+        let app = XCUIApplication()
+        app.launchArguments += ["-pulsecue-ui-test-training-routines", "1"]
+        app.launchFresh()
+        let trainingTab = app.tabBars.buttons["トレーニング"]
+        XCTAssertTrue(trainingTab.waitForExistence(timeout: 20))
+        trainingTab.tap()
+        discardLeftovers(app)
+        let startFree = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "フリーワークアウトを開始")).firstMatch
+        XCTAssertTrue(startFree.waitForExistence(timeout: 15), "Free Workout start not found")
+        for _ in 0..<8 where !startFree.isHittable { app.swipeUp() }
+        startFree.tap()
+        let close = app.navigationBars.buttons["閉じる"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "the free workout did not open")
+        close.tap()
+
+        let startRoutine = app.buttons["このまま開始"].firstMatch
+        XCTAssertTrue(startRoutine.waitForExistence(timeout: 10), "このまま開始 not found")
+        for _ in 0..<10 where !(startRoutine.exists && startRoutine.isHittable) { app.swipeUp() }
+        startRoutine.tap()
+        let alert = app.alerts["フリーワークアウトが進行中です"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "the routine start was not refused")
+        alert.buttons["OK"].tap()
+        XCTAssertFalse(app.buttons["このセットを完了して休憩へ"].waitForExistence(timeout: 2), "a Runner opened anyway")
+        XCTAssertTrue(app.tabBars.buttons["ホーム"].isHittable)
+        for _ in 0..<10 { app.swipeDown() }
+        discardLeftovers(app)
+    }
+
     /// Opens a free workout from `tab` with ベンチプレス added.
     private func openBench(from tab: String) -> XCUIApplication {
         openWorkout(from: tab, adding: "ベンチプレス", search: "ベンチ")
