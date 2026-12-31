@@ -33,8 +33,8 @@ import SwiftData
 /// `SYNC_PAUSED` and allowlist, which hold whatever any build does. Nothing
 /// here deletes a choice, a record or a journal.
 enum WorkoutSyncAvailability {
-    /// The one switch for general availability. Not yet approved.
-    static let generallyReleased = false
+    /// The one switch for general availability.
+    static let generallyReleased = true
 
     enum Channel: Equatable {
         case debug
