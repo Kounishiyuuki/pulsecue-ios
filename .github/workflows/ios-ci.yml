@@ -71,6 +71,17 @@ jobs:
             -only-testing:"Pulse CueTests" \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee unit.log | grep -E "Test run with|Executed .* tests|error:|✘" || true
           grep -Eq "TEST (EXECUTE )?SUCCEEDED" unit.log
+      # The tests above build Debug only; code outside `#if DEBUG` that
+      # leans on DEBUG-only helpers breaks only the App Store build.
+      - name: Release build (compile only)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project "Pulse Cue.xcodeproj" -scheme "Pulse Cue" \
+            -configuration Release \
+            -destination "generic/platform=iOS Simulator" \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee release.log | grep -E "error:" || true
+          grep -q "BUILD SUCCEEDED" release.log
 
   ui:
     name: Full UI tests (manual)
