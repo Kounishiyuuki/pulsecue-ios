@@ -362,7 +362,7 @@ xcrun simctl get_app_container <UDID> com.kounishiyuuki.pulsecue data   # → Li
 - [ ] アプリをバックグラウンド → 復帰 → 残り休憩秒が `deadlineDate` 基準で正しい
 - [ ] アプリを kill → 再起動で in-progress セッションが復元される
 - [ ] 最後のセットの最後の Complete → セッション完了 → 履歴に追加される
-- [ ] 「セッション終了」ボタンで中断保存 → 履歴で「中断」として残る
+- [ ] 右上の「終了」で中断保存 → 履歴で「中断」として残る（スクロール位置に関係なく押せる）
 - [ ] 通知許可済み + 休憩を実機で待機 → 終了通知が発火する（または iOS 設定で許可取消後に Settings を再表示するとトグルが自動 OFF）
 
 ## 履歴
