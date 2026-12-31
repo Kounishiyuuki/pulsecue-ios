@@ -112,6 +112,31 @@ struct ExerciseReplacementApplyTests {
         (try? context.fetch(FetchDescriptor<StepResult>()))?.count ?? 0
     }
 
+    /// A Free Workout left open blocks a routine: no second Session, and
+    /// the open one is untouched. Once it is discarded the routine starts.
+    @Test
+    func aRoutineDoesNotStartOverAnOpenFreeWorkout() throws {
+        let fx = try Self.runnerFixture(restSeconds: 60)
+        let free = try #require(FreeWorkoutSession.start(in: fx.context, scope: .guest).session)
+        try fx.context.save()
+        let sessionsBefore = try fx.context.fetch(FetchDescriptor<Session>()).count
+
+        fx.vm.start(routine: fx.routine)
+
+        #expect(fx.vm.startRefusedForFreeWorkout)
+        #expect(!fx.vm.isRunning)
+        #expect(fx.vm.sessionId == nil)
+        #expect(try fx.context.fetch(FetchDescriptor<Session>()).count == sessionsBefore)
+        let candidate = try #require(FreeWorkoutRecovery.candidates(in: fx.context, scope: .guest).first)
+        #expect(candidate.id == free.session.id)
+
+        #expect(FreeWorkoutRecovery.discard(candidate, in: fx.context, scope: .guest))
+        fx.vm.startRefusedForFreeWorkout = false
+        fx.vm.start(routine: fx.routine)
+        #expect(fx.vm.isRunning)
+        #expect(!fx.vm.startRefusedForFreeWorkout)
+    }
+
     @Test
     func runnerReplacesUnstartedNextExerciseKeepingPrescription() throws {
         let fx = try Self.runnerFixture(restSeconds: 60)

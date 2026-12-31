@@ -294,6 +294,13 @@ final class RunnerViewModel: ObservableObject {
         // an owner, and the harmless-looking guess — "guest for now" — makes an
         // account holder's workout invisible the moment their session confirms.
         guard scope.canCreateWorkouts, scope.canAccess(routine) else { return }
+        // A Free Workout left open (閉じる) is still in progress; a routine
+        // started over it would make two workouts at once. Nothing is created
+        // or changed — the user finishes or discards that one first.
+        guard FreeWorkoutRecovery.candidates(in: modelContext, scope: scope).isEmpty else {
+            startRefusedForFreeWorkout = true
+            return
+        }
         completion = nil
         completionFinalSet = nil
         completionTarget = nil
@@ -841,6 +848,10 @@ final class RunnerViewModel: ObservableObject {
         guard let idString = step.exerciseId else { return nil }
         return ExerciseLibrary.exercise(for: ExerciseID(rawValue: idString))
     }
+
+    /// Set when `start(routine:)` refused because a Free Workout is in
+    /// progress; the app shows why, then clears it.
+    @Published var startRefusedForFreeWorkout = false
 
     var isRunning: Bool {
         phase != .done && sessionId != nil

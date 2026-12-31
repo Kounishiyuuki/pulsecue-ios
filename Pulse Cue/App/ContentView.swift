@@ -138,6 +138,11 @@ struct ContentView: View {
         // state (`RunnerPresenter`) synchronised to `isRunning`;
         // `interactiveDismissDisabled` prevents an active workout from ever
         // being left with no visible, recoverable Runner.
+        .alert("フリーワークアウトが進行中です", isPresented: $runnerViewModel.startRefusedForFreeWorkout) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("進行中のフリーワークアウトを終了するか破棄してから、ルーティンを開始してください。")
+        }
         .fullScreenCover(isPresented: $runnerPresenter.isRunnerCovered) {
             NavigationStack {
                 RunnerView()
