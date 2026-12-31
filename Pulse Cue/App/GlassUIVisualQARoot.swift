@@ -1112,7 +1112,6 @@ private struct RestorePreviewQAHost: View {
         }
     }
 }
-#endif
 
 /// A three-day plan: two Days done this week, the three weeks before achieved,
 /// plus one workout outside the plan.
@@ -1162,3 +1161,4 @@ private struct SavedPlanProgressQAHost: View {
         }
     }
 }
+#endif
