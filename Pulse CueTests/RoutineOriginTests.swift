@@ -890,6 +890,34 @@ struct FreeWorkoutViewModelTests {
         return try #require(launcher.presented)
     }
 
+    @Test func aFreeWorkoutDoesNotStartOrResumeWhileARoutineWorkoutRuns() throws {
+        let context = try ModelContext(makeContainer())
+        var routineRunning = true
+        let launcher = FreeWorkoutLauncher(drafts: FreeWorkoutDraftStore(), routineWorkoutIsRunning: { routineRunning })
+        launcher.configure(context: context, scope: .guest)
+
+        launcher.start()
+        #expect(launcher.presented == nil)
+        #expect(launcher.notice == .routineWorkoutRunning)
+        #expect(all(Session.self, context).isEmpty)
+        #expect(all(Routine.self, context).isEmpty)
+
+        // Once the routine workout is over, the same launcher starts one; a
+        // second routine starting in the meantime keeps it from being resumed.
+        routineRunning = false
+        launcher.notice = nil
+        launcher.start()
+        let opened = try #require(launcher.presented)
+        launcher.workoutScreenClosed(opened)
+        let candidate = try #require(launcher.candidates.first)
+
+        routineRunning = true
+        launcher.resume(candidate)
+        #expect(launcher.presented == nil)
+        #expect(launcher.notice == .routineWorkoutRunning)
+        #expect(all(Session.self, context).filter { $0.status == .inProgress }.count == 1)
+    }
+
     private func key(_ model: FreeWorkoutViewModel, card: Int, set: Int) -> FreeWorkoutViewModel.RowKey {
         model.cards[card].rows[set].key
     }

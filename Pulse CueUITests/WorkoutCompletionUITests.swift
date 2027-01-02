@@ -765,6 +765,42 @@ final class FreeWorkoutRestTimerUITests: XCTestCase {
     }
 
     @MainActor
+    func testAMinimizedWorkoutKeepsRunningAndComesBackFromTheBar() throws {
+        let app = runnerResting()
+        let minimize = app.navigationBars.buttons["ワークアウトを最小化"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 5), "no minimize button")
+        minimize.tap()
+
+        let bar = app.buttons["runner.sessionBar"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "no session bar after minimizing")
+        XCTAssertTrue(bar.label.contains("休憩の残り"), "the bar does not show the rest: \(bar.label)")
+        XCTAssertFalse(app.descendants(matching: .any)["runner.restDial"].exists, "the Runner is still covering")
+
+        // Another tab, with the workout still there.
+        app.tabBars.buttons["栄養"].tap()
+        XCTAssertTrue(bar.waitForExistence(timeout: 5), "the bar is gone on another tab")
+        snapshot(app, "runner-minimized-bar")
+
+        // Free Workout does not start over it.
+        app.tabBars.buttons["トレーニング"].tap()
+        let startFree = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "フリーワークアウトを開始")).firstMatch
+        if startFree.waitForExistence(timeout: 5) {
+            for _ in 0..<8 where !startFree.isHittable { app.swipeUp() }
+            startFree.tap()
+            let ok = app.alerts.buttons["OK"].firstMatch
+            XCTAssertTrue(ok.waitForExistence(timeout: 5), "a free workout start was not refused")
+            ok.tap()
+            XCTAssertFalse(app.navigationBars.buttons["閉じる"].exists, "a free workout opened anyway")
+        }
+
+        bar.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["runner.restDial"].waitForExistence(timeout: 5), "the bar did not bring the same rest back")
+        XCTAssertFalse(bar.exists)
+        endRunnerSession(app)
+        XCTAssertFalse(app.buttons["runner.sessionBar"].waitForExistence(timeout: 2), "the bar outlived the workout")
+    }
+
+    @MainActor
     func testTheRunnersRestShowsTheBigClock() throws {
         let app = runnerResting()
         let dial = app.descendants(matching: .any)["runner.restDial"]

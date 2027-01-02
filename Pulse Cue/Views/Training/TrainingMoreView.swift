@@ -121,6 +121,7 @@ struct FreeWorkoutEntryCard: View {
         switch launcher.notice {
         case .scopeUndetermined: return "アカウントを確認中のため、まだ開始できません"
         case .nothingSaved: return "記録されたセットがないため保存されませんでした"
+        case .routineWorkoutRunning: return "ルーティンのワークアウトが進行中です。終了してから開始してください"
         case nil: return ""
         }
     }

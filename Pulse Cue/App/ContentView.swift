@@ -15,6 +15,7 @@ struct ContentView: View {
     @EnvironmentObject var authSession: AuthSessionStore
     @EnvironmentObject var serverAccount: ServerAccountStore
     @EnvironmentObject private var dataScope: WorkoutDataScopeResolver
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var selectedTab: AppTab = PrimaryNavigation.defaultTab
     @StateObject private var runnerPresenter = RunnerPresenter()
@@ -35,6 +36,7 @@ struct ContentView: View {
                     systemImage: PrimaryNavigation.icon(for: .home)
                 )
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { sessionBar }
             .tag(AppTab.home)
 
             // Routine selection is the root of Training; History lives inside
@@ -53,6 +55,7 @@ struct ContentView: View {
                     systemImage: PrimaryNavigation.icon(for: .training)
                 )
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { sessionBar }
             .tag(AppTab.training)
 
             NavigationStack {
@@ -64,6 +67,7 @@ struct ContentView: View {
                     systemImage: PrimaryNavigation.icon(for: .nutrition)
                 )
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { sessionBar }
             .tag(AppTab.nutrition)
 
             NavigationStack {
@@ -75,6 +79,7 @@ struct ContentView: View {
                     systemImage: PrimaryNavigation.icon(for: .me)
                 )
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { sessionBar }
             .tag(AppTab.me)
         }
         .tint(AppTheme.accent)
@@ -115,6 +120,15 @@ struct ContentView: View {
         // workout state: a workout becoming active presents it; a finished one
         // keeps it until its Completion summary is dismissed. The workout is
         // never started/ended from here.
+        // Here, not in the Runner, so a minimized workout's rest still ends,
+        // rings and is saved across background and return.
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                runnerViewModel.appDidBecomeActive()
+            } else if newPhase == .background {
+                runnerViewModel.appDidEnterBackground()
+            }
+        }
         .onChange(of: runnerViewModel.shouldPresentRunner) { _, shouldPresent in
             runnerPresenter.syncPresentation(shouldPresent: shouldPresent)
         }
@@ -126,7 +140,7 @@ struct ContentView: View {
             runnerPresenter.syncPresentation(shouldPresent: runnerViewModel.shouldPresentRunner)
         }
         // After the first-launch onboarding, and never over a workout.
-        .profileOnboarding(isBlocked: !settings.hasCompletedOnboarding || runnerPresenter.isRunnerCovered)
+        .profileOnboarding(isBlocked: !settings.hasCompletedOnboarding || runnerPresenter.isRunnerCovered || runnerViewModel.isRunning)
         .fullScreenCover(isPresented: onboardingPresented) {
             FirstLaunchView {
                 settings.completeOnboarding()
@@ -145,11 +159,26 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: $runnerPresenter.isRunnerCovered) {
             NavigationStack {
-                RunnerView()
+                RunnerView(onMinimize: { runnerPresenter.minimize() })
             }
             .environmentObject(runnerViewModel)
             .environmentObject(settings)
             .interactiveDismissDisabled(runnerViewModel.isRunning)
+        }
+    }
+
+    /// The minimized workout, above the tab bar. Shown only while a workout
+    /// runs with its Runner hidden; tapping it is the same resume as Home's.
+    @ViewBuilder
+    private var sessionBar: some View {
+        if runnerViewModel.isRunning && !runnerPresenter.isRunnerCovered {
+            RunnerSessionBar(
+                title: runnerViewModel.currentStep?.title ?? "ワークアウト",
+                startedAt: runnerViewModel.sessionStartedAt,
+                restDeadline: runnerViewModel.phase == .rest ? runnerViewModel.restDeadline : nil
+            ) {
+                runnerPresenter.resume(isRunning: runnerViewModel.isRunning)
+            }
         }
     }
 
@@ -163,6 +192,99 @@ struct ContentView: View {
             get: { !settings.hasCompletedOnboarding },
             set: { _ in }
         )
+    }
+}
+
+/// The minimized workout's bar: what it is doing now, one tap back.
+struct RunnerSessionBar: View {
+    let title: String
+    let startedAt: Date?
+    /// Set only during a rest.
+    let restDeadline: Date?
+    let onOpen: () -> Void
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Button(action: onOpen) {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                content(now: context.date)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppTheme.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(AppTheme.cardBorder, lineWidth: 1)
+            )
+            .shadow(color: AppTheme.softShadow, radius: 8, y: 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+        .accessibilityIdentifier("runner.sessionBar")
+    }
+
+    private func content(now: Date) -> some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            HStack(spacing: 10) {
+                Image(systemName: restDeadline == nil ? "figure.strengthtraining.traditional" : "timer")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(restDeadline == nil ? AppTheme.accent : AppTheme.restAccent)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(AppTheme.textPrimary)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    if let startedAt {
+                        Text("経過 \(Self.clock(now.timeIntervalSince(startedAt)))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(AppTheme.textSecondary)
+                    }
+                }
+            }
+            if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
+            if let restDeadline {
+                Text("休憩 \(Self.clock(max(0, restDeadline.timeIntervalSince(now))))")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(AppTheme.restAccent)
+            }
+            if !dynamicTypeSize.isAccessibilitySize {
+                Image(systemName: "chevron.up")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(AppTheme.textSecondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(accessibilityText(now: now))
+        .accessibilityHint("ワークアウトに戻る")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private func accessibilityText(now: Date) -> String {
+        var parts = ["ワークアウト中", title]
+        if let restDeadline {
+            parts.append("休憩の残り \(Self.spoken(max(0, restDeadline.timeIntervalSince(now))))")
+        }
+        return parts.joined(separator: "、")
+    }
+
+    static func clock(_ interval: TimeInterval) -> String {
+        let total = max(0, Int(interval.rounded(.down)))
+        let h = total / 3600, m = (total % 3600) / 60, s = total % 60
+        return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
+    }
+
+    private static func spoken(_ interval: TimeInterval) -> String {
+        let total = max(0, Int(interval.rounded(.down)))
+        return total >= 60 ? "\(total / 60)分\(total % 60)秒" : "\(total)秒"
     }
 }
 

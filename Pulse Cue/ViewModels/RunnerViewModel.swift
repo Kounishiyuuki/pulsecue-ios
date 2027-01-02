@@ -432,6 +432,9 @@ final class RunnerViewModel: ObservableObject {
         isRunning || completion != nil
     }
 
+    /// When the running workout began, for the minimized bar's elapsed time.
+    var sessionStartedAt: Date? { isRunning ? session?.startedAt : nil }
+
     func adjustCurrentReps(by adjustment: Int) {
         guard phase == .exercise, isRunning else { return }
         let (adjustedReps, overflowed) = currentReps.addingReportingOverflow(adjustment)

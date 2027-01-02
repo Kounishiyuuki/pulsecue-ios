@@ -17,13 +17,16 @@ import UIKit
 struct RunnerView: View {
     @EnvironmentObject var runnerViewModel: RunnerViewModel
     @EnvironmentObject var settings: SettingsStore
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     @ScaledMetric(relativeTo: .largeTitle) private var repNumberSize: CGFloat = 96
     @ScaledMetric(relativeTo: .largeTitle) private var restDialSize: CGFloat = 132
+
+    /// Hides the Runner while the workout keeps running (the session bar
+    /// brings it back). Nil where there is nothing to return to.
+    var onMinimize: (() -> Void)? = nil
 
     @State private var showRoutinePicker = false
     @State private var routinePendingStartAfterPickerDismissal: Routine?
@@ -63,7 +66,10 @@ struct RunnerView: View {
         }
         .navigationTitle(runnerViewModel.currentStep?.title ?? "ワークアウト")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { endToolbarItem }
+        .toolbar {
+            minimizeToolbarItem
+            endToolbarItem
+        }
         .pulsePreferredColorScheme()
         .safeAreaInset(edge: .bottom) {
             if runnerViewModel.isRunning {
@@ -141,13 +147,6 @@ struct RunnerView: View {
                 ) { kg in
                     runnerViewModel.applyPlateWeight(kg, expecting: target)
                 }
-            }
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .active {
-                runnerViewModel.appDidBecomeActive()
-            } else if newPhase == .background {
-                runnerViewModel.appDidEnterBackground()
             }
         }
         .onChange(of: runnerViewModel.phase) { _, newPhase in
@@ -971,6 +970,20 @@ struct RunnerView: View {
 
     /// 終了 sits where Free Workout's does, in the navigation bar, so it can
     /// be reached at any scroll position. It only asks; the alert decides.
+    @ToolbarContentBuilder
+    private var minimizeToolbarItem: some ToolbarContent {
+        if let onMinimize, runnerViewModel.isRunning && runnerViewModel.completion == nil {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(action: onMinimize) {
+                    Image(systemName: "chevron.down")
+                        .fontWeight(.semibold)
+                }
+                .accessibilityLabel("ワークアウトを最小化")
+                .accessibilityHint("記録と休憩タイマーはそのまま続きます")
+            }
+        }
+    }
+
     @ToolbarContentBuilder
     private var endToolbarItem: some ToolbarContent {
         if runnerViewModel.isRunning && runnerViewModel.completion == nil {

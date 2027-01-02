@@ -48,6 +48,12 @@ final class RunnerPresenter: ObservableObject {
         guard isRunning else { return }
         isRunnerCovered = true
     }
+
+    /// Hides the Runner while its workout keeps running; the session bar
+    /// brings it back. Presentation only: no workout state is touched.
+    func minimize() {
+        isRunnerCovered = false
+    }
 }
 
 // MARK: - Free Workout
@@ -66,6 +72,8 @@ final class FreeWorkoutLauncher: ObservableObject {
         case scopeUndetermined
         /// The workout was finished with nothing performed: not saved.
         case nothingSaved
+        /// A routine workout is running (possibly minimized): one at a time.
+        case routineWorkoutRunning
     }
 
     @Published private(set) var candidates: [FreeWorkoutRecovery.Candidate] = []
@@ -87,9 +95,11 @@ final class FreeWorkoutLauncher: ObservableObject {
     /// `drafts` and `restTimers` are shared by Home's and Training's cards so
     /// a workout left from one and resumed from the other keeps its typed
     /// values and its rest.
-    init(drafts: FreeWorkoutDraftStore? = nil, restTimers: RestTimerStore? = nil) {
+    init(drafts: FreeWorkoutDraftStore? = nil, restTimers: RestTimerStore? = nil,
+         routineWorkoutIsRunning: (@MainActor () -> Bool)? = nil) {
         self.drafts = drafts ?? .shared
         self.restTimers = restTimers ?? .shared
+        self.routineWorkoutIsRunning = routineWorkoutIsRunning ?? { Self.routineWorkoutIsRunningDefault() }
     }
 
     /// A new scope revokes the open workout's session (domain), so nothing
@@ -123,8 +133,18 @@ final class FreeWorkoutLauncher: ObservableObject {
         drafts.prune(in: currentScope, keeping: Set(candidates.map(\.id)).union(presented.map { [$0.id] } ?? []))
     }
 
+    /// Whether a routine workout is running. The Runner is app-wide and
+    /// in memory only, so the app wires the default once (`AppRuntime.wire`);
+    /// tests pass their own to the initializer instead.
+    static var routineWorkoutIsRunningDefault: @MainActor () -> Bool = { false }
+    private let routineWorkoutIsRunning: @MainActor () -> Bool
+
     func start(now: Date = Date()) {
         guard let context, !isBusy else { return }
+        guard !routineWorkoutIsRunning() else {
+            notice = .routineWorkoutRunning
+            return
+        }
         isBusy = true
         defer { isBusy = false }
         switch FreeWorkoutSession.start(in: context, scope: currentScope, authority: authority, now: now) {
@@ -141,6 +161,10 @@ final class FreeWorkoutLauncher: ObservableObject {
 
     func resume(_ candidate: FreeWorkoutRecovery.Candidate) {
         guard let context, !isBusy else { return }
+        guard !routineWorkoutIsRunning() else {
+            notice = .routineWorkoutRunning
+            return
+        }
         isBusy = true
         defer { isBusy = false }
         if let session = FreeWorkoutRecovery.resume(candidate, in: context, scope: currentScope, authority: authority) {
