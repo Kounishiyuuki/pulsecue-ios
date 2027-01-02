@@ -100,16 +100,33 @@ struct RoutineOriginTests {
     @Test
     func repeatedQuickPlanStartsDoNotPolluteTheLibrary() throws {
         let context = try makeContext()
-        // Two separate Quick Plan previews, each started (not saved).
+        // Two separate Quick Plan previews, each started (not saved). One
+        // workout at a time, so the first is ended before the second starts.
+        let r = runner(); r.configure(modelContext: context)
         for _ in 0..<2 {
             let vm = makeViewModel(context)
-            let r = runner(); r.configure(modelContext: context)
             vm.startWorkout(restStore: RoutineRestPreferenceStore(), appDefaultRestSeconds: 60, runner: r)
+            #expect(r.isRunning)
+            r.endSessionEarly()
         }
         let all = routines(context)
         let library = all.filter { $0.origin == .userSaved }
         #expect(all.count == 2)         // both persist for Runner / History
         #expect(library.isEmpty)        // none appear in the routine library
+    }
+
+    @Test
+    func aRefusedQuickPlanStartSavesNoRoutine() throws {
+        let context = try makeContext()
+        let r = runner(); r.configure(modelContext: context)
+        makeViewModel(context).startWorkout(restStore: RoutineRestPreferenceStore(), appDefaultRestSeconds: 60, runner: r)
+        let before = routines(context).count
+
+        makeViewModel(context).startWorkout(restStore: RoutineRestPreferenceStore(), appDefaultRestSeconds: 60, runner: r)
+
+        #expect(r.startRefusedForRunningWorkout)
+        #expect(routines(context).count == before)
+        r.endSessionEarly()
     }
 }
 
