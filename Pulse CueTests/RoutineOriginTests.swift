@@ -100,16 +100,33 @@ struct RoutineOriginTests {
     @Test
     func repeatedQuickPlanStartsDoNotPolluteTheLibrary() throws {
         let context = try makeContext()
-        // Two separate Quick Plan previews, each started (not saved).
+        // Two separate Quick Plan previews, each started (not saved). One
+        // workout at a time, so the first is ended before the second starts.
+        let r = runner(); r.configure(modelContext: context)
         for _ in 0..<2 {
             let vm = makeViewModel(context)
-            let r = runner(); r.configure(modelContext: context)
             vm.startWorkout(restStore: RoutineRestPreferenceStore(), appDefaultRestSeconds: 60, runner: r)
+            #expect(r.isRunning)
+            r.endSessionEarly()
         }
         let all = routines(context)
         let library = all.filter { $0.origin == .userSaved }
         #expect(all.count == 2)         // both persist for Runner / History
         #expect(library.isEmpty)        // none appear in the routine library
+    }
+
+    @Test
+    func aRefusedQuickPlanStartSavesNoRoutine() throws {
+        let context = try makeContext()
+        let r = runner(); r.configure(modelContext: context)
+        makeViewModel(context).startWorkout(restStore: RoutineRestPreferenceStore(), appDefaultRestSeconds: 60, runner: r)
+        let before = routines(context).count
+
+        makeViewModel(context).startWorkout(restStore: RoutineRestPreferenceStore(), appDefaultRestSeconds: 60, runner: r)
+
+        #expect(r.startRefusedForRunningWorkout)
+        #expect(routines(context).count == before)
+        r.endSessionEarly()
     }
 }
 
@@ -888,6 +905,34 @@ struct FreeWorkoutViewModelTests {
         let launcher = launcher(context)
         launcher.start()
         return try #require(launcher.presented)
+    }
+
+    @Test func aFreeWorkoutDoesNotStartOrResumeWhileARoutineWorkoutRuns() throws {
+        let context = try ModelContext(makeContainer())
+        var routineRunning = true
+        let launcher = FreeWorkoutLauncher(drafts: FreeWorkoutDraftStore(), routineWorkoutIsRunning: { routineRunning })
+        launcher.configure(context: context, scope: .guest)
+
+        launcher.start()
+        #expect(launcher.presented == nil)
+        #expect(launcher.notice == .routineWorkoutRunning)
+        #expect(all(Session.self, context).isEmpty)
+        #expect(all(Routine.self, context).isEmpty)
+
+        // Once the routine workout is over, the same launcher starts one; a
+        // second routine starting in the meantime keeps it from being resumed.
+        routineRunning = false
+        launcher.notice = nil
+        launcher.start()
+        let opened = try #require(launcher.presented)
+        launcher.workoutScreenClosed(opened)
+        let candidate = try #require(launcher.candidates.first)
+
+        routineRunning = true
+        launcher.resume(candidate)
+        #expect(launcher.presented == nil)
+        #expect(launcher.notice == .routineWorkoutRunning)
+        #expect(all(Session.self, context).filter { $0.status == .inProgress }.count == 1)
     }
 
     private func key(_ model: FreeWorkoutViewModel, card: Int, set: Int) -> FreeWorkoutViewModel.RowKey {

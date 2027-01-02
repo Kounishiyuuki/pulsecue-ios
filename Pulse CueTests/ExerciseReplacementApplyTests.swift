@@ -138,6 +138,21 @@ struct ExerciseReplacementApplyTests {
     }
 
     @Test
+    func aRoutineDoesNotStartOverARunningOne() throws {
+        let fx = try Self.runnerFixture(restSeconds: 60)
+        fx.vm.start(routine: fx.routine)
+        let running = try #require(fx.vm.sessionId)
+        let sessionsBefore = try fx.context.fetch(FetchDescriptor<Session>()).count
+
+        fx.vm.start(routine: fx.routine)
+
+        #expect(fx.vm.startRefusedForRunningWorkout)
+        #expect(fx.vm.sessionId == running)
+        #expect(fx.vm.isRunning)
+        #expect(try fx.context.fetch(FetchDescriptor<Session>()).count == sessionsBefore)
+    }
+
+    @Test
     func runnerReplacesUnstartedNextExerciseKeepingPrescription() throws {
         let fx = try Self.runnerFixture(restSeconds: 60)
         fx.vm.start(routine: fx.routine)

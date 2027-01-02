@@ -294,13 +294,7 @@ final class RunnerViewModel: ObservableObject {
         // an owner, and the harmless-looking guess — "guest for now" — makes an
         // account holder's workout invisible the moment their session confirms.
         guard scope.canCreateWorkouts, scope.canAccess(routine) else { return }
-        // A Free Workout left open (閉じる) is still in progress; a routine
-        // started over it would make two workouts at once. Nothing is created
-        // or changed — the user finishes or discards that one first.
-        guard FreeWorkoutRecovery.candidates(in: modelContext, scope: scope).isEmpty else {
-            startRefusedForFreeWorkout = true
-            return
-        }
+        guard refuseStartIfAWorkoutIsOpen() == false else { return }
         completion = nil
         completionFinalSet = nil
         completionTarget = nil
@@ -431,6 +425,28 @@ final class RunnerViewModel: ObservableObject {
     var shouldPresentRunner: Bool {
         isRunning || completion != nil
     }
+
+    /// One workout at a time. A routine already running (the Runner can be
+    /// minimized) or a Free Workout left open (閉じる) is still in progress;
+    /// starting over either would make two. True, with the reason flagged
+    /// for the alert, when a start must not happen. Nothing is created or
+    /// changed, so callers that save something first (Quick Plan) ask here
+    /// before they do.
+    @discardableResult
+    func refuseStartIfAWorkoutIsOpen() -> Bool {
+        if isRunning {
+            startRefusedForRunningWorkout = true
+            return true
+        }
+        if let modelContext, !FreeWorkoutRecovery.candidates(in: modelContext, scope: scope).isEmpty {
+            startRefusedForFreeWorkout = true
+            return true
+        }
+        return false
+    }
+
+    /// When the running workout began, for the minimized bar's elapsed time.
+    var sessionStartedAt: Date? { isRunning ? session?.startedAt : nil }
 
     func adjustCurrentReps(by adjustment: Int) {
         guard phase == .exercise, isRunning else { return }
@@ -848,6 +864,9 @@ final class RunnerViewModel: ObservableObject {
         guard let idString = step.exerciseId else { return nil }
         return ExerciseLibrary.exercise(for: ExerciseID(rawValue: idString))
     }
+
+    /// Set when a start was refused because a routine workout is running.
+    @Published var startRefusedForRunningWorkout = false
 
     /// Set when `start(routine:)` refused because a Free Workout is in
     /// progress; the app shows why, then clears it.

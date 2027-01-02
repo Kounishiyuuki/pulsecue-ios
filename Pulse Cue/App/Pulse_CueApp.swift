@@ -241,6 +241,7 @@ final class AppRuntime {
         guard !isWired else { return }
         isWired = true
         let context = container.mainContext
+        FreeWorkoutLauncher.routineWorkoutIsRunningDefault = { [weak runner] in runner?.isRunning ?? false }
         runner.configure(modelContext: context, scope: dataScope.scope)
         // The Free Workout rest is not any screen's: it follows every
         // scope generation from the authority itself, so it ends — entry,
