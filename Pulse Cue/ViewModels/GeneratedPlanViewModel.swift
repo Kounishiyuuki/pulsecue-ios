@@ -138,6 +138,8 @@ final class GeneratedPlanViewModel: ObservableObject {
         appDefaultRestSeconds: Int,
         runner: RunnerViewModel
     ) {
+        // Asked before anything is saved: a refused start leaves no routine.
+        guard !runner.refuseStartIfAWorkoutIsOpen() else { return }
         guard let modelContext, let output = materializeRoutine(origin: .workoutGenerated) else {
             state = .error("開始できる種目がありません")
             return

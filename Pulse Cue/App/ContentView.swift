@@ -132,12 +132,22 @@ struct ContentView: View {
         .onChange(of: runnerViewModel.shouldPresentRunner) { _, shouldPresent in
             runnerPresenter.syncPresentation(shouldPresent: shouldPresent)
         }
+        // A minimized workout that finishes on its own (the last rest ran
+        // out) keeps `shouldPresentRunner` true, so the change above never
+        // fires: bring the Runner back for its completion summary.
+        .onChange(of: runnerViewModel.completion != nil) { _, hasCompletion in
+            if hasCompletion { runnerPresenter.syncPresentation(shouldPresent: true) }
+        }
         // The signed-in account changing is the one event that can make an
         // active workout not ours — and, coming the other way, can hand one
         // back. The Runner decides what that means; this only tells it.
         .onChange(of: dataScope.scope) { _, scope in
             runnerViewModel.applyScope(scope)
-            runnerPresenter.syncPresentation(shouldPresent: runnerViewModel.shouldPresentRunner)
+            // A minimized workout that is still ours stays minimized; one
+            // that is no longer ours closes.
+            if runnerPresenter.isRunnerCovered || !runnerViewModel.shouldPresentRunner {
+                runnerPresenter.syncPresentation(shouldPresent: runnerViewModel.shouldPresentRunner)
+            }
         }
         // After the first-launch onboarding, and never over a workout.
         .profileOnboarding(isBlocked: !settings.hasCompletedOnboarding || runnerPresenter.isRunnerCovered || runnerViewModel.isRunning)
@@ -156,6 +166,11 @@ struct ContentView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text("進行中のフリーワークアウトを終了するか破棄してから、ルーティンを開始してください。")
+        }
+        .alert("ワークアウトが進行中です", isPresented: $runnerViewModel.startRefusedForRunningWorkout) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("進行中のワークアウトを終了してから、新しいワークアウトを開始してください。")
         }
         .fullScreenCover(isPresented: $runnerPresenter.isRunnerCovered) {
             NavigationStack {
